@@ -40,14 +40,28 @@ def main():
     a = ap.parse_args()
     base, rout = parse(a.baseline), parse(a.routed)
     bk = Counter(key(v) for v in base)
-    new = []
+    left = []
     for v in rout:
         k = key(v)
         if bk[k] > 0:
             bk[k] -= 1
         else:
+            left.append(v)
+    # second pass: same type and message (KiCad names a different representative track for pair/skew checks)
+    bm = Counter()
+    PAIR = ('diff_pair_uncoupled_length_too_long', 'diff_pair_gap_out_of_range', 'skew_out_of_range',
+            'length_out_of_range')
+    for v in base:
+        if bk[key(v)] > 0 and v['type'] in PAIR:
+            bm[(v['type'], v['msg'])] += 1
+    new = []
+    for v in left:
+        k = (v['type'], v['msg'])
+        if bm[k] > 0:
+            bm[k] -= 1
+        else:
             new.append(v)
-    fixed = sum(bk.values())
+    fixed = len(base) - (len(rout) - len(new))          # baseline items that no longer appear
     unc = [v for v in rout if v['type'] == 'unconnected_items']
     new_err = [v for v in new if v['severity'] == 'error' and v['type'] != 'unconnected_items']
     new_warn = [v for v in new if v['severity'] != 'error' and v['type'] != 'unconnected_items']

@@ -48,11 +48,11 @@ def boundary_dist(X, Y, pts, closed=True):
 
 
 def prim_dist(X, Y, pts, r):
-    """Distance from points to the primitive (pts, r); negative inside."""
+    """Signed distance from points to the primitive (pts, r): negative inside (depth below the surface)."""
     pts = np.asarray(pts, dtype=np.float64)
     d = boundary_dist(X, Y, pts)
     if len(pts) >= 3:
-        d = np.where(inside_polygon(X, Y, pts), 0.0, d)
+        d = np.where(inside_polygon(X, Y, pts), -d, d)
     return d - r
 
 

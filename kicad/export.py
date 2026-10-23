@@ -203,6 +203,12 @@ def main():
     hole_cl = glob_min('hole_clearance', max(mm(ds.m_HoleClearance), rules_pro.get('min_hole_clearance', 0)))
     h2h = glob_min('hole_to_hole', max(mm(ds.m_HoleToHoleMin), rules_pro.get('min_hole_to_hole', 0)))
 
+    min_track = rules_pro.get('min_track_width', 0.0)
+    for r in rules:
+        c = r['constraints'].get('track_width')
+        if r['condition'] is None and c and 'min' in c:
+            min_track = max(min_track, c['min'])
+
     for n in nets:
         nc = classes.get(n['netclass'], classes['Default'])
         A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
@@ -305,7 +311,7 @@ def main():
     prob = dict(
         format='gpuroute-problem', version=1, source=os.path.abspath(a.pcb), units='mm',
         layers=layers, outline=outline,
-        rules=dict(edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
+        rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
                    min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
         clearance=dict(signatures=[list(s) for s in sigs], matrix=mat,
                        note='clearance[i][j] (mm) between copper of nets with signature i and j; '

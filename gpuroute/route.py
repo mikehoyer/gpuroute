@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""gpuroute command line: problem.json -> solution.json
+
+    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend cpu|cuda] [--skip-net NAME]
+        [--param name=value ...]
+"""
+import argparse
+import json
+import time
+
+from .model import Model
+from .problem import Problem
+from .router import Params, Router
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('problem')
+    ap.add_argument('solution')
+    ap.add_argument('--pitch', type=float, default=0.05)
+    ap.add_argument('--backend', default='cpu')
+    ap.add_argument('--skip-net', action='append', default=[])
+    ap.add_argument('--param', action='append', default=[])
+    a = ap.parse_args()
+    kw = {}
+    for s in a.param:
+        k, v = s.split('=', 1)
+        kw[k] = type(getattr(Params, k))(v)
+    t0 = time.perf_counter()
+    prob = Problem(a.problem)
+    model = Model(prob, a.pitch, skip_nets=a.skip_net)
+    t1 = time.perf_counter()
+    if a.backend == 'cpu':
+        from .core import CpuCore
+        core = CpuCore()
+    else:
+        from .cuda import CudaCore
+        core = CudaCore()
+    r = Router(model, core, Params(**kw))
+    ok = r.run()
+    sol = r.solution()
+    t2 = time.perf_counter()
+    sol['stats'].update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0, backend=a.backend, pitch=a.pitch)
+    json.dump(sol, open(a.solution, 'w'))
+    print(f"{a.solution}: {len(sol['tracks'])} tracks, {len(sol['vias'])} vias, {len(sol['unrouted'])} unrouted "
+          f"islands, {len(sol['conflicts'])} nets in conflict; model {t1 - t0:.1f} s, route {t2 - t1:.1f} s "
+          f"({r.stats['searches']:.0f} searches, {r.stats['search_s']:.1f} s in search, "
+          f"{r.stats['expanded'] / 1e6:.1f} M states expanded)")
+    return 0 if ok else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
