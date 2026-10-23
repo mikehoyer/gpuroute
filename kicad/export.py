@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Export a KiCad 7 board to gpuroute problem.json (runs where pcbnew is available).
+
+    python3 kicad/export.py board.kicad_pcb problem.json [--pro board.kicad_pro] [--dru board.kicad_dru]
+
+Coordinates: millimetres in the KiCad frame (x right, y down). Every existing track and via is exported as fixed
+copper (locked or not). Pads are exported exactly as (polygon, radius) = Minkowski sum of a convex polygon with a
+disk: rect -> 4 corners r 0; roundrect -> inset rect r = corner radius; oval -> segment r = half the minor axis;
+circle -> point r. Other shapes fall back to KiCad's polygon (ERROR_INSIDE, so the exporter adds max_error to r).
+"""
+import argparse
+import fnmatch
+import json
+import math
+import os
+import sys
+
+import pcbnew
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dru  # noqa: E402
+
+NM = 1e-6
+
+
+def mm(v):
+    return round(v * NM, 6)
+
+
+def xy(p):
+    return [round(mm(p.x), 6), round(mm(p.y), 6)]
+
+
+def rot(x, y, deg):
+    """KiCad RotatePoint (y down): x' = x cos + y sin, y' = y cos - x sin."""
+    t = math.radians(deg)
+    c, s = math.cos(t), math.sin(t)
+    return x * c + y * s, y * c - x * s
+
+
+def poly_set(ps):
+    """SHAPE_POLY_SET -> list of {outer: [[x,y]..], holes: [[[x,y]..]..]}."""
+    out = []
+    for i in range(ps.OutlineCount()):
+        o = ps.Outline(i)
+        outer = [xy(o.CPoint(k)) for k in range(o.PointCount())]
+        holes = []
+        for h in range(ps.HoleCount(i)):
+            hh = ps.Hole(i, h)
+            holes.append([xy(hh.CPoint(k)) for k in range(hh.PointCount())])
+        out.append(dict(outer=outer, holes=holes))
+    return out
+
+
+def pad_shape(pad, layer, max_err):
+    """Exact (pts, r) of the pad copper on `layer` in board coordinates."""
+    sh = pad.GetShape()
+    pos, off = pad.GetPosition(), pad.GetOffset()
+    sx, sy = mm(pad.GetSize().x), mm(pad.GetSize().y)
+    ang = pad.GetOrientationDegrees()
+    ox, oy = mm(off.x), mm(off.y)
+
+    def place(local):
+        pts = []
+        for (x, y) in local:
+            rx, ry = rot(x + ox, y + oy, ang)
+            pts.append([round(mm(pos.x) + rx, 6), round(mm(pos.y) + ry, 6)])
+        return pts
+
+    if sh == pcbnew.PAD_SHAPE_CIRCLE:
+        return place([(0, 0)]), sx / 2
+    if sh == pcbnew.PAD_SHAPE_OVAL:
+        if abs(sx - sy) < 1e-9:
+            return place([(0, 0)]), sx / 2
+        if sx > sy:
+            h = (sx - sy) / 2
+            return place([(-h, 0), (h, 0)]), sy / 2
+        h = (sy - sx) / 2
+        return place([(0, -h), (0, h)]), sx / 2
+    if sh == pcbnew.PAD_SHAPE_RECT:
+        return place([(-sx / 2, -sy / 2), (sx / 2, -sy / 2), (sx / 2, sy / 2), (-sx / 2, sy / 2)]), 0.0
+    if sh == pcbnew.PAD_SHAPE_ROUNDRECT:
+        r = mm(pad.GetRoundRectCornerRadius())
+        a, b = sx / 2 - r, sy / 2 - r
+        return place([(-a, -b), (a, -b), (a, b), (-a, b)]), r
+    # trapezoid / chamfered / custom: KiCad polygon (may be concave: emitted as polygon with r = max_err)
+    buf = pcbnew.SHAPE_POLY_SET()
+    pad.TransformShapeToPolygon(buf, layer, 0, int(max_err / NM))
+    ps = poly_set(buf)
+    return ps[0]['outer'], max_err
+
+
+def hole_shape(pad):
+    ds = pad.GetDrillSize()
+    dx, dy = mm(ds.x), mm(ds.y)
+    if dx <= 0:
+        return None
+    pos = pad.GetPosition()
+    ang = pad.GetOrientationDegrees()
+    if pad.GetDrillShape() != pcbnew.PAD_DRILL_SHAPE_OBLONG or abs(dx - dy) < 1e-9:
+        return dict(pts=[xy(pos)], r=min(dx, dy) / 2)
+    if dx > dy:
+        h = (dx - dy) / 2
+        loc = [(-h, 0), (h, 0)]
+    else:
+        h = (dy - dx) / 2
+        loc = [(0, -h), (0, h)]
+    pts = []
+    for (x, y) in loc:
+        rx, ry = rot(x, y, ang)
+        pts.append([round(mm(pos.x) + rx, 6), round(mm(pos.y) + ry, 6)])
+    return dict(pts=pts, r=min(dx, dy) / 2)
+
+
+def netclass_for(name, classes, patterns, assignments):
+    if assignments and name in assignments:
+        return assignments[name]
+    for p in patterns:
+        if fnmatch.fnmatchcase(name, p['pattern']):
+            return p['netclass']
+    return 'Default'
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('pcb')
+    ap.add_argument('out')
+    ap.add_argument('--pro')
+    ap.add_argument('--dru')
+    a = ap.parse_args()
+    base = os.path.splitext(a.pcb)[0]
+    pro_path = a.pro or base + '.kicad_pro'
+    dru_path = a.dru or base + '.kicad_dru'
+
+    board = pcbnew.LoadBoard(a.pcb)
+    ds = board.GetDesignSettings()
+    max_err = mm(ds.m_MaxError)
+
+    # ---------------- layers ----------------
+    cu = [l for l in board.GetEnabledLayers().CuStack()]
+    layers = []
+    for l in cu:
+        t = board.GetLayerType(l)
+        typ = 'plane' if t == pcbnew.LT_POWER else 'signal'
+        layers.append(dict(name=board.GetLayerName(l), id=int(l), type=typ, routable=typ == 'signal'))
+    lname = {int(l): board.GetLayerName(l) for l in cu}
+
+    # ---------------- outline ----------------
+    ol = pcbnew.SHAPE_POLY_SET()
+    if not board.GetBoardPolygonOutlines(ol):
+        print('warning: board outline is not closed', file=sys.stderr)
+    outline = poly_set(ol)
+
+    # ---------------- netclasses and rules ----------------
+    pro = json.load(open(pro_path))
+    ns = pro['net_settings']
+    classes = {c['name']: c for c in ns['classes']}
+    patterns = ns.get('netclass_patterns') or []
+    assignments = ns.get('netclass_assignments') or {}
+    rules = dru.load(dru_path) if os.path.exists(dru_path) else []
+    if not rules:
+        print(f'note: no custom rules ({dru_path} absent or empty)', file=sys.stderr)
+    rules_pro = pro['board']['design_settings'].get('rules', {})
+
+    nets = []
+    netinfo = board.GetNetInfo()
+    names_in_rules = set()
+    for r in rules:
+        if r['condition']:
+            names_in_rules.update(x.strip("'\"") for x in __import__('re').findall(r"NetName\s*[!=]=\s*('[^']*'|\"[^\"]*\")", r['condition']))
+    for code, ni in netinfo.NetsByNetcode().items():
+        name = ni.GetNetname()
+        ncn = netclass_for(name, classes, patterns, assignments) if code else 'Default'
+        nets.append(dict(id=int(code), name=name, netclass=ncn))
+
+    def sig(n):
+        return (n['netclass'], n['name'] if n['name'] in names_in_rules else '')
+
+    sigs = sorted({sig(n) for n in nets})
+    min_clear = max(rules_pro.get('min_clearance', 0.0), 0.0)
+    mat = []
+    for sa in sigs:
+        row = []
+        for sb in sigs:
+            c = max(classes.get(sa[0], classes['Default'])['clearance'],
+                    classes.get(sb[0], classes['Default'])['clearance'], min_clear)
+            for ta in ('Track', 'Via'):
+                for tb in ('Pad', 'Track', 'Via'):
+                    A = dict(NetClass=sa[0], NetName=sa[1] or '<other>', Type=ta)
+                    B = dict(NetClass=sb[0], NetName=sb[1] or '<other>', Type=tb)
+                    m = dru.matching_min(rules, 'clearance', A, B)
+                    if m is not None:
+                        c = max(c, m)
+            row.append(round(c, 6))
+        mat.append(row)
+    sig_index = {s: i for i, s in enumerate(sigs)}
+
+    def glob_min(ctype, default):
+        m = dru.matching_min(rules, ctype, dict(Type='Track'), dict(Type='Pad'))
+        return max(default, m) if m is not None else default
+
+    edge_cl = glob_min('edge_clearance', max(mm(ds.m_CopperEdgeClearance), rules_pro.get('min_copper_edge_clearance', 0)))
+    hole_cl = glob_min('hole_clearance', max(mm(ds.m_HoleClearance), rules_pro.get('min_hole_clearance', 0)))
+    h2h = glob_min('hole_to_hole', max(mm(ds.m_HoleToHoleMin), rules_pro.get('min_hole_to_hole', 0)))
+
+    for n in nets:
+        nc = classes.get(n['netclass'], classes['Default'])
+        A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
+        w = nc['track_width']
+        tw = dru.matching_opt(rules, 'track_width', A)
+        if tw:
+            w = tw.get('opt', max(w, tw.get('min', w)))
+            if 'max' in tw:
+                w = min(w, tw['max'])
+        V = dict(NetClass=n['netclass'], NetName=n['name'], Type='Via')
+        vd, vh = nc['via_diameter'], nc['via_drill']
+        m = dru.matching_opt(rules, 'via_diameter', V)
+        if m and 'min' in m:
+            vd = max(vd, m['min'])
+        m = dru.matching_opt(rules, 'hole_size', V)
+        if m and 'min' in m:
+            vh = max(vh, m['min'])
+        m = dru.matching_opt(rules, 'annular_width', V)
+        if m and 'min' in m:
+            vd = max(vd, vh + 2 * m['min'])
+        n.update(cclass=sig_index[sig(n)], track_width=round(w, 6), via_diameter=round(vd, 6),
+                 via_drill=round(vh, 6), clearance=nc['clearance'])
+
+    # ---------------- pads ----------------
+    pads = []
+    for fp in board.GetFootprints():
+        for p in fp.Pads():
+            lays = [lname[int(l)] for l in cu if p.IsOnLayer(l) and p.FlashLayer(l)]
+            shapes = {}
+            for l in cu:
+                if lname[int(l)] in lays:
+                    pts, r = pad_shape(p, l, max_err)
+                    shapes[lname[int(l)]] = dict(pts=pts, r=round(r, 6))
+            uniq = {json.dumps(s) for s in shapes.values()}
+            attr = p.GetAttribute()
+            pads.append(dict(
+                ref=fp.GetReference(), num=p.GetNumber(), net=int(p.GetNetCode()), pos=xy(p.GetPosition()),
+                layers=lays,
+                shape=next(iter(shapes.values())) if len(uniq) == 1 else None,
+                shapes=None if len(uniq) == 1 else shapes,
+                hole=hole_shape(p), plated=attr == pcbnew.PAD_ATTRIB_PTH,
+                kind={pcbnew.PAD_ATTRIB_PTH: 'pth', pcbnew.PAD_ATTRIB_SMD: 'smd', pcbnew.PAD_ATTRIB_CONN: 'conn',
+                      pcbnew.PAD_ATTRIB_NPTH: 'npth'}[attr],
+                local_clearance=round(mm(p.GetLocalClearance()), 6)))
+
+    # ---------------- tracks / vias ----------------
+    tracks, vias = [], []
+    for t in board.GetTracks():
+        c = t.GetClass()
+        if c == 'PCB_VIA':
+            lays = [lname[int(l)] for l in cu if t.IsOnLayer(l) and t.FlashLayer(l)]
+            span = [lname[int(l)] for l in cu if t.IsOnLayer(l)]
+            vias.append(dict(net=int(t.GetNetCode()), pos=xy(t.GetPosition()), diameter=mm(t.GetWidth()),
+                             drill=mm(t.GetDrillValue()), layers=lays, span=span, locked=bool(t.IsLocked())))
+        elif c == 'PCB_TRACK':
+            tracks.append(dict(net=int(t.GetNetCode()), layer=lname[int(t.GetLayer())], a=xy(t.GetStart()),
+                               b=xy(t.GetEnd()), width=mm(t.GetWidth()), locked=bool(t.IsLocked())))
+        elif c == 'PCB_ARC':
+            # approximate by chords with sagitta <= max_err (chords lie inside the arc's band: add max_err to width)
+            s, m_, e = t.GetStart(), t.GetMid(), t.GetEnd()
+            pts = arc_points(xy(s), xy(m_), xy(e), max_err)
+            for p0, p1 in zip(pts, pts[1:]):
+                tracks.append(dict(net=int(t.GetNetCode()), layer=lname[int(t.GetLayer())], a=p0, b=p1,
+                                   width=mm(t.GetWidth()) + 2 * max_err, locked=bool(t.IsLocked()), arc=True))
+
+    # ---------------- zones and rule areas (board + footprints) ----------------
+    zones, keepouts = [], []
+    allz = list(board.Zones())
+    for fp in board.GetFootprints():
+        allz += list(fp.Zones())
+    for z in allz:
+        zl = [lname[int(l)] for l in cu if z.GetLayerSet().Contains(l)]
+        if z.GetIsRuleArea():
+            keepouts.append(dict(name=z.GetZoneName(), layers=zl, no_tracks=bool(z.GetDoNotAllowTracks()),
+                                 no_vias=bool(z.GetDoNotAllowVias()), no_pads=bool(z.GetDoNotAllowPads()),
+                                 no_pour=bool(z.GetDoNotAllowCopperPour()), outline=poly_set(z.Outline())))
+        elif zl:
+            zones.append(dict(net=int(z.GetNetCode()), layers=zl, priority=int(z.GetAssignedPriority()),
+                              clearance=mm(z.GetLocalClearance()), min_width=mm(z.GetMinThickness()),
+                              outline=poly_set(z.Outline())))
+
+    # ---------------- other copper (graphics, text) as fixed netless obstacles ----------------
+    graphics = []
+    items = list(board.GetDrawings())
+    for fp in board.GetFootprints():
+        items += [g for g in fp.GraphicalItems()]
+    for g in items:
+        for l in cu:
+            if g.IsOnLayer(l) and g.GetClass() in ('PCB_SHAPE', 'FP_SHAPE', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX'):
+                buf = pcbnew.SHAPE_POLY_SET()
+                try:
+                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE
+                                              if hasattr(pcbnew, 'ERROR_INSIDE') else 0)
+                except TypeError:
+                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM))
+                net = int(g.GetNetCode()) if hasattr(g, 'GetNetCode') else 0
+                for pz in poly_set(buf):
+                    graphics.append(dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err))
+
+    prob = dict(
+        format='gpuroute-problem', version=1, source=os.path.abspath(a.pcb), units='mm',
+        layers=layers, outline=outline,
+        rules=dict(edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
+                   min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
+        clearance=dict(signatures=[list(s) for s in sigs], matrix=mat,
+                       note='clearance[i][j] (mm) between copper of nets with signature i and j; '
+                            'max of netclass clearances, board minimum and every matching custom rule'),
+        netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
+        graphics=graphics)
+    json.dump(prob, open(a.out, 'w'), indent=None, separators=(',', ':'))
+    print(f'{a.out}: {len(layers)} layers, {len(nets)} nets, {len(pads)} pads, {len(tracks)} tracks, '
+          f'{len(vias)} vias, {len(zones)} zones, {len(keepouts)} rule areas, {len(graphics)} copper graphics, '
+          f'{len(sigs)} clearance signatures, {len(rules)} custom rules')
+
+
+def arc_points(s, m, e, err):
+    (x1, y1), (x2, y2), (x3, y3) = s, m, e
+    d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-12:
+        return [s, e]
+    ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / d
+    uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / d
+    R = math.hypot(x1 - ux, y1 - uy)
+    a1, a2, a3 = (math.atan2(p[1] - uy, p[0] - ux) for p in (s, m, e))
+
+    def norm(a):
+        return a % (2 * math.pi)
+    sweep = norm(a3 - a1)
+    if not (norm(a2 - a1) < sweep):
+        sweep -= 2 * math.pi
+    step = 2 * math.acos(max(-1.0, min(1.0, 1 - err / R))) if R > err else math.pi / 4
+    n = max(1, int(math.ceil(abs(sweep) / step)))
+    return [[ux + R * math.cos(a1 + sweep * k / n), uy + R * math.sin(a1 + sweep * k / n)] for k in range(n + 1)]
+
+
+if __name__ == '__main__':
+    main()

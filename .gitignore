@@ -1,0 +1,7 @@
+out/
+__pycache__/
+*.pyc
+build/
+tests/carrier/problem.json
+tests/carrier/*-bak
+tests/carrier/fp-info-cache
