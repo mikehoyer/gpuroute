@@ -1,0 +1,69 @@
+(version 1)
+# Fabrication: common subset of PCB Unlimited (standard tier), PCBWay and JLCPCB (multilayer), see README.
+(rule "fab: min track" (constraint track_width (min 0.152mm)))
+# (0.152: 1 oz outer copper, no 0.127 necks - DFM review 24 Oct; the fab's own minimum is 0.127)
+(rule "fab: min clearance" (constraint clearance (min 0.127mm)))
+(rule "fab: vias" (condition "A.Type == 'Via'")
+  (constraint hole_size (min 0.30mm)) (constraint via_diameter (min 0.60mm)) (constraint annular_width (min 0.149mm)))
+(rule "fab: PTH annular ring" (condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'")
+  (constraint annular_width (min 0.25mm)))
+(rule "fab: hole to hole" (constraint hole_to_hole (min 0.25mm)))
+(rule "fab: hole to copper" (constraint hole_clearance (min 0.25mm)))
+(rule "fab: copper to edge" (constraint edge_clearance (min 0.3mm)))
+(rule "fab: planes and pours to edge" (condition "A.Type == 'Zone' || B.Type == 'Zone'") (constraint edge_clearance (min 0.4mm)))
+# (inner planes >= 0.381 mm from the edge, DFM review; the outer pours take the same)
+(rule "fab: silkscreen" (layer "?.Silkscreen") (constraint text_height (min 0.8mm)) (constraint text_thickness (min 0.15mm)))
+# Controlled impedance (2-D field solver, sim/carrier/impedance.py, on the stackup above)
+(rule "Ethernet 100 ohm (MDI)" (condition "A.NetClass == 'Diff100'")
+  (constraint track_width (min 0.200mm) (opt 0.220mm) (max 0.240mm))
+  (constraint diff_pair_gap (min 0.160mm) (opt 0.180mm) (max 0.210mm))
+  (constraint diff_pair_uncoupled (max 8mm)))
+(rule "Ethernet 100 ohm (line side)" (condition "A.NetClass == 'Line100'")
+  (constraint track_width (min 0.200mm) (opt 0.220mm) (max 0.240mm))
+  (constraint diff_pair_gap (min 0.160mm) (opt 0.180mm) (max 0.210mm))
+  (constraint diff_pair_uncoupled (max 12mm)))
+# (line side 12 mm: the A / D detours round the M12's legs and pegs; uncoupled 0.22 mm is ~106 ohm differential)
+(rule "USB 90 ohm" (condition "A.NetClass == 'Diff90'")
+  (constraint track_width (min 0.240mm) (opt 0.260mm) (max 0.280mm))
+  (constraint diff_pair_gap (min 0.130mm) (opt 0.150mm) (max 0.180mm))
+  (constraint diff_pair_uncoupled (max 30mm)))
+# (USB uncoupled: the USBLC6 flow-through spreads the pair 1.9 mm, and the stacked J4's upper-port pins are reached
+#  around its lower-port row: ~7 + ~13 mm; 24 Oct +8.7 mm: the 0.68 mm P/N correction for the 90-degree turn at the
+#  CM4 is six bumps of h <= 2 s (0.30 mm) with legs >= 1.5 W and >= 135-degree bends (high-speed review), which KiCad
+#  counts as uncoupled; ~29 mm total = ~190 ps, against a 2.08 ns bit at 480 Mb/s)
+(rule "skew ETH0" (condition "A.NetName == '/ETH0_P' || A.NetName == '/ETH0_N'") (constraint skew (max 0.127mm)))
+(rule "skew ETH1" (condition "A.NetName == '/ETH1_P' || A.NetName == '/ETH1_N'") (constraint skew (max 0.127mm)))
+(rule "skew ETH2" (condition "A.NetName == '/ETH2_P' || A.NetName == '/ETH2_N'") (constraint skew (max 0.127mm)))
+(rule "skew ETH3" (condition "A.NetName == '/ETH3_P' || A.NetName == '/ETH3_N'") (constraint skew (max 0.127mm)))
+(rule "skew LINE_A" (condition "A.NetName == '/LINE_A_P' || A.NetName == '/LINE_A_N'") (constraint skew (max 0.127mm)))
+(rule "skew LINE_B" (condition "A.NetName == '/LINE_B_P' || A.NetName == '/LINE_B_N'") (constraint skew (max 0.127mm)))
+(rule "skew LINE_C" (condition "A.NetName == '/LINE_C_P' || A.NetName == '/LINE_C_N'") (constraint skew (max 0.127mm)))
+(rule "skew LINE_D" (condition "A.NetName == '/LINE_D_P' || A.NetName == '/LINE_D_N'") (constraint skew (max 0.127mm)))
+(rule "skew USB" (condition "A.NetName == '/USB_P' || A.NetName == '/USB_N'") (constraint skew (max 0.127mm)))
+(rule "USB 90 ohm at J4" (condition "A.NetClass == 'Diff90' && A.intersectsCourtyard('J4')")
+  (constraint diff_pair_gap (max 10mm)))
+# (inside J4's courtyard the pair splits around the stacked receptacle's lower-port pins to reach the upper port)
+(rule "GPS 50 ohm GCPW" (condition "A.NetClass == 'RF50'")
+  (constraint track_width (min 0.300mm) (opt 0.320mm) (max 0.340mm)))
+(rule "GPS 50 ohm GCPW gap" (condition "A.NetClass == 'RF50' && B.Type == 'Zone'")
+  (constraint clearance (min 0.240mm) (max 0.300mm)))
+# Isolation (IEEE 802.3 1500 Vrms): PoE / line-side copper vs everything on the secondary side. Exempt: the M12's own
+# through-hole pads against each other (contact-to-leg 1.19 mm is the connector's pattern, rated by Amphenol).
+(rule "thermal spokes" (constraint min_resolved_spokes 2))
+# High-speed keep-outs (24 Oct high-speed / SI reviews): a pair keeps 0.76 mm from other signals' tracks and vias,
+# 1.27 mm from switching / clock-like nets (BS, SW, the clamp / snubber nodes, PPS and its CM4 copies). Pads and
+# the pours are not included (the pairs fan into fine-pitch pads; the pours are their reference): tracks and vias only.
+# Documented bottlenecks (CM4 pinout / USBLC6 pinout): SYNC_IN / SYNC_18 (DF40 pins 16 / 18, 0.8 mm from ETH0's pin 12;
+# they drop to the bottom right at the connector) and VBUS_RTL (U4 pin 5 between the pair's flow-through pins).
+(rule "pairs: other signals"
+  (condition "(A.NetClass == 'Diff100' || A.NetClass == 'Line100' || A.NetClass == 'Diff90') && A.Type != 'Pad' && A.NetClass != B.NetClass && B.Type != 'Pad' && B.Type != 'Zone' && B.NetName != '/GND' && B.NetName != '/RTN' && B.NetName != '' && B.NetName != '/SYNC_IN' && B.NetName != '/SYNC_18' && B.NetName != '/VBUS_RTL'")
+  (constraint clearance (min 0.76mm)))
+(rule "pairs: switching and clock nets"
+  (condition "(A.NetClass == 'Diff100' || A.NetClass == 'Line100' || A.NetClass == 'Diff90') && A.Type != 'Pad' && B.Type != 'Pad' && B.Type != 'Zone' && (B.NetName == '/BS' || B.NetName == '/SW' || B.NetName == '/PD_CLAMP' || B.NetName == '/PD_SNB' || B.NetName == '/PPS')")
+  (constraint clearance (min 1.27mm)))
+(rule "isolation: primary vs secondary"
+  (condition "(A.NetClass == 'PoE' || A.NetClass == 'PoESig' || A.NetClass == 'Switch' || A.NetClass == 'Line100') && !(B.NetClass == 'PoE' || B.NetClass == 'PoESig' || B.NetClass == 'Switch' || B.NetClass == 'Line100') && B.NetName != '/CHASSIS' && B.NetName != '' && !(A.Pad_Type == 'Through-hole' && B.Pad_Type == 'Through-hole' && A.intersectsCourtyard('J1') && B.intersectsCourtyard('J1'))")
+  (constraint clearance (min 2.0mm)))
+(rule "isolation: primary vs chassis"
+  (condition "(A.NetClass == 'PoE' || A.NetClass == 'PoESig' || A.NetClass == 'Switch' || A.NetClass == 'Line100') && B.NetName == '/CHASSIS' && !(A.Pad_Type == 'Through-hole' && B.Pad_Type == 'Through-hole' && A.intersectsCourtyard('J1') && B.intersectsCourtyard('J1'))")
+  (constraint clearance (min 1.5mm)))

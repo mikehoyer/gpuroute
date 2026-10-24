@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gpuroute command line: problem.json -> solution.json
 
-    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend cpu|cuda] [--skip-net NAME]
+    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend cpu|cuda|hip] [--device N] [--skip-net NAME]
         [--param name=value ...]
 """
 import argparse
@@ -24,6 +24,11 @@ def main():
                     help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
     ap.add_argument('--param', action='append', default=[])
     ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (owner rule: <= 8)')
+    ap.add_argument('--save-routes', help='write a routes checkpoint (npz) after smoothing')
+    ap.add_argument('--save-final', help='write a routes checkpoint (npz) of the final routes')
+    ap.add_argument('--resume', help='start from a routes checkpoint: polish and later passes only')
+    ap.add_argument('--device', type=int, default=None,
+                    help='GPU backends: device index among the visible ones (default $GPUROUTE_DEVICE or 0)')
     a = ap.parse_args()
     kw = {}
     for s in a.param:
@@ -36,11 +41,16 @@ def main():
     if a.backend == 'cpu':
         from .core import CpuCore
         core = CpuCore(min(a.threads, 8))
+    elif a.backend in ('cuda', 'hip'):
+        from .gpu import GpuCore
+        core = GpuCore(a.backend, a.device)
+        print(f'{a.backend}: {core.device}')
     else:
-        from .cuda import CudaCore
-        core = CudaCore()
+        raise SystemExit(f'unknown backend {a.backend}')
     r = Router(model, core, Params(**kw))
-    ok = r.run()
+    ok = r.run(resume=a.resume, save=a.save_routes)
+    if a.save_final:
+        r.save_routes(a.save_final)
     sol = r.solution()
     t2 = time.perf_counter()
     sol['stats'].update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0, backend=a.backend, pitch=a.pitch)

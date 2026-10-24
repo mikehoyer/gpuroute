@@ -24,8 +24,57 @@ def build_cpu():
     src = os.path.join(REPO, 'csrc', 'cpu_core.cpp')
     so = os.path.join(BUILD, 'libgpuroute_cpu.so')
     if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-        subprocess.run(['g++', '-O3', '-march=native', '-std=c++17', '-shared', '-fPIC', '-o', so, src], check=True)
+        # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
+        subprocess.run(['g++', '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC', '-o', so,
+                        src], check=True)
     return so
+
+
+_LIB = None
+
+
+def cpu_lib():
+    """The CPU core library with the model-building entry points declared (shared by Model and CpuCore)."""
+    global _LIB
+    if _LIB is None:
+        L = C.CDLL(build_cpu())
+        L.gr_static_copper.restype = None
+        L.gr_static_copper.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
+                                       f64p, f64p, i32p, C.c_int, f64p, f64p, C.c_double, C.c_double, C.c_double,
+                                       C.c_int, i32p, i32p, i32p, u8p, f64p, f64p, i32p, f64p, i32p, i32p]
+        L.gr_static_holes.restype = None
+        L.gr_static_holes.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
+                                      f64p, f64p, C.c_double, C.c_double, C.c_double, C.c_double, C.c_int, u8p, f64p,
+                                      f64p, i32p, f64p, i32p, i32p]
+        L.gr_label.restype = C.c_int32
+        L.gr_label.argtypes = [C.c_int, C.c_int, u8p, i32p]
+        L.gr_region_dist.restype = None
+        L.gr_region_dist.argtypes = [C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, C.c_int, C.c_int, C.c_int,
+                                     i32p, f64p, f64p, u8p, f64p]
+        _LIB = L
+    return _LIB
+
+
+def label4(mask):
+    """4-connected component labels of a 2-D bool mask (C++): (labels int32, count)."""
+    m = np.ascontiguousarray(mask, np.uint8)
+    lab = np.empty(m.shape, np.int32)
+    n = cpu_lib().gr_label(m.shape[1], m.shape[0], _ptr(m, u8p), _ptr(lab, i32p))
+    return lab, int(n)
+
+
+def region_dist(grid, win, region):
+    """geom.poly_region_dist over grid window (i0, j0, i1, j1), in C++: (dist, inside, boundary dist) [h, w]."""
+    i0, j0, i1, j1 = win
+    loops = [np.asarray(region['outer'], np.float64)] + [np.asarray(h, np.float64) for h in region.get('holes', [])]
+    npts = np.array([len(l) for l in loops], np.int32)
+    pts = np.ascontiguousarray(np.concatenate(loops).reshape(-1))
+    sh = (max(0, j1 - j0), max(0, i1 - i0))
+    d, ins, db = np.empty(sh), np.empty(sh, np.uint8), np.empty(sh)
+    if sh[0] and sh[1]:
+        cpu_lib().gr_region_dist(grid.x0, grid.y0, grid.g, i0, j0, i1, j1, len(loops), _ptr(npts, i32p),
+                                 _ptr(pts, f64p), _ptr(d, f64p), _ptr(ins, u8p), _ptr(db, f64p))
+    return d, ins.astype(bool), db
 
 
 class CpuCore:
@@ -37,7 +86,7 @@ class CpuCore:
         if threads > 1:
             from concurrent.futures import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(threads)      # ctypes releases the GIL during gr_search
-        self.lib = C.CDLL(build_cpu())
+        self.lib = cpu_lib()
         L = self.lib
         L.gr_capsule_cells.restype = C.c_int64
         L.gr_capsule_cells.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, i64p,
@@ -49,22 +98,31 @@ class CpuCore:
         L.gr_spans_mask.argtypes = [i32p, C.c_int64, C.c_int, C.c_int, C.c_int, C.c_int, u8p]
         L.gr_span_add.restype = None
         L.gr_span_add.argtypes = [i32p, C.c_int, i32p, C.c_int64, C.c_int32]
+        L.gr_stamp.restype = C.c_int64
+        L.gr_stamp.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, C.c_int, f64p,
+                               C.c_int, f64p, C.c_int, C.c_double, C.c_double, C.c_double, C.c_double, C.c_double,
+                               i32p, i32p, C.c_int32, i32p, C.c_int64]
+        L.gr_apply_spans.restype = None
+        L.gr_apply_spans.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, i32p, i32p, i32p, C.c_int64, C.c_int32]
+        L.gr_smooth_run.restype = C.c_int64
+        L.gr_smooth_run.argtypes = [C.c_int, i32p, i32p, C.c_int, C.c_int, i32p, u8p, i32p, C.c_int64]
         L.gr_search.restype = C.c_int
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                 i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
                                 C.c_int, C.c_float, C.c_float, C.c_float, C.c_float,
-                                C.c_int, C.c_int, C.c_int, C.c_int, i32p,
+                                C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
                                 C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p]
 
         L.gr_search_dir.restype = C.c_int
         L.gr_search_dir.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                     i32p, f32p, f32p, i32p, i32p, u8p, u8p,
                                     C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float,
-                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p,
+                                    C.c_float,
+                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
                                     C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p]
 
     def search_dir(self, S, net, roi, src, tgt, via_cost, wchange, g, b45, b90, bexit, plane_site=None,
-                   via_block=None, tbox=None, smask=None, tmask=None):
+                   via_block=None, tbox=None, smask=None, tmask=None, pres=0.0):
         """Direction-aware search (polish pass, hard occupancy). Returns (path int64[], cost, expanded)."""
         src = np.ascontiguousarray(src, np.int64)
         tgt = np.ascontiguousarray(tgt, np.int64)
@@ -78,12 +136,46 @@ class CpuCore:
             n = self.lib.gr_search_dir(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
                                        _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                        _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(plane_site, u8p),
-                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit,
-                                       i0, j0, i1, j1, _ptr(tbox, i32p), len(src), _ptr(src, i64p), _ptr(smask, u8p),
+                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit, pres,
+                                       i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox), len(src), _ptr(src, i64p), _ptr(smask, u8p),
                                        len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap,
                                        _ptr(out, f64p))
             if n >= 0:
                 return path[:n][::-1].copy(), float(out[0]), int(out[1])
+            cap *= 4
+
+    def stamp(self, grid, segs, vias, rcp, nr, vrB, vdB, hc, h2h, margin, cnt_trk, cnt_via, delta):
+        """All routing classes' stamps of one net (see gr_stamp): applies delta to the host maps, returns the spans
+        int32 [n, 4] = (map, j, i0, i1)."""
+        segs = np.ascontiguousarray(segs, np.float64).reshape(-1, 6)
+        vias = np.ascontiguousarray(vias, np.float64).reshape(-1, 2)
+        rcp = np.ascontiguousarray(rcp, np.float64)
+        cap = 1 << 15
+        while True:
+            out = np.empty((cap, 4), np.int32)
+            n = self.lib.gr_stamp(grid.nx, grid.ny, grid.x0, grid.y0, grid.g, len(segs), _ptr(segs, f64p), len(vias),
+                                  _ptr(vias, f64p), len(rcp), _ptr(rcp, f64p), nr, vrB, vdB, hc, h2h, margin,
+                                  _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), delta, _ptr(out, i32p), cap)
+            if n >= 0:
+                return out[:n].copy()
+            cap = -n
+
+    def apply_spans(self, grid, nrc, nr, cnt_trk, cnt_via, spans, delta):
+        sp = np.ascontiguousarray(spans, np.int32)
+        self.lib.gr_apply_spans(grid.nx, grid.ny, nrc, nr, _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), _ptr(sp, i32p),
+                                len(sp), delta)
+
+    def smooth_run(self, nx, own2d, cnt2d, net, run, fixed):
+        """C++ smoothing of one run (see gr_smooth_run): run int32 [n, 2] (i, j), fixed uint8 [n] -> int32 [m, 2]."""
+        run = np.ascontiguousarray(run, np.int32)
+        fixed = np.ascontiguousarray(fixed, np.uint8)
+        cap = 4 * len(run) + 64
+        while True:
+            out = np.empty((cap, 2), np.int32)
+            n = self.lib.gr_smooth_run(nx, _ptr(own2d, i32p), _ptr(cnt2d, i32p), net, len(run), _ptr(run, i32p),
+                                       _ptr(fixed, u8p), _ptr(out, i32p), cap)
+            if n >= 0:
+                return out[:n]
             cap *= 4
 
     def capsule_cells(self, grid, caps):
@@ -136,7 +228,7 @@ class CpuCore:
                                    _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                    _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(S['hist_via'], f32p),
                                    _ptr(plane_site, u8p), _ptr(via_block, u8p), _ptr(own_sub, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
-                                   _ptr(tbox, i32p),
+                                   _ptr(tbox, i32p), _nbox(tbox),
                                    len(src), _ptr(src, i64p), len(tgt), _ptr(tgt, i64p), _ptr(path, i64p), cap,
                                    _ptr(out, f64p))
             if n >= 0:
@@ -160,11 +252,18 @@ class CpuCore:
         router.stats['expanded'] += exp
 
 
-def target_box(router, j):
-    """A* bound: bounding box (i0, j0, i1, j1) of the job's targets, or None (no heuristic) when the plane is a
-    target or the heuristic is switched off."""
+def _nbox(tbox):
+    return 0 if tbox is None else len(tbox) // 4
+
+
+def target_box(router, j, multi=True):
+    """A* bound: target boxes int32 [n * 4] of (i0, j0, i1, j1), one per target island when the job lists them
+    (j.tboxes), else the bounding box of all targets; None (no heuristic) when the plane is a target or the
+    heuristic is switched off. multi=False: the single bounding box (GPU)."""
     if j.plane or not router.p.astar or len(j.tgt) == 0:
         return None
+    if getattr(j, 'tboxes', None) is not None and multi:
+        return np.ascontiguousarray(j.tboxes, np.int32).reshape(-1)
     c = j.tgt % router.N
     nx = router.m.grid.nx
     jj, ii = c // nx, c % nx

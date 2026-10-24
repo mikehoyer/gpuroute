@@ -5,6 +5,8 @@
         [--bbox x0 y0 x1 y1]
 
 --mono --layer L draws only that layer's copper, black on white, for pixel comparison with a KiCad SVG export.
+--side F|B: review view of one side (as seen from that side: B is mirrored left-right): that side's routed tracks
+bright, its pads and fixed (pre-routed) copper in a lighter tint, the other side faint, vias as white rings.
 """
 import argparse
 import struct
@@ -92,6 +94,68 @@ def render(prob, sol, ppm, layer=None, mono=False, box=None):
     return img.clip(0, 255).astype(np.uint8), grid
 
 
+def side_view(prob, sol, ppm, side, box=None):
+    """Review render of one side: (rgb uint8, grid). Colours: routed tracks = layer colour, fixed copper (pads,
+    pre-routes) lighter, other routing layer faint, vias white rings, rule areas hatched."""
+    x0, y0, x1, y1 = box or prob.outline_bbox()
+    g = 1.0 / ppm
+    grid = Grid(x0 + g / 2, y0 + g / 2, int(round((x1 - x0) * ppm)), int(round((y1 - y0) * ppm)), g)
+    me = 'F.Cu' if side.upper().startswith('F') else 'B.Cu'
+    other = 'B.Cu' if me == 'F.Cu' else 'F.Cu'
+    img = np.zeros((grid.ny, grid.nx, 3), dtype=np.float32) + 18
+
+    def masks(layer):
+        fixed = np.zeros((grid.ny, grid.nx), bool)
+        pads = np.zeros_like(fixed)
+        for c in prob.copper(layer):
+            stamp(pads if c['kind'] == 'pad' else fixed, grid, c['pts'], c['r'])
+        routed = np.zeros_like(fixed)
+        if sol:
+            for t in sol['tracks']:
+                if t['layer'] == layer:
+                    stamp(routed, grid, [t['a'], t['b']], t['width'] / 2)
+        return pads, fixed, routed
+
+    pads, fixed, routed = masks(other)
+    m = pads | fixed | routed
+    img[m] = img[m] * 0.75 + np.array(COLORS[other]) * 0.25
+    pads, fixed, routed = masks(me)
+    base = np.array(COLORS[me], np.float32)
+    light = base * 0.45 + 255 * 0.55
+    img[fixed] = img[fixed] * 0.15 + light * 0.85
+    img[routed] = img[routed] * 0.1 + base * 0.9
+    img[pads] = img[pads] * 0.1 + np.array((214, 180, 90)) * 0.9
+    X, Y = grid.coords(0, 0, grid.nx, grid.ny)
+    for k in prob.d['keepouts']:
+        if me not in k['layers'] and other not in k['layers']:
+            continue
+        for reg in k['outline']:
+            inside = geom.inside_polygon(X, Y, reg['outer'])
+            hatch = ((np.round(X * 4) + np.round(Y * 4)) % 4) == 0
+            img[inside & hatch] = img[inside & hatch] * 0.5 + np.array([200, 200, 200]) * 0.5
+    vias = [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in prob.d['vias']]
+    if sol:
+        vias += [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in sol['vias']]
+    ring = np.zeros((grid.ny, grid.nx), bool)
+    hole = np.zeros_like(ring)
+    for pos, r, dr in vias:
+        stamp(ring, grid, [pos], r)
+        stamp(hole, grid, [pos], dr)
+    img[ring] = (235, 235, 235)
+    img[hole] = (30, 30, 30)
+    for h in prob.holes():
+        hm = np.zeros_like(ring)
+        stamp(hm, grid, h['pts'], h['r'])
+        img[hm] = (30, 30, 30)
+    for reg in prob.d['outline']:
+        d = geom.boundary_dist(X, Y, reg['outer'])
+        img[d < 1.5 * g] = (230, 230, 0)
+    img = img.clip(0, 255).astype(np.uint8)
+    if me == 'B.Cu':
+        img = img[:, ::-1]
+    return img, grid
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('problem')
@@ -101,10 +165,14 @@ def main():
     ap.add_argument('--mono', action='store_true')
     ap.add_argument('--px-per-mm', type=float, default=20)
     ap.add_argument('--bbox', type=float, nargs=4)
+    ap.add_argument('--side', choices=('F', 'B'))
     a = ap.parse_args()
     prob = Problem(a.problem)
     sol = load_solution(a.solution) if a.solution else None
-    img, _ = render(prob, sol, a.px_per_mm, a.layer, a.mono, a.bbox)
+    if a.side:
+        img, _ = side_view(prob, sol, a.px_per_mm, a.side, a.bbox)
+    else:
+        img, _ = render(prob, sol, a.px_per_mm, a.layer, a.mono, a.bbox)
     write_png(a.out, img)
     print(a.out, img.shape)
 

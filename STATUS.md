@@ -75,3 +75,95 @@ claudette: `GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 -m gpuroute.route pro
 trogdor: `python3 kicad/import_solution.py tests/carrier/carrier.kicad_pcb solution.json out/x` then
 `python3 kicad/drc_diff.py out/baseline_unrouted/drc.rpt out/x/drc.rpt`.
 Tests: `tests/m0_roundtrip.py`, `tests/test_capsule.py`, `tests/test_parity.py` (claudette), `tools/svg_compare.py`.
+
+## 24 Oct 2026: branch rocm-optimizer (M5-M8)
+Fixture `tests/carrier24` = the hw/carrier stage-2 board of 24 Oct 10:34 (unrouted, what route_pcb.py sends to
+gpuroute) + its problem.json; settings = route_pcb.py's (`tools/bench_carrier.sh`, no `--skip-net`). Metrics:
+`tools/sol_stats.py`; KiCad: `kicad/import_solution.py` + `kicad/drc_diff.py out/baseline24/drc.rpt ...` (baseline =
+the unrouted board: 140 violations incl. 5 pre-route clearances, 146 unconnected); renders of the owner's two areas:
+`tools/render_areas.py` (bottom: GPS can SH1 / TP1-TP10 / U3 / U4 / Q1, mirrored; top: between the DF40s).
+
+### M5 ROCm/HIP backend (done)
+One GPU source `csrc/gpu_core.cu` for nvcc and hipcc via `csrc/gpu_runtime.h` (openEMS-GPU scheme); binding
+`gpuroute/gpu.py` (`--backend hip|cuda`, `--device`, `GPUROUTE_DEVICE`; `cuda.py` stays an alias). trogdor: hipcc of
+the private ROCm 7.2.4 (~/opt/openEMS-gpu/rocm, rpath'd; Ubuntu's ROCm 5.7 fails on the non-display card), gfx1100,
+`HIP_VISIBLE_DEVICES=1` = PCI 23:00 (never both HIP_ and ROCR_VISIBLE_DEVICES=1: that leaves 0 devices).
+Parity (tests/test_parity.py --backend hip): 0 failures on carrier and carrier24, worst cost difference 8e-7.
+
+| carrier24, full settings incl. polish | wall | route | polish | segments / vias / length | KiCad new errors / unconnected |
+|---|---|---|---|---|---|
+| CPU (trogdor, 1 thread) | 402 s | 396 s | 216 s | 813 / 189 / 1349 mm | 0 / 1 (+5V pour split once) |
+| HIP 7900 XTX (M5) | 264 s | 257 s | 208 s (CPU) | 787 / 191 / 1386 mm | 0 / 0 |
+| CUDA RTX 5060 Ti (claudette, 24 Oct 10:31 board, from route_pcb's log) | ~314 s | 305 s | 282 s (CPU) | 762 / 193 | 0 / 0 after route_pcb |
+Without the polish: CPU 155 s, HIP 49 s (negotiation 83 iterations: two nets oscillate at pres_max for ~60).
+(23 Oct numbers above: CUDA 9.6 s on the older fixture without polish.)
+
+### M6 hot paths into the cores (done)
+- stamping: `gr_stamp` (all classes in one call, rasterisation shared by classes with equal radii, one GPU launch);
+  bit-identical (tests/test_stamp.py). 15 s -> 5 s.
+- model: `gr_static_copper` / `gr_static_holes` / `gr_region_dist` (<= 8 threads, -ffp-contract=off): owner maps,
+  plane sites, attach cells identical to numpy (tests/test_model_native.py). 5.7 s -> 2.3 s.
+- smoothing `gr_smooth_run` (identical), conflicts / tree cells / polish mask lookups vectorised.
+- CPU searches: thread-local epoch pools (no per-call allocation); A* bound per axis with diagonals no dearer than
+  two straights; one box per target island.
+- GPU: fused compaction + threshold (2 launches per step), and a real fix: A* pruning with a 1e-4 band (PRUNE_TOL).
+  Before, equal-cost ties came out differently from run to run (float d + h of an optimal-path state rounding above
+  the best cost made its survival schedule-dependent); now repeated, fused/unfused and K=8/16 runs are identical.
+- **Polish on the GPU**: `grc_search_dir_batch` is the twin of gr_search_dir (heading states, bend costs, exits,
+  masks, hard occupancy, plane/pour targets) on 8x8 tiles; tests/test_parity_dir.py 0 failures (both fixtures, plane
+  rounds, masks, via blocks), 41 s CPU vs 2.6 s GPU on the same 63 jobs. `polish_gpu=0` = CPU reference.
+- `--save-routes` / `--resume` checkpoints (restart at the polish).
+
+| carrier24, HIP 7900 XTX | wall | model | negotiation+clean-up+smooth | polish | result |
+|---|---|---|---|---|---|
+| M5 | 264 s | 5.8 s | 49 s | 208 s | 787 seg / 191 vias / 1386 mm, 25 jogs, DRC 0 / 0 |
+| M6 | **51 s** | 2.4 s | 29 s | 19 s | 771 seg / 189 vias / 1386 mm, 21 jogs, DRC 0 / 0 |
+Polish costs per search are identical CPU vs GPU; equal-cost ties resolve differently, which ended slightly better
+here (polish metric 2603 vs 2630). Images: out/img/m5_{bottom,top}.png (CPU | HIP), out/img/m6_*.png (M5 | M6).
+Left in the GPU: in-tile convergence latency (~160 us per step, independent of launches: 13 s negotiation sweeps,
+14 s polish sweeps); the 60 oscillation iterations of two nets (M8's rip-up should end them).
+
+### M7 post-route optimizer (done, options; `tools/bench_m7.sh`)
+Settings: `polish_via_cost=10 polish_wchange=1.0 clean=1` (+ guards and `keep_matched`, on by default);
+`pad_axis=1 pad_approach=0.1` optional. What each does: DESIGN-level notes in the M7 commit (a906eda).
+- via minimisation (polish prices vias at 10 mm), neck-down hysteresis, arm-based branch masks (no acute junctions
+  at vias / path ends / width changes), jog removal + 45-degree chamfers on the grid paths (optimize.py), pad
+  centre-line access (option), guards on every post-route edit (pour split, thermal spokes), length-matched / coupled
+  nets untouched (export `nets[].matched`: ETH0-3, LINE_A-D, USB pairs are pre-routes and never edited).
+- orthogonality: every routed segment is exactly 0/45/90 degrees (grid-octilinear; `off_axis` 0 throughout).
+
+| carrier24 HIP | segments | vias | length (outside pads) | bends 45/90 | acute junct. | jogs (tiny < 0.15) | KiCad new / unconn. (route_pcb rule) |
+|---|---|---|---|---|---|---|---|
+| M6 | 771 | 189 | 1386 (1372) | 379 / 0 | 1 | 21 (4) | 0 / 0 |
+| M7 | 773 | **161** | 1392 (1378) | 433 / 0 | 1 | 28 (6) | 0 / 0 (raw: 1 starved SMD R13.2) |
+| M7 + pad_axis | 918 | 163 | 1625 (1453) | 558 / 0 | 3 | 26 (11) | 0 / 0 (raw 0 / 0) |
+Via minimisation removes 28 signal vias for +0.4 % length; the extra 45-degree bends are the price of staying on one
+layer. pad_axis gives clean centre-line pad entries but +6 % length outside pads and +30 % bends, so it is an
+option, not the default. Most remaining jogs are forced by neighbouring copper (moving them is illegal; that needs
+shoving). Images: out/img/m7_{bottom,top}.png (M6 | M7), out/img/m7_padaxis_*.png.
+
+### M8 rip-up and push-and-shove (partly done)
+Done: negotiation rip-up and retry (`ripup=1`: stuck nets + the nets in their way, stuck first; carrier 83 -> 47
+iterations on HIP, 299 -> 126 on CPU); `local_negotiate` (rip-up and retry with a net held fixed); pour cuts and
+through-hole thermal starvation as negotiation constraints (extra history rounds), `pour_repair` / `pour_bridge`;
+KiCad-accurate fill models (pour connectivity like the ratsnest, thermal spokes along the pad's spoke angle with the
+zones' gap / spoke / min width, higher-priority zones) validated against KiCad on 5 carrier results; own-via
+hole-to-hole conflicts (fixed a latent master bug: two vias of one search too close, KiCad hole_near_hole on /PPS);
+neighbour-aware acceptance of every edit; soft-occupancy mode of the direction-aware search (CPU + GPU, parity
+tested) as the basis of shove trials.
+Not done: the polish shove trials themselves (route a net through others with `pres > 0`, then `local_negotiate`
+the pushed nets) and geometric push of single runs. Reason: the time went into making rip-up safe for the KiCad
+result (it changed the negotiation so that the +5V pour split and thermals starved, which the old guards could not
+see); the building blocks are in place.
+
+| carrier24 HIP, route_pcb settings + M7 + `ripup=1` | wall | segments | vias | length | jogs (tiny) | KiCad new / unconn. |
+|---|---|---|---|---|---|---|
+| M8 | 70 s * | 836 | 163 | 1407 | 31 (6) | 0 / 0 after route_pcb's SMD rule (raw: C15.2 starved SMD) |
+\* an openEMS job (fe_run.py) was on GPU 1 during this run; uncontended M6 wall was 51 s. Images:
+out/img/m8_{bottom,top}.png (M6 | M8). M8 removes more layer hops on the top side; one thick +3V3 F.Cu run now
+crosses the module area diagonally.
+`tools/kicad_check.py`: import + DRC, then route_pcb.py's rule (SMD pads starved of spokes become solid) + DRC.
+
+### Next
+Polish shove trials (above); in-tile directional sweeps on the GPU (in-tile convergence is now the GPU cost);
+smoothing produces jogs that the hard polish cannot always remove (a min-segment-length search would); diff pairs.

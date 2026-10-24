@@ -237,8 +237,13 @@ def main():
         m = dru.matching_opt(rules, 'annular_width', V)
         if m and 'min' in m:
             vd = max(vd, vh + 2 * m['min'])
+        # length-matched / coupled nets (skew, length, diff-pair rules; undecidable conditions count): the
+        # post-route optimizer must not change their length
+        matched = any(r['condition'] is None or dru.evaluate(r['condition'], A, {}) is not False
+                      for r in rules if set(r['constraints']) & {'skew', 'length', 'diff_pair_gap',
+                                                                 'diff_pair_uncoupled'})
         n.update(cclass=sig_index[sig(n)], track_width=round(w, 6), via_diameter=round(vd, 6),
-                 via_drill=round(vh, 6), clearance=nc['clearance'])
+                 via_drill=round(vh, 6), clearance=nc['clearance'], matched=bool(matched))
 
     # ---------------- pads ----------------
     pads = []
@@ -258,6 +263,10 @@ def main():
                 shape=next(iter(shapes.values())) if len(uniq) == 1 else None,
                 shapes=None if len(uniq) == 1 else shapes,
                 hole=hole_shape(p), plated=attr == pcbnew.PAD_ATTRIB_PTH,
+                # zone connection: the pad's own, else its footprint's, -1 = the zone's (0 none, 1 thermal, 2 full,
+                # 3 thermal for THT only); thermal spoke angle in board degrees (pad angle + orientation)
+                zone_conn=int(p.GetZoneConnection() if p.GetZoneConnection() >= 0 else fp.GetZoneConnection()),
+                spoke_angle=round((p.GetThermalSpokeAngleDegrees() + p.GetOrientationDegrees()) % 180.0, 3),
                 kind={pcbnew.PAD_ATTRIB_PTH: 'pth', pcbnew.PAD_ATTRIB_SMD: 'smd', pcbnew.PAD_ATTRIB_CONN: 'conn',
                       pcbnew.PAD_ATTRIB_NPTH: 'npth'}[attr],
                 # the pad's own override, else its footprint's (KiCad 7 resolves it this way; GetLocalClearance() is the
@@ -298,6 +307,9 @@ def main():
         elif zl:
             zones.append(dict(net=int(z.GetNetCode()), layers=zl, priority=int(z.GetAssignedPriority()),
                               clearance=mm(z.GetLocalClearance()), min_width=mm(z.GetMinThickness()),
+                              thermal_gap=mm(z.GetThermalReliefGap()),
+                              spoke_width=mm(z.GetThermalReliefSpokeWidth()),
+                              thermal=z.GetPadConnection() == pcbnew.ZONE_CONNECTION_THERMAL,
                               outline=poly_set(z.Outline())))
 
     # ---------------- other copper (graphics, text) as fixed netless obstacles ----------------
