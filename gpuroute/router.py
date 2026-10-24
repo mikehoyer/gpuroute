@@ -22,11 +22,12 @@ from .model import MARGIN
 class Params:
     pres0 = 2.0          # present-congestion factor, first iteration (sweep 23 Oct: fastest, same length)
     pres_mult = 2.5
+    pres_max = 2000.0     # cap: beyond this the GPU's packed cost field overflows (grc_search_batch -1)
     hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
     wchange = 0.05       # cost of a width change (neck-down) at a cell
     neck_factor = 1.5    # cost multiplier for neck-down cells
-    max_iter = 40
+    max_iter = 80
     roi_margin = 2.0     # mm around the net's islands
     fan_margin = 1.5     # mm around a plane-net island for its fan-out
     batch = 'gs'         # gs: one net per batch; disjoint: nets with disjoint regions together; jacobi: all nets
@@ -516,7 +517,7 @@ class Router:
                         self.hist_via.reshape(-1)[c[1]] += p.hist_inc
             if hasattr(self.core, 'on_hist'):
                 self.core.on_hist()
-            pres *= p.pres_mult
+            pres = min(pres * p.pres_mult, p.pres_max)
             todo = [n for n in nets if n in bad]
         if not bad and p.cleanup:
             t0 = time.perf_counter()

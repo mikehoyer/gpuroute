@@ -21,6 +21,7 @@ from . import geom
 from .grid import Grid
 
 MARGIN = 0.01          # mm added to every clearance (covers grid-segment sagitta, see DESIGN.md)
+EDGE_GRID = 0.03       # extra edge margin: the outline distance is sampled at cell centres (vias landed 0.015 short)
 ATTACH_DEPTH = 0.01    # an attach cell lies at least this far inside its copper
 
 
@@ -301,8 +302,8 @@ class Model:
         ec = R['edge_clearance']
         for rc in range(nrc):
             for li in range(self.nr):
-                merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN), -1)
-            merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + ec + MARGIN), -1)
+                merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN + EDGE_GRID), -1)
+            merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + ec + MARGIN + EDGE_GRID), -1)
         self.inside = inside
 
     # ------------------------------------------------------------------ planes
