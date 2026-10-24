@@ -262,19 +262,21 @@ class Router:
         return (0, 0, self.m.grid.nx, self.m.grid.ny)
 
     def tree_cells(self, net, path):
-        """Path cells on routing layers, expanded to every width variant that is legal there."""
-        M = self.m
-        out = []
-        s_arr, c_arr = path // self.N, path % self.N
-        for s, c in zip(s_arr.tolist(), c_arr.tolist()):
-            if s >= M.nr * M.NV:
-                continue
-            li = s // M.NV
-            for v in range(M.NV):
-                o = M.own_trk[M.net_rcs[net][v], li].reshape(-1)[c]
-                if o == -1 or o == net:
-                    out.append((li * M.NV + v) * self.N + c)
-        return out
+        """Path cells on routing layers, expanded to every width variant that is legal there (cell-major order)."""
+        M, N = self.m, self.N
+        path = np.asarray(path, np.int64)
+        s_arr, c_arr = path // N, path % N
+        keep = s_arr < M.nr * M.NV
+        li, c = s_arr[keep] // M.NV, c_arr[keep]
+        rcs = M.net_rcs[net]
+        cand = np.empty((len(c), M.NV), np.int64)
+        ok = np.empty((len(c), M.NV), bool)
+        own = M.own_trk.reshape(len(M.rcs), M.nr, -1)
+        for v in range(M.NV):
+            o = own[rcs[v], li, c]
+            ok[:, v] = (o == -1) | (o == net)
+            cand[:, v] = (li * M.NV + v) * N + c
+        return cand[ok].tolist()
 
     def via_block_cells(self, net, vias):
         """Flat board cells where a new via of `net` would be too close (hole-to-hole) to one of `vias`; the via
@@ -533,24 +535,37 @@ class Router:
     # ------------------------------------------------------------------ conflicts
     def conflicts(self, net):
         """List of conflicting cells of the net's route: ('t', li, cell) / ('v', cell)."""
-        M = self.m
+        M, N = self.m, self.N
         rcs = M.net_rcs[net]
+        plane = M.nr * M.NV
+        ct = self.cnt_trk.reshape(len(M.rcs), M.nr, -1)
+        cv = self.cnt_via[rcs[0]].reshape(-1)
+        ps = M.plane_site[net].reshape(-1) if net in M.plane_site else None
         out = []
         for path in self.routes[net]:
-            s_arr, c_arr = path // self.N, path % self.N
-            for k in range(len(path)):
-                s, c = int(s_arr[k]), int(c_arr[k])
-                if s < M.nr * M.NV:
-                    li, v = s // M.NV, s % M.NV
-                    if self.cnt_trk[rcs[v], li].reshape(-1)[c] > 1:
-                        out.append(('t', li, c))
-                if k > 0 and c == int(c_arr[k - 1]) and (s // M.NV) != (int(s_arr[k - 1]) // M.NV):
-                    ps_ = int(s_arr[k - 1])
-                    if s == M.nr * M.NV and ps_ < M.nr * M.NV and net in M.plane_site and \
-                            (int(M.plane_site[net].reshape(-1)[c]) >> (1 + ps_ // M.NV)) & 1:
-                        continue                              # ends in its pour on that layer: no via here
-                    if self.cnt_via[rcs[0]].reshape(-1)[c] > 1:
-                        out.append(('v', c))
+            path = np.asarray(path, np.int64)
+            if not len(path):
+                continue
+            s_arr, c_arr = path // N, path % N
+            tr = s_arr < plane
+            li, v = s_arr // M.NV, s_arr % M.NV
+            bad_t = np.zeros(len(path), bool)
+            rcv = np.asarray(rcs)[np.where(tr, v, 0)]
+            bad_t[tr] = ct[rcv[tr], li[tr], c_arr[tr]] > 1
+            bad_v = np.zeros(len(path), bool)
+            k = np.nonzero((c_arr[1:] == c_arr[:-1]) & (li[1:] != li[:-1]))[0] + 1
+            if len(k):
+                kk = k
+                if ps is not None:
+                    pour = (s_arr[kk] == plane) & (s_arr[kk - 1] < plane)
+                    pour &= ((ps[c_arr[kk]].astype(np.int64) >> (1 + li[kk - 1])) & 1).astype(bool)
+                    kk = kk[~pour]                            # ends in its pour on that layer: no via here
+                bad_v[kk] = cv[c_arr[kk]] > 1
+            for i in np.nonzero(bad_t | bad_v)[0].tolist():
+                if bad_t[i]:
+                    out.append(('t', int(li[i]), int(c_arr[i])))
+                if bad_v[i]:
+                    out.append(('v', int(c_arr[i])))
         return out
 
     # ------------------------------------------------------------------ PathFinder
@@ -843,39 +858,9 @@ class Router:
                 continue
             li, v = s // M.NV, s % M.NV
             rc = M.net_rcs[net][v]
-            own, cnt = M.own_trk[rc, li], self.cnt_trk[rc, li]
-
-            def ok(cells):
-                if not cells:
-                    return True
-                ii = np.fromiter((c[0] for c in cells), np.int64, len(cells))
-                jj = np.fromiter((c[1] for c in cells), np.int64, len(cells))
-                o = own[jj, ii]
-                return bool((((o == -1) | (o == net)) & (cnt[jj, ii] == 0)).all())
-
-            fx = [0] + [q for q in range(1, len(run) - 1) if (li, run[q][1] * nx + run[q][0]) in fixed] + \
-                 [len(run) - 1]
-            cells = [run[0]]
-            for a, b in zip(fx, fx[1:]):
-                i = a
-                while i < b:
-                    best_j, best_cells = i + 1, [run[i + 1]]
-                    misses = 0
-                    for j in range(i + 2, b + 1):
-                        cand = None
-                        for var in (0, 1):
-                            cc = self.octi_cells(run[i], run[j], var)
-                            if ok(cc):
-                                cand = cc
-                                break
-                        if cand is not None:
-                            best_j, best_cells, misses = j, cand, 0
-                        else:
-                            misses += 1
-                            if misses > 8:
-                                break
-                    cells += best_cells
-                    i = best_j
+            fx = np.fromiter(((li, run[q][1] * nx + run[q][0]) in fixed for q in range(len(run))), np.uint8, len(run))
+            cells = self.core.smooth_run(nx, M.own_trk[rc, li], self.cnt_trk[rc, li], net, np.array(run, np.int32),
+                                         fx).tolist()
             out += [s * N + j * nx + i for (i, j) in cells]
             k = e + 1
         return np.array(out, np.int64)

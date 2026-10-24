@@ -55,6 +55,8 @@ class CpuCore:
                                i32p, i32p, C.c_int32, i32p, C.c_int64]
         L.gr_apply_spans.restype = None
         L.gr_apply_spans.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, i32p, i32p, i32p, C.c_int64, C.c_int32]
+        L.gr_smooth_run.restype = C.c_int64
+        L.gr_smooth_run.argtypes = [C.c_int, i32p, i32p, C.c_int, C.c_int, i32p, u8p, i32p, C.c_int64]
         L.gr_search.restype = C.c_int
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                 i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
@@ -112,6 +114,19 @@ class CpuCore:
         sp = np.ascontiguousarray(spans, np.int32)
         self.lib.gr_apply_spans(grid.nx, grid.ny, nrc, nr, _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), _ptr(sp, i32p),
                                 len(sp), delta)
+
+    def smooth_run(self, nx, own2d, cnt2d, net, run, fixed):
+        """C++ smoothing of one run (see gr_smooth_run): run int32 [n, 2] (i, j), fixed uint8 [n] -> int32 [m, 2]."""
+        run = np.ascontiguousarray(run, np.int32)
+        fixed = np.ascontiguousarray(fixed, np.uint8)
+        cap = 4 * len(run) + 64
+        while True:
+            out = np.empty((cap, 2), np.int32)
+            n = self.lib.gr_smooth_run(nx, _ptr(own2d, i32p), _ptr(cnt2d, i32p), net, len(run), _ptr(run, i32p),
+                                       _ptr(fixed, u8p), _ptr(out, i32p), cap)
+            if n >= 0:
+                return out[:n]
+            cap *= 4
 
     def capsule_cells(self, grid, caps):
         caps = np.ascontiguousarray(caps, dtype=np.float64).reshape(-1, 5)

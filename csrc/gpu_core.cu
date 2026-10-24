@@ -15,6 +15,7 @@
 #include <cmath>
 #include <vector>
 #include <chrono>
+#include <cstdlib>
 #include "gpu_runtime.h"
 
 #define NSMAX 8
@@ -134,6 +135,12 @@ __global__ void k_set_u8(uint8_t* a, const int64_t* idx, int64_t n) {
 // target are dropped (consistent heuristic: nothing they produce could). Jobs with pending work but nothing below
 // the threshold get thr = min pending key + delta in k_thresh.
 #define KINF 0x7f800000u
+// A* pruning keeps every state within a relative 1e-4 of the best target found so far. Along an optimal path d + h is
+// mathematically <= the target cost but its float value can exceed it by rounding; with a tolerance-free test such
+// states were dropped or kept depending on which of two equal-cost paths reached a target first, and equal-cost
+// ties came out differently from run to run. With the band every state an optimal path can use is always explored,
+// so ties resolve by the packed (dist, parent) minimum of a unique fixpoint: identical paths on every run.
+#define PRUNE_TOL 1.0001f
 __global__ void k_compact(const Job* jobs, int njobs, uint32_t* tkey, const float* thr, const u64* best,
                           int32_t* act, int32_t* nact, size_t act_cap, int32_t* jact, uint32_t* jmin) {
     int jb = blockIdx.y;
@@ -146,7 +153,7 @@ __global__ void k_compact(const Job* jobs, int njobs, uint32_t* tkey, const floa
         uint32_t kb = *f;
         if (kb == KINF) continue;
         float key = __uint_as_float(kb);
-        if (key > bd) { *f = KINF; continue; }
+        if (key > bd * PRUNE_TOL) { *f = KINF; continue; }
         if (key < th) {
             *f = KINF;
             int k = atomicAdd(nact, 1);
@@ -167,6 +174,53 @@ __global__ void k_thresh(int njobs, float* thr, int32_t* jact, uint32_t* jmin, f
     }
     jact[jb] = 0;
     jmin[jb] = KINF;
+}
+
+// Fused compaction + threshold step, one block per job: take the tiles below the job's threshold; if there are none
+// but work is pending, raise the threshold to (min pending key + delta) and take again in the same launch (the
+// separate k_compact / k_thresh pair spent a whole step on the raise).
+__global__ void k_compact_fused(const Job* jobs, int njobs, uint32_t* tkey, float* thr, const u64* best, int32_t* act,
+                                int32_t* nact, size_t act_cap, float delta) {
+    const int jb = blockIdx.x;
+    if (jb >= njobs) return;
+    __shared__ int s_n;
+    __shared__ uint32_t s_min;
+    if (threadIdx.x == 0) { s_n = 0; s_min = KINF; }
+    __syncthreads();
+    const Job& J = jobs[jb];
+    const int nt = J.tiles_x * J.tiles_y;
+    const float bd = pdist(best[jb]);
+    float th = thr[jb];
+    for (int t = threadIdx.x; t < nt; t += blockDim.x) {
+        uint32_t* f = tkey + J.tile_off + t;
+        uint32_t kb = *f;
+        if (kb == KINF) continue;
+        float key = __uint_as_float(kb);
+        if (key > bd * PRUNE_TOL) { *f = KINF; continue; }
+        if (key < th) {
+            *f = KINF;
+            int k = atomicAdd(nact, 1);
+            if ((size_t)k < act_cap) { act[2 * k] = jb; act[2 * k + 1] = t; }
+            atomicAdd(&s_n, 1);
+        } else {
+            atomicMin(&s_min, kb);
+        }
+    }
+    __syncthreads();
+    if (s_n == 0 && s_min != KINF) {
+        th = __uint_as_float(s_min) + delta;
+        if (threadIdx.x == 0) thr[jb] = th;
+        for (int t = threadIdx.x; t < nt; t += blockDim.x) {
+            uint32_t* f = tkey + J.tile_off + t;
+            uint32_t kb = *f;
+            if (kb == KINF) continue;
+            if (__uint_as_float(kb) < th) {
+                *f = KINF;
+                int k = atomicAdd(nact, 1);
+                if ((size_t)k < act_cap) { act[2 * k] = jb; act[2 * k + 1] = t; }
+            }
+        }
+    }
 }
 
 __global__ void k_set_key0(uint32_t* tkey, const int64_t* idx, int64_t n) {
@@ -285,7 +339,7 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
                     u64 cand = pack(td + c, (uint32_t)(t * plane_sz + (int64_t)y * w + x));
                     if (cand < bestv) bestv = cand;
                 }
-                if (bestv < cur && pdist(bestv) + hcell <= bestd) {   // <=: equal-cost ties resolve by (dist, parent), deterministic
+                if (bestv < cur && pdist(bestv) + hcell <= bestd * PRUNE_TOL) {
                     S[s][ly + 1][lx + 1] = bestv;
                     mine_changed[s] = true;
                     ch = true;
@@ -521,7 +575,10 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
     int maxtiles = 0;
     for (int k = 0; k < njobs; ++k) maxtiles = std::max(maxtiles, jobs[k].tiles_x * jobs[k].tiles_y);
     // device-side sweep loop: K (compact, relax) steps per host check; step k counts into counts[k]
-    const int K = 8, MAXSTEPS = 1 << 16;
+    static const char* ev = getenv("GPUROUTE_GPU_STEPS");     // steps per host check (default 8)
+    static const char* evf = getenv("GPUROUTE_GPU_FUSED");    // 0 = separate compact / threshold kernels
+    const int K = ev ? std::max(1, atoi(ev)) : 8, MAXSTEPS = 1 << 16;
+    const bool fused = !(evf && evf[0] == '0');
     if (grow(D.counts, D.counts_cap, (size_t)MAXSTEPS)) return -1;
     CK(gpuMemset(D.counts, 0, MAXSTEPS * 4));
     if (D.rgrid_max == 0) {                 // resident relax blocks on this device (grid-stride beyond that)
@@ -534,13 +591,18 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
     int step = 0;
     while (step + K < MAXSTEPS) {
         for (int k = 0; k < K; ++k, ++step) {
-            dim3 cg((unsigned)std::min(64, (maxtiles + 255) / 256), (unsigned)njobs);
-            k_compact<<<cg, 256>>>(D.jobs, njobs, D.tkey, D.thr, D.best, D.act, D.counts + step, D.act_cap / 2,
-                                   D.jact, D.jmin);
+            if (fused) {
+                k_compact_fused<<<(unsigned)njobs, 256>>>(D.jobs, njobs, D.tkey, D.thr, D.best, D.act, D.counts + step,
+                                                          D.act_cap / 2, delta);
+            } else {
+                dim3 cg((unsigned)std::min(64, (maxtiles + 255) / 256), (unsigned)njobs);
+                k_compact<<<cg, 256>>>(D.jobs, njobs, D.tkey, D.thr, D.best, D.act, D.counts + step, D.act_cap / 2,
+                                       D.jact, D.jmin);
+            }
             k_relax<<<rgrid, T * T>>>(D.jobs, D.act, D.counts + step, D.own_trk, D.cnt_trk, D.hist_trk, D.own_via,
                                       D.cnt_via, D.hist_via, D.plane, D.vb, D.st, D.tgt, D.tkey, D.best, D.nx,
                                       D.osub);
-            k_thresh<<<(njobs + 127) / 128, 128>>>(njobs, D.thr, D.jact, D.jmin, delta, D.counts + step);
+            if (!fused) k_thresh<<<(njobs + 127) / 128, 128>>>(njobs, D.thr, D.jact, D.jmin, delta, D.counts + step);
         }
         CK(gpuGetLastError());
         int32_t na = 0;

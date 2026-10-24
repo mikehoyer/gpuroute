@@ -126,6 +126,9 @@ class GpuCore:
     def capsule_spans(self, grid, caps):
         return self.cpu.capsule_spans(grid, caps)
 
+    def smooth_run(self, *a):
+        return self.cpu.smooth_run(*a)
+
     def stamp(self, *a):
         return self.cpu.stamp(*a)
 

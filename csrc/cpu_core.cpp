@@ -191,6 +191,67 @@ int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const
     return n;
 }
 
+// Octilinear smoothing of one same-layer run (router.smooth_path): run = n cells (i, j); fixed[q] = 1 where the run
+// must keep its cell (path ends, island cells). Between fixed cells, greedily replace run[i..j] by the 2-segment
+// octilinear connection (diagonal first, else straight first) of the farthest j whose cells are all legal (own in
+// {-1, net} and cnt == 0; the net's own stamp is removed by the caller), giving up after 8 consecutive misses.
+// out: up to cap cells (i, j); returns the count or -1 if cap is too small.
+static void octi_cells(int i0, int j0, int i1, int j1, int variant, std::vector<std::array<int32_t, 2>>& out) {
+    int dx = i1 - i0, dy = j1 - j0;
+    int sx = (dx > 0) - (dx < 0), sy = (dy > 0) - (dy < 0);
+    int nd = std::min(std::abs(dx), std::abs(dy)), ns_ = std::max(std::abs(dx), std::abs(dy)) - nd;
+    int stx = std::abs(dx) > std::abs(dy) ? sx : 0, sty = std::abs(dx) > std::abs(dy) ? 0 : sy;
+    out.clear();
+    int i = i0, j = j0;
+    for (int pass = 0; pass < 2; ++pass) {
+        bool diag = (pass == 0) == (variant == 0);
+        int cnt = diag ? nd : ns_;
+        for (int k = 0; k < cnt; ++k) {
+            i += diag ? sx : stx; j += diag ? sy : sty;
+            out.push_back({i, j});
+        }
+    }
+}
+
+int64_t gr_smooth_run(int nx, const int32_t* own, const int32_t* cnt, int net, int n, const int32_t* run,
+                      const uint8_t* fixed, int32_t* out, int64_t cap) {
+    std::vector<std::array<int32_t, 2>> res, cc, best;
+    auto ok = [&](const std::vector<std::array<int32_t, 2>>& cells) {
+        for (auto& c : cells) {
+            int64_t x = (int64_t)c[1] * nx + c[0];
+            if (!(own[x] == -1 || own[x] == net) || cnt[x] != 0) return false;
+        }
+        return true;
+    };
+    std::vector<int> fx{0};
+    for (int q = 1; q < n - 1; ++q) if (fixed[q]) fx.push_back(q);
+    fx.push_back(n - 1);
+    res.push_back({run[0], run[1]});
+    for (size_t f = 0; f + 1 < fx.size(); ++f) {
+        int a = fx[f], b = fx[f + 1];
+        int i = a;
+        while (i < b) {
+            int best_j = i + 1;
+            best.assign(1, {run[2 * (i + 1)], run[2 * (i + 1) + 1]});
+            int misses = 0;
+            for (int j = i + 2; j <= b; ++j) {
+                bool found = false;
+                for (int var = 0; var < 2 && !found; ++var) {
+                    octi_cells(run[2 * i], run[2 * i + 1], run[2 * j], run[2 * j + 1], var, cc);
+                    if (ok(cc)) found = true;
+                }
+                if (found) { best_j = j; best = cc; misses = 0; }
+                else if (++misses > 8) break;
+            }
+            res.insert(res.end(), best.begin(), best.end());
+            i = best_j;
+        }
+    }
+    if ((int64_t)res.size() > cap) return -1;
+    for (size_t k = 0; k < res.size(); ++k) { out[2 * k] = res[k][0]; out[2 * k + 1] = res[k][1]; }
+    return (int64_t)res.size();
+}
+
 // Add delta over spans (map, j, i0, i1) as written by gr_stamp.
 void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
                     int32_t delta) {
