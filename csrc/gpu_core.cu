@@ -494,15 +494,19 @@ __device__ void relax_tile_dir(int jb, int tile, const Job* __restrict__ jobs,
         const int64_t bidx = (int64_t)(J.j0 + y) * nx + (J.i0 + x);
         for (int s = 0; s < ns; ++s) {
             float c = INFINITY;
-            if (J.own_off[s] >= 0 && legal(own_trk[J.own_off[s] + bidx], J.net) && cnt_trk[J.cnt_off[s] + bidx] <= 0)
-                c = J.factor[s] * (1.f + hist_trk[J.hist_off[s] + bidx]);
+            if (J.own_off[s] >= 0 && legal(own_trk[J.own_off[s] + bidx], J.net)) {
+                const int cn = cnt_trk[J.cnt_off[s] + bidx];
+                if (cn <= 0) c = J.factor[s] * (1.f + hist_trk[J.hist_off[s] + bidx]);
+                else if (J.pres > 0) c = J.factor[s] * (1.f + hist_trk[J.hist_off[s] + bidx]) * (1.f + J.pres * (float)cn);
+            }
             C[s][ly][lx] = c;
             TG[s][ly][lx] = jtg[s * psz + cell];
             TM[s][ly][lx] = jtm[s * psz + cell];
         }
-        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && cnt_via[J.cnt_via_off + bidx] <= 0 &&
+        const int cvn = cnt_via[J.cnt_via_off + bidx];
+        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && (cvn <= 0 || J.pres > 0) &&
                    !(J.vblock_off >= 0 && vb[J.vblock_off + cell]);
-        V[ly][lx] = vok ? J.via_cost : INFINITY;
+        V[ly][lx] = vok ? J.via_cost * (cvn > 0 ? 1.f + J.pres * (float)cvn : 1.f) : INFINITY;
         PL[ly][lx] = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0;
     } else {
         for (int s = 0; s < ns; ++s) { C[s][ly][lx] = INFINITY; TG[s][ly][lx] = 0; TM[s][ly][lx] = 0; }

@@ -661,6 +661,8 @@ int gr_search(int nx, int ny, int ns,
 //                       + bexit if d == 8 and k is diagonal (leave pads / vias orthogonally)
 //                       + bexit if the entered cell is a target and k is diagonal (enter pads orthogonally)
 //   via / plane:        via_cost (state heading becomes 8); width change: wchange (heading kept)
+// pres > 0 (shove trials): cells / vias with other nets' copper (cnt > 0) are legal at x (1 + pres * cnt) on the
+// step / via cost instead of forbidden (the width-change cost stays flat).
 // smask[l] (per local state s*lplane + cell, optional): allowed first moves out of a free-heading state there
 // (bit k; sources on the net's own straight track runs only branch off perpendicularly: no acute T-junctions).
 // tmask[l] (optional): headings in which a target state counts as reached (track targets: perpendicular only);
@@ -670,7 +672,7 @@ int gr_search_dir(int nx, int ny, int ns,
                   const int32_t* state_layer, const float* factor, const float* dirf,
                   const int32_t* own_via, const int32_t* cnt_via, const uint8_t* plane_site,
                   const uint8_t* via_block, int net, float via_cost, float wchange, float g,
-                  float b45, float b90, float bexit,
+                  float b45, float b90, float bexit, float pres,
                   int i0, int j0, int i1, int j1, const int32_t* tbox, int ntbox,
                   int nsrc, const int64_t* src, const uint8_t* src_mask, int ntgt, const int64_t* tgt,
                   const uint8_t* tgt_mask, int64_t* path, int cap, double* out) {
@@ -749,15 +751,19 @@ int gr_search_dir(int nx, int ny, int ns,
                 int ni = ii + di[k], nj = jj + dj[k];
                 if (ni < 0 || ni >= w || nj < 0 || nj >= h) continue;
                 int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
-                if (!legal_own(own[s][ng], net) || cnt[s][ng] > 0) continue;
+                if (!legal_own(own[s][ng], net) || (cnt[s][ng] > 0 && pres <= 0)) continue;
                 int64_t nl = s * lplane + (int64_t)nj * w + ni;
-                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) + bend;
+                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]);
+                if (cnt[s][ng] > 0) c *= 1.f + pres * (float)cnt[s][ng];      // soft occupancy (shove trials)
+                c += bend;
                 if ((MK[nl].flag & 1) && k >= 4) c += bexit;
                 int64_t NL = nl * ND + k;
                 if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
             }
         }
-        bool via_ok = legal_own(own_via[gx], net) && cnt_via[gx] == 0 && !(via_block && via_block[(int64_t)jj * w + ii]);
+        bool via_ok = legal_own(own_via[gx], net) && (cnt_via[gx] == 0 || pres > 0) &&
+                      !(via_block && via_block[(int64_t)jj * w + ii]);
+        const float vcost = via_cost * (cnt_via[gx] > 0 ? 1.f + pres * (float)cnt_via[gx] : 1.f);
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c; int nd2;
@@ -765,15 +771,15 @@ int gr_search_dir(int nx, int ny, int ns,
                 if (is_plane || !plane_site) continue;
                 const uint8_t ps = plane_site[gx];
                 if ((ps >> (1 + state_layer[s])) & 1) c = wchange;     // pour on this layer, no via
-                else if ((ps & 1) && via_ok) c = via_cost;
+                else if ((ps & 1) && via_ok) c = vcost;
                 else continue;
                 nd2 = 8;
             } else if (is_plane) {
                 continue;
             } else {
-                if (!legal_own(own[t][gx], net) || cnt[t][gx] > 0) continue;
+                if (!legal_own(own[t][gx], net) || (cnt[t][gx] > 0 && pres <= 0)) continue;
                 if (state_layer[t] == state_layer[s]) { c = wchange; nd2 = d; }
-                else { if (!via_ok) continue; c = via_cost; nd2 = 8; }
+                else { if (!via_ok) continue; c = vcost; nd2 = 8; }
             }
             int64_t nl = t * lplane + r;
             int64_t NL = nl * ND + nd2;

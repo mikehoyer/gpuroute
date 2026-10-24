@@ -1752,7 +1752,7 @@ class PolishCore:
             j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, router.pol_via_cost(),
                                                     router.pol_wchange(),
                                                     g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
-                                                    j.smask, j.tmask)
+                                                    j.smask, j.tmask, float(j.pres))
             exp += e
             if _PLOG:
                 i0, j0, i1, j1 = j.roi

@@ -370,7 +370,7 @@ def run_jobs_dir(core, router, jobs):
             J.vblock_off = -1
         J.osub_off = -1
         J.st_off, J.tgt_off, J.tile_off = st_off, m_off, tile_off
-        J.pres, J.via_cost, J.wchange, J.g = 0.0, router.pol_via_cost(), router.pol_wchange(), M.grid.g
+        J.pres, J.via_cost, J.wchange, J.g = float(j.pres), router.pol_via_cost(), router.pol_wchange(), M.grid.g
         tb = target_box(router, j, multi=False)
         J.tbox[:] = list(tb) if tb is not None else [1, 0, 0, 0]
 

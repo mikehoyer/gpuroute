@@ -43,13 +43,22 @@ def dir_cost(R, j, path):
     def legal(s, c):
         li, v = s // M.NV, s % M.NV
         o = M.own_trk[rcs[v], li].reshape(-1)[c]
-        return (o == -1 or o == j.net) and R.cnt_trk[rcs[v], li].reshape(-1)[c] <= 0
+        return (o == -1 or o == j.net) and (R.cnt_trk[rcs[v], li].reshape(-1)[c] <= 0 or j.pres > 0)
+
+    def soft(s, c):
+        li, v = s // M.NV, s % M.NV
+        n = R.cnt_trk[rcs[v], li].reshape(-1)[c]
+        return 1 + j.pres * n if n > 0 else 1.0
 
     def via_ok(c):
         o = M.own_via[rcs[0]].reshape(-1)[c]
         jj, ii = c // nx, c % nx
         vb = j.vblock is not None and j.vblock[jj - j0, ii - i0]
-        return (o == -1 or o == j.net) and R.cnt_via[rcs[0]].reshape(-1)[c] <= 0 and not vb
+        return (o == -1 or o == j.net) and (R.cnt_via[rcs[0]].reshape(-1)[c] <= 0 or j.pres > 0) and not vb
+
+    def via_c(c):
+        n = R.cnt_via[rcs[0]].reshape(-1)[c]
+        return p.via_cost * (1 + j.pres * n if n > 0 else 1.0)
 
     if int(path[0]) not in set(int(a) for a in j.src):
         return 'start not a source'
@@ -80,7 +89,7 @@ def dir_cost(R, j, path):
                     return 'turn > 90'
                 bend = (0.0, p.b45, p.b90)[t]
             c = g * (1.0 if k < 4 else math.sqrt(2)) * dirf[sb, 0 if k < 2 else (1 if k < 4 else 2)] * fac[sb] * \
-                (1 + R.hist_trk[sb // M.NV].reshape(-1)[cb]) + bend
+                (1 + R.hist_trk[sb // M.NV].reshape(-1)[cb]) * soft(sb, cb) + bend
             if b in tset and k >= 4:
                 c += p.bexit
             tot += c
@@ -95,7 +104,7 @@ def dir_cost(R, j, path):
                 if (bits >> (1 + sa // M.NV)) & 1:
                     tot += p.wchange
                 elif bits & 1 and via_ok(cb):
-                    tot += p.via_cost
+                    tot += via_c(cb)
                 else:
                     return 'no plane entry'
                 head = 8
@@ -107,7 +116,7 @@ def dir_cost(R, j, path):
                 else:
                     if not via_ok(cb):
                         return 'via not allowed'
-                    tot += p.via_cost
+                    tot += via_c(cb)
                     head = 8
     last = int(path[-1])
     if last // N == plane_s:
@@ -127,6 +136,7 @@ def main():
     ap.add_argument('--seed', type=int, default=3)
     ap.add_argument('--backend', default='hip', choices=('cuda', 'hip'))
     ap.add_argument('--pour-net', action='append', default=['/+5V'])
+    ap.add_argument('--pres', type=float, default=0.0, help='soft occupancy (shove trials) instead of hard')
     ap.add_argument('--plane-prob', type=float, default=0.5, help='share of plane nets tested as fan-outs')
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
@@ -162,12 +172,12 @@ def main():
                 if rng.random() < 0.3:
                     i0, j0, i1, j1 = roi
                     vb = (rng.random((j1 - j0, i1 - i0)) < 0.1).astype(np.uint8)
-                jobs.append(Job(net, roi, att[k], tree, True, vb, 0.0))
+                jobs.append(Job(net, roi, att[k], tree, True, vb, a.pres))
         elif len(ks) >= 2:
             src = att[ks[0]]
             tgt = np.concatenate([att[k] for k in ks[1:]])
             roi = R.roi(np.concatenate([att[k] for k in ks]), 1.0 + 3 * rng.random())
-            j = Job(net, roi, src, tgt, False, None, 0.0)
+            j = Job(net, roi, src, tgt, False, None, a.pres)
             j.tboxes = np.array([R.cell_box(att[k]) for k in ks[1:]], np.int32)
             jobs.append(j)
     rng.shuffle(jobs)
@@ -185,7 +195,8 @@ def main():
         ps = M.plane_site.get(j.net) if j.plane else None
         vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
         j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, p.via_cost, p.wchange, M.grid.g,
-                                           p.b45, p.b90, p.bexit, ps, vb, target_box(R, j), j.smask, j.tmask)
+                                           p.b45, p.b90, p.bexit, ps, vb, target_box(R, j), j.smask, j.tmask,
+                                           j.pres)
     t1 = time.perf_counter()
     half = len(jobs) // 2
     for k in range(0, half, 8):                # first half in batches of 8 (as plane rounds), the rest one by one
@@ -213,7 +224,8 @@ def main():
                   f'(recomputed {rc}), {len(jc.path)} / {len(jg.path)} states, masks {jg.smask is not None}')
     print(f'{len(jobs)} direction-aware jobs ({sum(j.plane for j in jobs)} plane fan-outs, '
           f'{sum(j.smask is not None for j in jobs)} with masks, {found} paths): {bad} failures, worst relative cost '
-          f'difference {worst:.2e}; CPU {t1 - t0:.2f} s, GPU {t2 - t1:.2f} s')
+          f'difference {worst:.2e}; CPU {t1 - t0:.2f} s, GPU {t2 - t1:.2f} s; pres {a.pres}, mean cost '
+          f'{np.mean([j.cost for j in jobs if len(j.path)]):.4f}')
     return 1 if bad else 0
 
 
