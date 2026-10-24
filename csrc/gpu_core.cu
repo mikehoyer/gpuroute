@@ -73,6 +73,11 @@ struct Dev {
     int rgrid_max = 0;
     uint8_t *osub = nullptr; size_t osub_cap = 0;
     float *fbuf = nullptr; size_t fbuf_cap = 0;
+    uint8_t *dsm = nullptr; size_t dsm_cap = 0;     // direction-aware search: first-move / arrival masks
+    uint8_t *dtm = nullptr; size_t dtm_cap = 0;
+    uint8_t *u8a = nullptr; size_t u8a_cap = 0;
+    int64_t *idx2 = nullptr; size_t idx2_cap = 0;
+    int rgrid_dir = 0;
 };
 static Dev D;
 
@@ -289,8 +294,17 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
     if (J.tbox[0] <= J.tbox[2]) {
         int bi = J.i0 + x, bj = J.j0 + y;
         int dx = max(0, max(J.tbox[0] - bi, bi - J.tbox[2])), dy = max(0, max(J.tbox[1] - bj, bj - J.tbox[3]));
-        int mn = min(dx, dy), mx = max(dx, dy);
-        hcell = g * ((float)(mx - mn) + 1.41421356f * (float)mn);
+        // same bound as cpu_core.cpp astar_coef / astar_h
+        float mx_ = INFINITY, my_ = INFINITY, md_ = INFINITY;
+        for (int s = 0; s < ns; ++s) {
+            if (J.state_layer[s] < 0) continue;
+            mx_ = fminf(mx_, J.factor[s] * J.dirf[s][0]);
+            my_ = fminf(my_, J.factor[s] * J.dirf[s][1]);
+            md_ = fminf(md_, J.factor[s] * J.dirf[s][2]);
+        }
+        const float hx = g * mx_, hy = g * my_, hd = fminf(g * 1.41421356f * md_, hx + hy);
+        int mn = min(dx, dy);
+        hcell = (float)mn * hd + (float)(dx - mn) * hx + (float)(dy - mn) * hy;
     }
     bool mine_changed[NSMAX];
     for (int s = 0; s < ns; ++s) mine_changed[s] = false;
@@ -417,6 +431,272 @@ __global__ void k_paths(const Job* jobs, int njobs, const u64* st, const u64* be
         int y = (int)(r / J.w), x = (int)(r % J.w);
         path[(int64_t)jb * cap + n++] = s * bplane + (int64_t)(J.j0 + y) * nx + (J.i0 + x);
         l = (uint32_t)(st[J.st_off + l] & 0xffffffffu);
+    }
+    plen[jb] = n;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Direction-aware search (polish pass): GPU twin of cpu_core.cpp gr_search_dir (same states, costs and targets; see
+// the header comment there). State (s, cell, heading d), d = 0..7 the direction of the step that entered the cell,
+// 8 = free (a source, after a via, at the plane); per job st[(s * w * h + cell) * 9 + d] = (dist, parent) packed as
+// in the negotiation search. Per (s, cell) byte pools: tg (bit 0 = target), sm (allowed first moves out of a free
+// state), tm (arrival headings that count at a target). Hard occupancy: a cell is legal iff own in {-1, net} and
+// cnt == 0. Tiles are TD x TD (8 x 8: ns * 9 heading states per cell in shared memory); scheduling, pruning and the
+// A* bound are those of the negotiation search.
+#define TD 8
+#define NDIR 9
+#define NSDIR 5          // state layers supported here (2 routable layers x 2 widths + plane); else the CPU search
+
+__constant__ int c_di[8] = {1, -1, 0, 0, 1, 1, -1, -1};
+__constant__ int c_dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+__constant__ int c_ang[8] = {0, 4, 2, 6, 1, 7, 3, 5};      // heading in units of 45 degrees
+__constant__ int c_kof[8] = {0, 4, 2, 6, 1, 7, 3, 5};      // inverse: angle -> k (the table is an involution)
+
+__device__ void relax_tile_dir(int jb, int tile, const Job* __restrict__ jobs,
+        const int32_t* __restrict__ own_trk, const int32_t* __restrict__ cnt_trk, const float* __restrict__ hist_trk,
+        const int32_t* __restrict__ own_via, const int32_t* __restrict__ cnt_via, const uint8_t* __restrict__ plane,
+        const uint8_t* __restrict__ vb, u64* st, const uint8_t* __restrict__ tg, const uint8_t* __restrict__ sm,
+        const uint8_t* __restrict__ tm, uint32_t* tkey, u64* best, int nx, float b45, float b90, float bexit) {
+    extern __shared__ u64 SD[];                    // [ns * 9][TD + 2][TD + 2]
+    __shared__ float C[NSDIR][TD][TD];
+    __shared__ float V[TD][TD];
+    __shared__ uint8_t PL[TD][TD], TG[NSDIR][TD][TD], TM[NSDIR][TD][TD], SM[NSDIR][TD + 2][TD + 2];
+    __shared__ uint32_t edge[9];
+    const int HH = TD + 2;
+    const Job& J = jobs[jb];
+    const int ns = J.ns, w = J.w, h = J.h;
+    const int tx0 = (tile % J.tiles_x) * TD, ty0 = (tile / J.tiles_x) * TD;
+    const int lx = threadIdx.x % TD, ly = threadIdx.x / TD;
+    const int x = tx0 + lx, y = ty0 + ly;
+    const bool in = x < w && y < h;
+    const int64_t psz = (int64_t)w * h;
+    u64* jst = st + J.st_off;
+    const uint8_t* jtg = tg + J.tgt_off;
+    const uint8_t* jsm = sm + J.tgt_off;
+    const uint8_t* jtm = tm + J.tgt_off;
+    const float bestd = pdist(best[jb]);
+#define SDX(sd, hy, hx) SD[((sd) * HH + (hy)) * HH + (hx)]
+    if (threadIdx.x < 9) edge[threadIdx.x] = KINF;
+    for (int k = threadIdx.x; k < HH * HH; k += TD * TD) {
+        int hx = k % HH, hy = k / HH;
+        int gx = tx0 + hx - 1, gy = ty0 + hy - 1;
+        bool ok = gx >= 0 && gx < w && gy >= 0 && gy < h;
+        int64_t cell = (int64_t)gy * w + gx;
+        for (int s = 0; s < ns; ++s) {
+            SM[s][hy][hx] = ok ? jsm[s * psz + cell] : 0;
+            for (int d = 0; d < NDIR; ++d)
+                SDX(s * NDIR + d, hy, hx) = ok ? jst[(s * psz + cell) * NDIR + d] : INF_PACK;
+        }
+    }
+    const int64_t cell = (int64_t)y * w + x;
+    if (in) {
+        const int64_t bidx = (int64_t)(J.j0 + y) * nx + (J.i0 + x);
+        for (int s = 0; s < ns; ++s) {
+            float c = INFINITY;
+            if (J.own_off[s] >= 0 && legal(own_trk[J.own_off[s] + bidx], J.net) && cnt_trk[J.cnt_off[s] + bidx] <= 0)
+                c = J.factor[s] * (1.f + hist_trk[J.hist_off[s] + bidx]);
+            C[s][ly][lx] = c;
+            TG[s][ly][lx] = jtg[s * psz + cell];
+            TM[s][ly][lx] = jtm[s * psz + cell];
+        }
+        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && cnt_via[J.cnt_via_off + bidx] <= 0 &&
+                   !(J.vblock_off >= 0 && vb[J.vblock_off + cell]);
+        V[ly][lx] = vok ? J.via_cost : INFINITY;
+        PL[ly][lx] = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0;
+    } else {
+        for (int s = 0; s < ns; ++s) { C[s][ly][lx] = INFINITY; TG[s][ly][lx] = 0; TM[s][ly][lx] = 0; }
+        V[ly][lx] = INFINITY;
+        PL[ly][lx] = 0;
+    }
+    __syncthreads();
+    const float g = J.g, gd = J.g * 1.41421356f;
+    const int dcls[8] = {0, 0, 1, 1, 2, 2, 2, 2};
+    float hcell = 0.f;
+    if (J.tbox[0] <= J.tbox[2]) {
+        int bi = J.i0 + x, bj = J.j0 + y;
+        int dx = max(0, max(J.tbox[0] - bi, bi - J.tbox[2])), dy = max(0, max(J.tbox[1] - bj, bj - J.tbox[3]));
+        float mx_ = INFINITY, my_ = INFINITY, md_ = INFINITY;
+        for (int s = 0; s < ns; ++s) {
+            if (J.state_layer[s] < 0) continue;
+            mx_ = fminf(mx_, J.factor[s] * J.dirf[s][0]);
+            my_ = fminf(my_, J.factor[s] * J.dirf[s][1]);
+            md_ = fminf(md_, J.factor[s] * J.dirf[s][2]);
+        }
+        const float hx = g * mx_, hy = g * my_, hd = fminf(g * 1.41421356f * md_, hx + hy);
+        int mn = min(dx, dy);
+        hcell = (float)mn * hd + (float)(dx - mn) * hx + (float)(dy - mn) * hy;
+    }
+    const float bendc[5] = {b90, b45, 0.f, b45, b90};
+    unsigned long long changed = 0ULL;
+    bool capped = true;
+    for (int it = 0; it < 64 * TD; ++it) {
+        bool ch = false;
+        if (in) {
+            for (int s = 0; s < ns; ++s) {
+                const bool sp = J.state_layer[s] < 0;
+                if (sp) {
+                    if (J.plane_off < 0) continue;
+                    // into the plane (terminal): a pour on that layer (no via) or an inner plane through a via
+                    u64 cur = SDX(s * NDIR + 8, ly + 1, lx + 1), bv = cur;
+                    const uint8_t pl = PL[ly][lx];
+                    for (int t = 0; t < ns; ++t) {
+                        if (J.state_layer[t] < 0) continue;
+                        float c = ((pl >> (1 + J.state_layer[t])) & 1) ? J.wchange : ((pl & 1) ? V[ly][lx] : INFINITY);
+                        if (c == INFINITY) continue;
+                        for (int d = 0; d < NDIR; ++d) {
+                            u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
+                            float vd = pdist(v);
+                            if (vd == INFINITY) continue;
+                            u64 cand = pack(vd + c, (uint32_t)((t * psz + cell) * NDIR + d));
+                            if (cand < bv) bv = cand;
+                        }
+                    }
+                    if (bv < cur && pdist(bv) + hcell <= bestd * PRUNE_TOL) {
+                        SDX(s * NDIR + 8, ly + 1, lx + 1) = bv; changed |= 1ULL << (s * NDIR + 8); ch = true;
+                    }
+                    continue;
+                }
+                const float c = C[s][ly][lx];
+                if (c == INFINITY) continue;
+                const float bt = (TG[s][ly][lx] & 1) ? bexit : 0.f;
+                // lateral steps k into this cell: from the neighbour behind, any heading within 90 degrees, or free
+                for (int k = 0; k < 8; ++k) {
+                    const int nxl = lx + 1 - c_di[k], nyl = ly + 1 - c_dj[k];
+                    const int gnx = x - c_di[k], gny = y - c_dj[k];
+                    const float lc = (k < 4 ? g : gd) * J.dirf[s][dcls[k]] * c;
+                    const float ex = k >= 4 ? bt : 0.f;
+                    u64 cur = SDX(s * NDIR + k, ly + 1, lx + 1), bv = cur;
+                    const int64_t nl = s * psz + (int64_t)gny * w + gnx;
+                    for (int q = 0; q < 5; ++q) {
+                        const int d = c_kof[(c_ang[k] + q - 2 + 8) & 7];
+                        u64 v = SDX(s * NDIR + d, nyl, nxl);
+                        float vd = pdist(v);
+                        if (vd == INFINITY) continue;
+                        u64 cand = pack(vd + (lc + bendc[q] + ex), (uint32_t)(nl * NDIR + d));
+                        if (cand < bv) bv = cand;
+                    }
+                    if ((SM[s][nyl][nxl] >> k) & 1) {
+                        u64 v = SDX(s * NDIR + 8, nyl, nxl);
+                        float vd = pdist(v);
+                        if (vd != INFINITY) {
+                            u64 cand = pack(vd + (lc + (k >= 4 ? bexit : 0.f) + ex), (uint32_t)(nl * NDIR + 8));
+                            if (cand < bv) bv = cand;
+                        }
+                    }
+                    if (bv < cur && pdist(bv) + hcell <= bestd * PRUNE_TOL) {
+                        SDX(s * NDIR + k, ly + 1, lx + 1) = bv; changed |= 1ULL << (s * NDIR + k); ch = true;
+                    }
+                }
+                // transitions at this cell: width change keeps the heading, a via frees it
+                for (int d = 0; d < NDIR; ++d) {
+                    u64 cur = SDX(s * NDIR + d, ly + 1, lx + 1), bv = cur;
+                    for (int t = 0; t < ns; ++t) {
+                        if (t == s || J.state_layer[t] < 0) continue;
+                        if (J.state_layer[t] == J.state_layer[s]) {
+                            u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
+                            float vd = pdist(v);
+                            if (vd == INFINITY) continue;
+                            u64 cand = pack(vd + J.wchange, (uint32_t)((t * psz + cell) * NDIR + d));
+                            if (cand < bv) bv = cand;
+                        } else if (d == 8 && V[ly][lx] != INFINITY) {
+                            for (int e = 0; e < NDIR; ++e) {
+                                u64 v = SDX(t * NDIR + e, ly + 1, lx + 1);
+                                float vd = pdist(v);
+                                if (vd == INFINITY) continue;
+                                u64 cand = pack(vd + V[ly][lx], (uint32_t)((t * psz + cell) * NDIR + e));
+                                if (cand < bv) bv = cand;
+                            }
+                        }
+                    }
+                    if (bv < cur && pdist(bv) + hcell <= bestd * PRUNE_TOL) {
+                        SDX(s * NDIR + d, ly + 1, lx + 1) = bv; changed |= 1ULL << (s * NDIR + d); ch = true;
+                    }
+                }
+            }
+        }
+        if (!__syncthreads_or(ch)) { capped = false; break; }
+    }
+    if (capped && threadIdx.x == 0) atomicMin(&tkey[J.tile_off + tile], 0u);
+    if (in && changed) {
+        float kmin = INFINITY;
+        for (int sd = 0; sd < ns * NDIR; ++sd) {
+            if (!((changed >> sd) & 1)) continue;
+            const int s = sd / NDIR, d = sd % NDIR;
+            u64 v = SDX(sd, ly + 1, lx + 1);
+            kmin = fminf(kmin, pdist(v) + hcell);
+            const int64_t L = (s * psz + cell) * NDIR + d;
+            jst[L] = v;
+            bool is_t = (J.state_layer[s] < 0) ? (J.plane_off >= 0)
+                                                 : ((TG[s][ly][lx] & 1) && (d == 8 || ((TM[s][ly][lx] >> d) & 1)));
+            if (is_t) atomicMin(&best[jb], (v & 0xffffffff00000000ULL) | (uint32_t)L);
+        }
+        int ex = lx == 0 ? 0 : (lx == TD - 1 ? 2 : 1), ey = ly == 0 ? 0 : (ly == TD - 1 ? 2 : 1);
+        if (ex != 1 || ey != 1) {
+            for (int oy = -1; oy <= 1; ++oy)
+                for (int ox = -1; ox <= 1; ++ox) {
+                    if (ox == 0 && oy == 0) continue;
+                    bool sees = (ox == -1 ? ex == 0 : ox == 1 ? ex == 2 : true) &&
+                                (oy == -1 ? ey == 0 : oy == 1 ? ey == 2 : true);
+                    if (sees) atomicMin(&edge[(oy + 1) * 3 + (ox + 1)], __float_as_uint(kmin));
+                }
+        }
+    }
+#undef SDX
+    __syncthreads();
+    if (threadIdx.x < 9 && threadIdx.x != 4 && edge[threadIdx.x] != KINF) {
+        int ox = (int)threadIdx.x % 3 - 1, oy = (int)threadIdx.x / 3 - 1;
+        int tx = tile % J.tiles_x + ox, ty = tile / J.tiles_x + oy;
+        if (tx >= 0 && tx < J.tiles_x && ty >= 0 && ty < J.tiles_y)
+            atomicMin(&tkey[J.tile_off + ty * J.tiles_x + tx], edge[threadIdx.x]);
+    }
+}
+
+__global__ void __launch_bounds__(TD * TD) k_relax_dir(const Job* __restrict__ jobs, const int32_t* __restrict__ act,
+        const int32_t* __restrict__ nact, const int32_t* __restrict__ own_trk, const int32_t* __restrict__ cnt_trk,
+        const float* __restrict__ hist_trk, const int32_t* __restrict__ own_via, const int32_t* __restrict__ cnt_via,
+        const uint8_t* __restrict__ plane, const uint8_t* __restrict__ vb, u64* st, const uint8_t* __restrict__ tg,
+        const uint8_t* __restrict__ sm, const uint8_t* __restrict__ tm, uint32_t* tkey, u64* best, int nx,
+        float b45, float b90, float bexit) {
+    const int na = *nact;
+    for (int k = blockIdx.x; k < na; k += gridDim.x) {
+        relax_tile_dir(act[2 * k], act[2 * k + 1], jobs, own_trk, cnt_trk, hist_trk, own_via, cnt_via, plane, vb, st,
+                       tg, sm, tm, tkey, best, nx, b45, b90, bexit);
+        __syncthreads();
+    }
+}
+
+// sources: free-heading states st[idx] = (0, none); src_m: their (s, cell) mask-pool index; a source on a target
+// cell ends its job at cost 0 (heading 8 always counts)
+__global__ void k_init_src_dir(u64* st, const int64_t* idx, const int64_t* midx, const int32_t* job, int64_t n,
+                               const uint8_t* tg, const Job* jobs, u64* best) {
+    int64_t k = blockIdx.x * (int64_t)blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    st[idx[k]] = pack(0.f, 0xffffffffu);
+    if (tg[midx[k]] & 1) atomicMin(&best[job[k]], pack(0.f, (uint32_t)(idx[k] - jobs[job[k]].st_off)));
+}
+__global__ void k_set_vals(uint8_t* a, const int64_t* idx, const uint8_t* val, int64_t n) {
+    int64_t k = blockIdx.x * (int64_t)blockDim.x + threadIdx.x;
+    if (k < n) a[idx[k]] = val ? val[k] : 1;
+}
+
+__global__ void k_paths_dir(const Job* jobs, int njobs, const u64* st, const u64* best, int64_t* path, int cap,
+                            int32_t* plen, int nx, int ny) {
+    int jb = blockIdx.x * blockDim.x + threadIdx.x;
+    if (jb >= njobs) return;
+    const Job& J = jobs[jb];
+    u64 b = best[jb];
+    if (pdist(b) == INFINITY) { plen[jb] = 0; return; }
+    const int64_t psz = (int64_t)J.w * J.h, bplane = (int64_t)nx * ny;
+    uint32_t L = (uint32_t)(b & 0xffffffffu);
+    int n = 0;
+    while (L != 0xffffffffu) {
+        if (n >= cap) { plen[jb] = -1; return; }
+        int64_t l = L / NDIR;
+        int s = (int)(l / psz); int64_t r = l % psz;
+        int y = (int)(r / J.w), x = (int)(r % J.w);
+        path[(int64_t)jb * cap + n++] = s * bplane + (int64_t)(J.j0 + y) * nx + (J.i0 + x);
+        L = (uint32_t)(st[J.st_off + L] & 0xffffffffu);
     }
     plen[jb] = n;
 }
@@ -616,6 +896,119 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
     }
     double t_c = now();
     k_paths<<<(njobs + 63) / 64, 64>>>(D.jobs, njobs, D.st, D.best, D.path, cap, D.plen, D.nx, D.ny);
+    CK(gpuGetLastError());
+    CK(gpuMemcpy(plen_out, D.plen, njobs * 4, gpuMemcpyDeviceToHost));
+    CK(gpuMemcpy(path_out, D.path, (size_t)njobs * cap * 8, gpuMemcpyDeviceToHost));
+    std::vector<u64> b(njobs);
+    CK(gpuMemcpy(b.data(), D.best, njobs * 8, gpuMemcpyDeviceToHost));
+    for (int k = 0; k < njobs; ++k) { uint32_t hi = (uint32_t)(b[k] >> 32); float f; memcpy(&f, &hi, 4); best_out[k] = f; }
+    double t_d = now();
+    stats[0] = sweeps; stats[1] = relax;
+    stats[2] = (int64_t)(t_b - t_a); stats[3] = (int64_t)(t_c - t_b); stats[4] = (int64_t)(t_d - t_c);
+    return 0;
+}
+
+// Batch of direction-aware searches (polish). jobs: st_off into the (ns * 9 * w * h) state pool, tgt_off into the
+// (ns * w * h) mask pools, tile_off into the tile pool (TD x TD tiles). src_st / src_m / src_mask: per source its
+// free-heading state index (pool), its mask-pool index and its first-move mask; tgt_m / tgt_mask likewise for
+// targets (arrival headings). stats as grc_search_batch.
+int grc_search_dir_batch(int njobs, const Job* jobs, int64_t st_total, int64_t m_total, int64_t tile_total,
+                         int64_t nsrc, const int64_t* src_st, const int64_t* src_m, const uint8_t* src_mask,
+                         const int32_t* src_job, int64_t ntgt, const int64_t* tgt_m, const uint8_t* tgt_mask,
+                         int64_t vb_total, const uint8_t* vblock, const int64_t* init_tiles, int64_t ninit,
+                         int cap, int64_t* path_out, int32_t* plen_out, float* best_out, int64_t* stats, float delta,
+                         float b45, float b90, float bexit) {
+    auto now = [] { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    double t_a = now();
+    for (int k = 0; k < njobs; ++k) if (jobs[k].ns > NSDIR) return -2;
+    if (grow(D.st, D.st_cap, (size_t)st_total) || grow(D.tgt, D.tgt_cap, (size_t)m_total) ||
+        grow(D.dsm, D.dsm_cap, (size_t)m_total) || grow(D.dtm, D.dtm_cap, (size_t)m_total) ||
+        grow(D.tkey, D.tkey_cap, (size_t)tile_total) || grow(D.jobs, D.jobs_cap, (size_t)njobs) ||
+        grow(D.thr, D.thr_cap, (size_t)njobs) || grow(D.best, D.best_cap, (size_t)njobs) ||
+        grow(D.plen, D.plen_cap, (size_t)njobs) || grow(D.path, D.path_cap, (size_t)njobs * cap) ||
+        grow(D.u8a, D.u8a_cap, (size_t)std::max(nsrc, ntgt) + 1) || grow(D.idx2, D.idx2_cap, (size_t)std::max(nsrc, ntgt) + 1))
+        return -1;
+    if (vb_total > 0) {
+        if (grow(D.vb, D.vb_cap, (size_t)vb_total)) return -1;
+        CK(gpuMemcpy(D.vb, vblock, vb_total, gpuMemcpyHostToDevice));
+    }
+    CK(gpuMemcpy(D.jobs, jobs, njobs * sizeof(Job), gpuMemcpyHostToDevice));
+    k_fill<<<(unsigned)((st_total + 255) / 256), 256>>>(D.st, (size_t)st_total, INF_PACK);
+    CK(gpuMemset(D.tgt, 0, m_total));
+    CK(gpuMemset(D.dsm, 0xff, m_total));
+    CK(gpuMemset(D.dtm, 0xff, m_total));
+    {
+        std::vector<uint32_t> kinf(tile_total, KINF);
+        CK(gpuMemcpy(D.tkey, kinf.data(), tile_total * 4, gpuMemcpyHostToDevice));
+        std::vector<float> th(njobs, delta);
+        CK(gpuMemcpy(D.thr, th.data(), njobs * 4, gpuMemcpyHostToDevice));
+    }
+    std::vector<u64> binit(njobs, INF_PACK);
+    CK(gpuMemcpy(D.best, binit.data(), njobs * 8, gpuMemcpyHostToDevice));
+    int64_t nidx = std::max(nsrc, std::max(ntgt, ninit));
+    if (grow(D.idx, D.idx_cap, (size_t)nidx + 1)) return -1;
+    if (ntgt) {
+        CK(gpuMemcpy(D.idx, tgt_m, ntgt * 8, gpuMemcpyHostToDevice));
+        k_set_vals<<<(unsigned)((ntgt + 255) / 256), 256>>>(D.tgt, D.idx, nullptr, ntgt);
+        CK(gpuMemcpy(D.u8a, tgt_mask, ntgt, gpuMemcpyHostToDevice));
+        k_set_vals<<<(unsigned)((ntgt + 255) / 256), 256>>>(D.dtm, D.idx, D.u8a, ntgt);
+    }
+    if (nsrc) {
+        if (grow(D.sjob, D.sjob_cap, (size_t)nsrc)) return -1;
+        CK(gpuMemcpy(D.idx, src_m, nsrc * 8, gpuMemcpyHostToDevice));
+        CK(gpuMemcpy(D.u8a, src_mask, nsrc, gpuMemcpyHostToDevice));
+        k_set_vals<<<(unsigned)((nsrc + 255) / 256), 256>>>(D.dsm, D.idx, D.u8a, nsrc);
+        CK(gpuMemcpy(D.idx2, src_st, nsrc * 8, gpuMemcpyHostToDevice));
+        CK(gpuMemcpy(D.sjob, src_job, nsrc * 4, gpuMemcpyHostToDevice));
+        k_init_src_dir<<<(unsigned)((nsrc + 255) / 256), 256>>>(D.st, D.idx2, D.idx, D.sjob, nsrc, D.tgt, D.jobs, D.best);
+    }
+    if (ninit) {
+        CK(gpuMemcpy(D.idx, init_tiles, ninit * 8, gpuMemcpyHostToDevice));
+        k_set_key0<<<(unsigned)((ninit + 255) / 256), 256>>>(D.tkey, D.idx, ninit);
+    }
+    if (grow(D.act, D.act_cap, (size_t)2 * tile_total + 2)) return -1;
+    CK(gpuDeviceSynchronize());
+    double t_b = now();
+    static const char* ev = getenv("GPUROUTE_GPU_STEPS");
+    const int K = ev ? std::max(1, atoi(ev)) : 8, MAXSTEPS = 1 << 18;
+    if (grow(D.counts, D.counts_cap, (size_t)MAXSTEPS)) return -1;
+    CK(gpuMemset(D.counts, 0, MAXSTEPS * 4));
+    int ns = 0;
+    for (int k = 0; k < njobs; ++k) ns = std::max(ns, (int)jobs[k].ns);
+    const size_t shm = (size_t)ns * NDIR * (TD + 2) * (TD + 2) * sizeof(u64);
+    if (D.rgrid_dir == 0) {
+        int sms = 0, per = 0, dv = 0;
+        (void)gpuGetDevice(&dv);
+        (void)gpuDeviceGetAttribute(&sms, gpuDevAttrMultiProcessorCount, dv);
+        (void)gpuOccupancyMaxActiveBlocksPerMultiprocessor(&per, k_relax_dir, TD * TD,
+                                                            NSDIR * NDIR * (TD + 2) * (TD + 2) * sizeof(u64));
+        D.rgrid_dir = std::max(1, sms * std::max(1, per));
+    }
+    int rgrid = (int)std::min<int64_t>(tile_total, D.rgrid_dir);
+    int step = 0;
+    int64_t sweeps = 0, relax = 0;
+    bool done = false;
+    while (step + K < MAXSTEPS) {
+        for (int k = 0; k < K; ++k, ++step) {
+            k_compact_fused<<<(unsigned)njobs, 256>>>(D.jobs, njobs, D.tkey, D.thr, D.best, D.act, D.counts + step,
+                                                      D.act_cap / 2, delta);
+            k_relax_dir<<<rgrid, TD * TD, shm>>>(D.jobs, D.act, D.counts + step, D.own_trk, D.cnt_trk, D.hist_trk,
+                                                 D.own_via, D.cnt_via, D.plane, D.vb, D.st, D.tgt, D.dsm, D.dtm,
+                                                 D.tkey, D.best, D.nx, b45, b90, bexit);
+        }
+        CK(gpuGetLastError());
+        int32_t na = 0;
+        CK(gpuMemcpy(&na, D.counts + step - 1, 4, gpuMemcpyDeviceToHost));
+        if (na == 0) { done = true; break; }
+    }
+    if (!done) return -3;
+    {
+        std::vector<int32_t> cnt(step);
+        CK(gpuMemcpy(cnt.data(), D.counts, step * 4, gpuMemcpyDeviceToHost));
+        for (int k = 0; k < step; ++k) { if (cnt[k]) ++sweeps; relax += cnt[k]; }
+    }
+    double t_c = now();
+    k_paths_dir<<<(njobs + 63) / 64, 64>>>(D.jobs, njobs, D.st, D.best, D.path, cap, D.plen, D.nx, D.ny);
     CK(gpuGetLastError());
     CK(gpuMemcpy(plen_out, D.plen, njobs * 4, gpuMemcpyDeviceToHost));
     CK(gpuMemcpy(path_out, D.path, (size_t)njobs * cap * 8, gpuMemcpyDeviceToHost));

@@ -282,6 +282,25 @@ void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, i
     }
 }
 
+// A* lower bound to the targets' bounding box, dx / dy cells away: the cheapest lateral step along x / y / diagonal
+// over the routing states (factor x direction factor; history, congestion, bends and transitions only add), with a
+// diagonal never counted dearer than the two straight steps it can be replaced by. Shared with gpu_core.cu.
+static inline void astar_coef(int ns, const int32_t* state_layer, const float* factor, const float* dirf, float g,
+                              float* hc) {
+    float mx = INFINITY, my = INFINITY, md = INFINITY;
+    for (int s = 0; s < ns; ++s) {
+        if (state_layer[s] < 0) continue;
+        mx = std::min(mx, factor[s] * dirf[3 * s]);
+        my = std::min(my, factor[s] * dirf[3 * s + 1]);
+        md = std::min(md, factor[s] * dirf[3 * s + 2]);
+    }
+    hc[0] = g * mx; hc[1] = g * my; hc[2] = std::min(g * 1.41421356f * md, hc[0] + hc[1]);
+}
+static inline float astar_h(int dx, int dy, const float* hc) {
+    int mn = std::min(dx, dy);
+    return (float)mn * hc[2] + (float)(dx - mn) * hc[0] + (float)(dy - mn) * hc[1];
+}
+
 struct Node { float d; int32_t k; };
 // Per-search scratch state without per-call allocation or O(ROI) initialisation: entries are valid only when their
 // epoch matches the current search (thread-local pools, so the CPU core's worker threads do not share them).
@@ -319,7 +338,7 @@ int gr_search(int nx, int ny, int ns,
               const int32_t* state_layer, const float* factor, const float* dirf,
               const int32_t* own_via, const int32_t* cnt_via, const float* hist_via, const uint8_t* plane_site,
               const uint8_t* via_block, const uint8_t* own_sub, int net, float pres, float via_cost, float wchange, float g,
-              int i0, int j0, int i1, int j1, const int32_t* tbox,
+              int i0, int j0, int i1, int j1, const int32_t* tbox, int ntbox,
               int nsrc, const int64_t* src, int ntgt, const int64_t* tgt,
               int64_t* path, int cap, double* out) {
     const int w = i1 - i0, h = j1 - j0;
@@ -337,14 +356,20 @@ int gr_search(int nx, int ny, int ns,
     for (int k = 0; k < ntgt; ++k) { int64_t l; if (loc(tgt[k], l)) ST[l].f |= 1; }
     // A*: h = octile distance (mm) to the targets' bounding box tbox = (i0, j0, i1, j1) on the board grid; every
     // lateral step costs at least its length (factor >= 1), transitions >= 0, so h is admissible and consistent.
-    const bool use_h = tbox && tbox[0] <= tbox[2];
+    const bool use_h = tbox && ntbox > 0 && tbox[0] <= tbox[2];
+    float hc[3];
+    astar_coef(ns, state_layer, factor, dirf, g, hc);
     auto hfun = [&](int64_t l) -> float {
         if (!use_h) return 0.f;
         int64_t r = l % lplane;
         int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
-        int dx = std::max(0, std::max(tbox[0] - i, i - tbox[2])), dy = std::max(0, std::max(tbox[1] - j, j - tbox[3]));
-        int mn = std::min(dx, dy), mx = std::max(dx, dy);
-        return g * ((float)(mx - mn) + 1.41421356f * (float)mn);
+        float h = INFINITY;                // nearest of the target boxes (one per target island)
+        for (int b = 0; b < ntbox; ++b) {
+            const int32_t* t = tbox + 4 * b;
+            int dx = std::max(0, std::max(t[0] - i, i - t[2])), dy = std::max(0, std::max(t[1] - j, j - t[3]));
+            h = std::min(h, astar_h(dx, dy, hc));
+        }
+        return h;
     };
     std::priority_queue<Node, std::vector<Node>, Cmp> pq;
     for (int k = 0; k < nsrc; ++k) {
@@ -435,7 +460,7 @@ int gr_search_dir(int nx, int ny, int ns,
                   const int32_t* own_via, const int32_t* cnt_via, const uint8_t* plane_site,
                   const uint8_t* via_block, int net, float via_cost, float wchange, float g,
                   float b45, float b90, float bexit,
-                  int i0, int j0, int i1, int j1, const int32_t* tbox,
+                  int i0, int j0, int i1, int j1, const int32_t* tbox, int ntbox,
                   int nsrc, const int64_t* src, const uint8_t* src_mask, int ntgt, const int64_t* tgt,
                   const uint8_t* tgt_mask, int64_t* path, int cap, double* out) {
     const int w = i1 - i0, h = j1 - j0;
@@ -458,14 +483,20 @@ int gr_search_dir(int nx, int ny, int ns,
         int64_t l;
         if (loc(tgt[k], l)) { MK[l].flag |= 1; if (tgt_mask) MK[l].tmask = tgt_mask[k]; }
     }
-    const bool use_h = tbox && tbox[0] <= tbox[2];
+    const bool use_h = tbox && ntbox > 0 && tbox[0] <= tbox[2];
+    float hc[3];
+    astar_coef(ns, state_layer, factor, dirf, g, hc);
     auto hfun = [&](int64_t l) -> float {
         if (!use_h) return 0.f;
         int64_t r = l % lplane;
         int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
-        int dx = std::max(0, std::max(tbox[0] - i, i - tbox[2])), dy = std::max(0, std::max(tbox[1] - j, j - tbox[3]));
-        int mn = std::min(dx, dy), mx = std::max(dx, dy);
-        return g * ((float)(mx - mn) + 1.41421356f * (float)mn);
+        float h = INFINITY;                // nearest of the target boxes (one per target island)
+        for (int b = 0; b < ntbox; ++b) {
+            const int32_t* t = tbox + 4 * b;
+            int dx = std::max(0, std::max(t[0] - i, i - t[2])), dy = std::max(0, std::max(t[1] - j, j - t[3]));
+            h = std::min(h, astar_h(dx, dy, hc));
+        }
+        return h;
     };
     std::priority_queue<Node, std::vector<Node>, Cmp> pq;
     for (int k = 0; k < nsrc; ++k) {

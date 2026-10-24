@@ -61,14 +61,14 @@ class CpuCore:
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                 i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
                                 C.c_int, C.c_float, C.c_float, C.c_float, C.c_float,
-                                C.c_int, C.c_int, C.c_int, C.c_int, i32p,
+                                C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
                                 C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p]
 
         L.gr_search_dir.restype = C.c_int
         L.gr_search_dir.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                     i32p, f32p, f32p, i32p, i32p, u8p, u8p,
                                     C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float,
-                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p,
+                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
                                     C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p]
 
     def search_dir(self, S, net, roi, src, tgt, via_cost, wchange, g, b45, b90, bexit, plane_site=None,
@@ -87,7 +87,7 @@ class CpuCore:
                                        _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                        _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(plane_site, u8p),
                                        _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit,
-                                       i0, j0, i1, j1, _ptr(tbox, i32p), len(src), _ptr(src, i64p), _ptr(smask, u8p),
+                                       i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox), len(src), _ptr(src, i64p), _ptr(smask, u8p),
                                        len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap,
                                        _ptr(out, f64p))
             if n >= 0:
@@ -178,7 +178,7 @@ class CpuCore:
                                    _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                    _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(S['hist_via'], f32p),
                                    _ptr(plane_site, u8p), _ptr(via_block, u8p), _ptr(own_sub, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
-                                   _ptr(tbox, i32p),
+                                   _ptr(tbox, i32p), _nbox(tbox),
                                    len(src), _ptr(src, i64p), len(tgt), _ptr(tgt, i64p), _ptr(path, i64p), cap,
                                    _ptr(out, f64p))
             if n >= 0:
@@ -202,11 +202,18 @@ class CpuCore:
         router.stats['expanded'] += exp
 
 
-def target_box(router, j):
-    """A* bound: bounding box (i0, j0, i1, j1) of the job's targets, or None (no heuristic) when the plane is a
-    target or the heuristic is switched off."""
+def _nbox(tbox):
+    return 0 if tbox is None else len(tbox) // 4
+
+
+def target_box(router, j, multi=True):
+    """A* bound: target boxes int32 [n * 4] of (i0, j0, i1, j1), one per target island when the job lists them
+    (j.tboxes), else the bounding box of all targets; None (no heuristic) when the plane is a target or the
+    heuristic is switched off. multi=False: the single bounding box (GPU)."""
     if j.plane or not router.p.astar or len(j.tgt) == 0:
         return None
+    if getattr(j, 'tboxes', None) is not None and multi:
+        return np.ascontiguousarray(j.tboxes, np.int32).reshape(-1)
     c = j.tgt % router.N
     nx = router.m.grid.nx
     jj, ii = c // nx, c % nx

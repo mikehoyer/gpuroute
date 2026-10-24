@@ -57,6 +57,7 @@ class Params:
     b90 = 1.5            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
     bexit = 0.5          # diagonal first step out of a pad / via, or diagonal entry into a target
     polish_margin = 3.0  # mm around the net's islands (no full-board fallback in the polish)
+    polish_gpu = 1       # GPU backends: the polish's direction-aware search on the GPU (0 = CPU reference)
     pour_penalty = 0.0   # extra step cost factor for routing through a pour-net's pour on its layer (keeps it whole)
 
     def __init__(self, **kw):
@@ -68,7 +69,7 @@ class Params:
 
 class Job:
     __slots__ = ('net', 'roi', 'src', 'tgt', 'plane', 'vblock', 'pres', 'path', 'cost', 'tag', 'osub', 'smask',
-                 'tmask')
+                 'tmask', 'tboxes')
 
     def __init__(self, net, roi, src, tgt, plane, vblock, pres, tag=None):
         self.net, self.roi, self.src, self.tgt, self.plane, self.vblock, self.pres = net, roi, src, tgt, plane, \
@@ -76,6 +77,7 @@ class Job:
         self.path, self.cost, self.tag = None, None, tag
         self.osub = None          # [ns][h][w] uint8: own previous stamp still in the maps (Jacobi batches)
         self.smask = self.tmask = None   # polish: allowed first moves per source / arrival headings per target
+        self.tboxes = None        # [n, 4] int32 target boxes (one per target island) for a tighter A* bound
 
 
 class Router:
@@ -258,6 +260,12 @@ class Router:
         return (max(0, int(ii.min()) - m), max(0, int(jj.min()) - m),
                 min(G.nx, int(ii.max()) + m + 1), min(G.ny, int(jj.max()) + m + 1))
 
+    def cell_box(self, cells):
+        c = np.asarray(cells, np.int64) % self.N
+        nx = self.m.grid.nx
+        jj, ii = c // nx, c % nx
+        return (int(ii.min()), int(jj.min()), int(ii.max()), int(jj.max()))
+
     def full_roi(self):
         return (0, 0, self.m.grid.nx, self.m.grid.ny)
 
@@ -344,9 +352,11 @@ class Router:
             tgt = np.concatenate([att[k] for k in tg])
             src = np.array(tree, np.int64)
             path = None
+            tboxes = np.array([self.cell_box(att[k]) for k in tg], np.int32)
             for roi in rois:
                 vb = self.vblock(roi, self.via_block_cells(net, vias))
                 job = Job(net, roi, src, tgt, False, vb, pres)
+                job.tboxes = tboxes
                 if pol:
                     job.smask, job.tmask = self.lookup_masks(pm, src), self.lookup_masks(pm, tgt)
                 jobs = yield [job]
@@ -569,7 +579,36 @@ class Router:
         return out
 
     # ------------------------------------------------------------------ PathFinder
-    def run(self):
+    def save_routes(self, path):
+        """Checkpoint: routes + unrouted islands (npz), to resume at the polish with load_routes."""
+        d = {}
+        for net, ps in self.routes.items():
+            for k, a in enumerate(ps):
+                d[f'r_{net}_{k}'] = np.asarray(a, np.int64)
+        for net, ks in self.unrouted.items():
+            d[f'u_{net}'] = np.asarray(ks, np.int64)
+        np.savez_compressed(path, **d)
+
+    def load_routes(self, path):
+        z = np.load(path)
+        rs = defaultdict(dict)
+        for key in z.files:
+            kind, net, *k = key.split('_')
+            if kind == 'r':
+                rs[int(net)][int(k[0])] = z[key]
+            else:
+                self.unrouted[int(net)] = z[key].tolist()
+        for net, d in rs.items():
+            self.routes[net] = [d[k] for k in sorted(d)]
+            self.stamp(net, +1)
+        self.hist_trk[:] = self.base_hist
+        self.hist_via[:] = 0
+        if hasattr(self.core, 'on_hist'):
+            self.core.on_hist()
+
+    def run(self, resume=None, save=None):
+        """resume: checkpoint from save_routes (skips negotiation, clean-up and smoothing); save: write one after
+        smoothing."""
         M, p = self.m, self.p
         nets = list(M.route_nets)
         if p.order == 'small-first':
@@ -577,6 +616,12 @@ class Router:
                 b = self.net_bbox.get(n, (0, 0, 0, 0))
                 return (b[2] - b[0] + 1) * (b[3] - b[1] + 1)
             nets.sort(key=area)
+        if resume:
+            self.load_routes(resume)
+            self.history = []
+            t_start = time.perf_counter()
+            bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
+            return self._post(nets, bad, t_start)
         pres = p.pres0
         todo = nets
         t_start = time.perf_counter()
@@ -621,6 +666,13 @@ class Router:
             n0, n1 = self.smooth_all(nets)
             self.stats['smooth_s'] = time.perf_counter() - t0
             self.log(f'smoothing: {n0} -> {n1} track segments, {self.stats["smooth_s"]:.1f} s')
+        if save:
+            self.save_routes(save)
+        return self._post(nets, bad, t_start)
+
+    def _post(self, nets, bad, t_start):
+        """Passes after negotiation, clean-up and smoothing: polish, then the post-route optimizer (optimize.py)."""
+        p = self.p
         if not bad and p.polish:
             t0 = time.perf_counter()
             for ps_ in range(p.polish_passes):
@@ -957,6 +1009,10 @@ def axis_k(it):
     return None
 
 
+import os as _os
+_PLOG = open(_os.environ['GPUROUTE_POLISH_LOG'], 'w') if _os.environ.get('GPUROUTE_POLISH_LOG') else None
+
+
 class PolishCore:
     """Search core for the polish pass: the CPU direction-aware search; stamping and everything else go to the
     negotiation core (so a CUDA core's device maps stay in sync)."""
@@ -971,12 +1027,27 @@ class PolishCore:
     def run_jobs(self, router, jobs):
         from .core import target_box
         p, g = router.p, router.m.grid.g
+        if router.p.polish_gpu and hasattr(self.base, 'plane_idx') and router.m.ns <= 5:
+            from .gpu import run_jobs_dir
+            t0 = time.perf_counter()
+            run_jobs_dir(self.base, router, jobs)
+            if _PLOG:
+                for j in jobs:
+                    i0, j0, i1, j1 = j.roi
+                    print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), 0,
+                          round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=_PLOG, flush=True)
+            return
         exp = 0
         for j in jobs:
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
+            t0 = time.perf_counter()
             j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, p.via_cost, p.wchange,
                                                     g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
                                                     j.smask, j.tmask)
             exp += e
+            if _PLOG:
+                i0, j0, i1, j1 = j.roi
+                print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), e,
+                      round((time.perf_counter() - t0) * 1e3, 1), len(j.path), file=_PLOG, flush=True)
         router.stats['expanded'] += exp

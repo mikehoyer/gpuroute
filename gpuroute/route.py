@@ -24,6 +24,8 @@ def main():
                     help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
     ap.add_argument('--param', action='append', default=[])
     ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (owner rule: <= 8)')
+    ap.add_argument('--save-routes', help='write a routes checkpoint (npz) after smoothing')
+    ap.add_argument('--resume', help='start from a routes checkpoint: polish and later passes only')
     ap.add_argument('--device', type=int, default=None,
                     help='GPU backends: device index among the visible ones (default $GPUROUTE_DEVICE or 0)')
     a = ap.parse_args()
@@ -45,7 +47,7 @@ def main():
     else:
         raise SystemExit(f'unknown backend {a.backend}')
     r = Router(model, core, Params(**kw))
-    ok = r.run()
+    ok = r.run(resume=a.resume, save=a.save_routes)
     sol = r.solution()
     t2 = time.perf_counter()
     sol['stats'].update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0, backend=a.backend, pitch=a.pitch)
