@@ -65,7 +65,7 @@ def evaluate(expr, A, B):
             return v
         if t == '!':
             v = atom()
-            return None if v is None else not v
+            return None if (v is None or v is Unknown) else not v    # not (undecidable) stays undecidable
         if t[0] in '\'"':
             return t[1:-1]
         m = re.fullmatch(r'([AB])\.(\w+)', t)
