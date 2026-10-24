@@ -123,6 +123,85 @@ int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int nca
     return n <= cap ? n : -(int64_t)sp.size();
 }
 
+// Stamp one net's copper into every routing class's count maps (router.stamp, DESIGN rev 1 "Count maps").
+// segs: nseg x (li, x1, y1, x2, y2, track width), vias: nvia x (x, y), rcp: nrc x (w, c, vd, vdr) = the class's
+// track width, its clearance to this net, via diameter and drill. Capsule radii, in this exact operation order (so
+// the cells match the Python reference bit for bit):
+//   track map (rc, li):  segments on li  w/2 + c + sw/2 + margin      vias  w/2 + c + vrB + margin
+//   via map rc:          all segments    max(vd/2 + c, vdr/2 + hc) + sw/2 + margin
+//                        vias            max(vd/2 + c + vrB, vdr/2 + vdB + h2h) + margin
+// Classes with the same radii share one rasterisation. Out: spans (map, j, i0, i1), map = rc*nr + li for track maps,
+// nrc*nr + rc for via maps, in (rc, li..., via) order; delta is added to cnt_trk [nrc][nr][ny][nx] / cnt_via
+// [nrc][ny][nx] when delta != 0. Returns the span count, or -(count) if it exceeds cap (maps untouched then).
+int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
+                 const double* vias, int nrc, const double* rcp, int nr, double vrB, double vdB, double hc, double h2h,
+                 double margin, int32_t* cnt_trk, int32_t* cnt_via, int32_t delta, int32_t* out, int64_t cap) {
+    std::vector<std::array<int32_t, 4>> all;
+    std::vector<double> caps;
+    std::vector<int32_t> sp;
+    struct Key { int li; double a, b; std::vector<int32_t> sp; };
+    std::vector<Key> cache;
+    auto raster = [&](int li, double a, double b, bool via_map) -> const std::vector<int32_t>& {
+        for (auto& k : cache) if (k.li == li && k.a == a && k.b == b) return k.sp;
+        caps.clear();
+        for (int k = 0; k < nseg; ++k) {
+            const double* q = segs + 6 * k;
+            if (!via_map && (int)q[0] != li) continue;
+            double r = via_map ? a + q[5] / 2 + margin : a + q[5] / 2 + margin;
+            caps.insert(caps.end(), {q[1], q[2], q[3], q[4], r});
+        }
+        for (int k = 0; k < nvia; ++k) caps.insert(caps.end(), {vias[2 * k], vias[2 * k + 1], vias[2 * k], vias[2 * k + 1], b + margin});
+        Key key{li, a, b, {}};
+        int ncap = (int)(caps.size() / 5);
+        if (ncap) {
+            int64_t c = 1 << 12;
+            for (;;) {
+                key.sp.resize(3 * c);
+                int64_t n = gr_capsule_spans(nx, ny, x0, y0, g, ncap, caps.data(), key.sp.data(), c);
+                if (n >= 0) { key.sp.resize(3 * n); break; }
+                c = -n;
+            }
+        }
+        cache.push_back(std::move(key));
+        return cache.back().sp;
+    };
+    for (int rc = 0; rc < nrc; ++rc) {
+        const double w = rcp[4 * rc], c = rcp[4 * rc + 1], vd = rcp[4 * rc + 2], vdr = rcp[4 * rc + 3];
+        for (int li = 0; li < nr; ++li) {
+            // seg radius w/2 + c + sw/2 + margin: a = w/2 + c; via radius w/2 + c + vrB (+ margin)
+            const double a = w / 2 + c, b = w / 2 + c + vrB;
+            const std::vector<int32_t> v = raster(li, a, b, false);
+            for (size_t k = 0; k < v.size(); k += 3) all.push_back({rc * nr + li, v[k], v[k + 1], v[k + 2]});
+        }
+        const double a = std::max(vd / 2 + c, vdr / 2 + hc), b = std::max(vd / 2 + c + vrB, vdr / 2 + vdB + h2h);
+        const std::vector<int32_t> v = raster(-1, a, b, true);
+        for (size_t k = 0; k < v.size(); k += 3) all.push_back({nrc * nr + rc, v[k], v[k + 1], v[k + 2]});
+    }
+    int64_t n = (int64_t)all.size();
+    if (n > cap) return -n;
+    const int64_t N = (int64_t)nx * ny;
+    for (int64_t k = 0; k < n; ++k) {
+        const auto& q = all[k];
+        std::memcpy(out + 4 * k, q.data(), 16);
+        if (delta) {
+            int32_t* row = (q[0] < nrc * nr ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - nrc * nr) * N) + (int64_t)q[1] * nx;
+            for (int i = q[2]; i <= q[3]; ++i) row[i] += delta;
+        }
+    }
+    return n;
+}
+
+// Add delta over spans (map, j, i0, i1) as written by gr_stamp.
+void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
+                    int32_t delta) {
+    const int64_t N = (int64_t)nx * ny;
+    for (int64_t k = 0; k < n; ++k) {
+        const int32_t* q = sp + 4 * k;
+        int32_t* row = (q[0] < nrc * nr ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - nrc * nr) * N) + (int64_t)q[1] * nx;
+        for (int i = q[2]; i <= q[3]; ++i) row[i] += delta;
+    }
+}
+
 void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t delta) {
     for (int64_t k = 0; k < n; ++k) {
         int32_t* row = map + (int64_t)spans[3 * k] * nx;
@@ -143,6 +222,28 @@ void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, i
 }
 
 struct Node { float d; int32_t k; };
+// Per-search scratch state without per-call allocation or O(ROI) initialisation: entries are valid only when their
+// epoch matches the current search (thread-local pools, so the CPU core's worker threads do not share them).
+#pragma pack(push, 1)
+struct SState { uint32_t ep; float d; int32_t par; uint8_t f; };     // 13 bytes
+#pragma pack(pop)
+}  // extern "C"
+template <class E> struct Lazy {
+    std::vector<E> a;
+    uint32_t cur = 0;
+    E init{};
+    void begin(size_t n, E ini) {
+        init = ini;
+        if (a.size() < n) a.resize(n);
+        if (++cur == 0) { for (auto& e : a) e.ep = 0; cur = 1; }
+        init.ep = cur;
+    }
+    inline E& operator[](size_t i) { E& e = a[i]; if (e.ep != cur) e = init; return e; }
+};
+struct SMask { uint32_t ep; uint8_t flag, smask, tmask; };
+static thread_local Lazy<SState> TL_ST;
+static thread_local Lazy<SMask> TL_MK;
+extern "C" {
 // step classes for the per-layer direction factor dirf[3*s + cls]: 0 = along x (horizontal), 1 = along y, 2 = diagonal
 static const int DCLS[8] = {0, 0, 1, 1, 2, 2, 2, 2};
 struct Cmp { bool operator()(const Node& a, const Node& b) const { return a.d > b.d || (a.d == b.d && a.k > b.k); } };
@@ -163,9 +264,8 @@ int gr_search(int nx, int ny, int ns,
     const int w = i1 - i0, h = j1 - j0;
     const int64_t plane = (int64_t)nx * ny, lplane = (int64_t)w * h;
     const int64_t nloc = lplane * ns;
-    std::vector<float> dist(nloc, INFINITY);
-    std::vector<int32_t> par(nloc, -1);
-    std::vector<uint8_t> flag(nloc, 0);   // bit0 target, bit1 done
+    Lazy<SState>& ST = TL_ST;              // d = dist, par, f: bit0 target, bit1 done
+    ST.begin(nloc, SState{0, INFINITY, -1, 0});
     auto loc = [&](int64_t gidx, int64_t& l) -> bool {
         int s = (int)(gidx / plane); int64_t r = gidx % plane;
         int j = (int)(r / nx), i = (int)(r % nx);
@@ -173,7 +273,7 @@ int gr_search(int nx, int ny, int ns,
         l = s * lplane + (int64_t)(j - j0) * w + (i - i0);
         return true;
     };
-    for (int k = 0; k < ntgt; ++k) { int64_t l; if (loc(tgt[k], l)) flag[l] |= 1; }
+    for (int k = 0; k < ntgt; ++k) { int64_t l; if (loc(tgt[k], l)) ST[l].f |= 1; }
     // A*: h = octile distance (mm) to the targets' bounding box tbox = (i0, j0, i1, j1) on the board grid; every
     // lateral step costs at least its length (factor >= 1), transitions >= 0, so h is admissible and consistent.
     const bool use_h = tbox && tbox[0] <= tbox[2];
@@ -188,7 +288,7 @@ int gr_search(int nx, int ny, int ns,
     std::priority_queue<Node, std::vector<Node>, Cmp> pq;
     for (int k = 0; k < nsrc; ++k) {
         int64_t l;
-        if (loc(src[k], l) && dist[l] > 0) { dist[l] = 0; par[l] = -1; pq.push({hfun(l), (int32_t)l}); }
+        if (loc(src[k], l) && ST[l].d > 0) { ST[l].d = 0; ST[l].par = -1; pq.push({hfun(l), (int32_t)l}); }
     }
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const float SQ2 = 1.41421356f;
@@ -196,15 +296,15 @@ int gr_search(int nx, int ny, int ns,
     while (!pq.empty()) {
         Node nd = pq.top(); pq.pop();
         int64_t l = nd.k;
-        if (flag[l] & 2) continue;
-        flag[l] |= 2;
+        if (ST[l].f & 2) continue;
+        ST[l].f |= 2;
         ++expanded;
         int s = (int)(l / lplane); int64_t r = l % lplane;
         int jj = (int)(r / w), ii = (int)(r % w);
         bool is_plane = state_layer[s] < 0;
-        if ((flag[l] & 1) || (is_plane && plane_site)) { found = l; break; }
+        if ((ST[l].f & 1) || (is_plane && plane_site)) { found = l; break; }
         int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
-        float d0 = dist[l];
+        float d0 = ST[l].d;
         if (!is_plane) {
             for (int k = 0; k < 8; ++k) {
                 int ni = ii + di[k], nj = jj + dj[k];
@@ -214,7 +314,7 @@ int gr_search(int nx, int ny, int ns,
                 int cn = cnt[s][ng] - (own_sub ? own_sub[s * lplane + (int64_t)nj * w + ni] : 0);
                 float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cn);
                 int64_t nl = s * lplane + (int64_t)nj * w + ni;
-                if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl] + hfun(nl), (int32_t)nl}); }
+                if (d0 + c < ST[nl].d) { ST[nl].d = d0 + c; ST[nl].par = (int32_t)l; pq.push({ST[nl].d + hfun(nl), (int32_t)nl}); }
             }
         }
         // layer / width transitions at the same cell
@@ -238,14 +338,14 @@ int gr_search(int nx, int ny, int ns,
                 else { if (!via_ok) continue; c = vc; }
             }
             int64_t nl = t * lplane + r;
-            if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl] + hfun(nl), (int32_t)nl}); }
+            if (d0 + c < ST[nl].d) { ST[nl].d = d0 + c; ST[nl].par = (int32_t)l; pq.push({ST[nl].d + hfun(nl), (int32_t)nl}); }
         }
     }
     out[1] = (double)expanded;
     if (found < 0) { out[0] = INFINITY; return 0; }
-    out[0] = dist[found];
+    out[0] = ST[found].d;
     int n = 0;
-    for (int64_t l = found; l >= 0; l = par[l]) {
+    for (int64_t l = found; l >= 0; l = ST[l].par) {
         if (n >= cap) return -1;
         int s = (int)(l / lplane); int64_t r = l % lplane;
         int jj = (int)(r / w), ii = (int)(r % w);
@@ -282,11 +382,10 @@ int gr_search_dir(int nx, int ny, int ns,
     const int64_t nloc = lplane * ns;
     const int ND = 9;
     if (nloc * ND >= (int64_t)INT32_MAX) { out[0] = INFINITY; out[1] = 0; return 0; }
-    std::vector<float> dist(nloc * ND, INFINITY);
-    std::vector<int32_t> par(nloc * ND, -1);
-    std::vector<uint8_t> done(nloc * ND, 0);
-    std::vector<uint8_t> flag(nloc, 0);
-    std::vector<uint8_t> smask(nloc, 0xFF), tmask(nloc, 0xFF);
+    Lazy<SState>& ST = TL_ST;              // per (state, heading): d = dist, par, f = done
+    ST.begin(nloc * ND, SState{0, INFINITY, -1, 0});
+    Lazy<SMask>& MK = TL_MK;               // per state: flag (target), smask, tmask
+    MK.begin(nloc, SMask{0, 0, 0xFF, 0xFF});
     auto loc = [&](int64_t gidx, int64_t& l) -> bool {
         int s = (int)(gidx / plane); int64_t r = gidx % plane;
         int j = (int)(r / nx), i = (int)(r % nx);
@@ -296,7 +395,7 @@ int gr_search_dir(int nx, int ny, int ns,
     };
     for (int k = 0; k < ntgt; ++k) {
         int64_t l;
-        if (loc(tgt[k], l)) { flag[l] |= 1; if (tgt_mask) tmask[l] = tgt_mask[k]; }
+        if (loc(tgt[k], l)) { MK[l].flag |= 1; if (tgt_mask) MK[l].tmask = tgt_mask[k]; }
     }
     const bool use_h = tbox && tbox[0] <= tbox[2];
     auto hfun = [&](int64_t l) -> float {
@@ -311,9 +410,9 @@ int gr_search_dir(int nx, int ny, int ns,
     for (int k = 0; k < nsrc; ++k) {
         int64_t l;
         if (!loc(src[k], l)) continue;
-        if (src_mask) smask[l] = src_mask[k];
+        if (src_mask) MK[l].smask = src_mask[k];
         int64_t L = l * ND + 8;
-        if (dist[L] > 0) { dist[L] = 0; pq.push({hfun(l), (int32_t)L}); }
+        if (ST[L].d > 0) { ST[L].d = 0; pq.push({hfun(l), (int32_t)L}); }
     }
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const int ang[8] = {0, 4, 2, 6, 1, 7, 3, 5};       // heading in units of 45 degrees
@@ -322,22 +421,22 @@ int gr_search_dir(int nx, int ny, int ns,
     while (!pq.empty()) {
         Node nd = pq.top(); pq.pop();
         int64_t L = nd.k;
-        if (done[L]) continue;
-        done[L] = 1;
+        if (ST[L].f) continue;
+        ST[L].f = 1;
         ++expanded;
         int64_t l = L / ND; int d = (int)(L % ND);
         int s = (int)(l / lplane); int64_t r = l % lplane;
         int jj = (int)(r / w), ii = (int)(r % w);
         bool is_plane = state_layer[s] < 0;
         if (is_plane && plane_site) { found = L; break; }
-        if ((flag[l] & 1) && (d == 8 || ((tmask[l] >> d) & 1))) { found = L; break; }
+        if ((MK[l].flag & 1) && (d == 8 || ((MK[l].tmask >> d) & 1))) { found = L; break; }
         int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
-        float d0 = dist[L];
+        float d0 = ST[L].d;
         if (!is_plane) {
             for (int k = 0; k < 8; ++k) {
                 float bend;
                 if (d == 8) {
-                    if (!((smask[l] >> k) & 1)) continue;
+                    if (!((MK[l].smask >> k) & 1)) continue;
                     bend = k >= 4 ? bexit : 0.f;
                 } else {
                     int t = std::abs(ang[d] - ang[k]); t = std::min(t, 8 - t);
@@ -350,9 +449,9 @@ int gr_search_dir(int nx, int ny, int ns,
                 if (!legal_own(own[s][ng], net) || cnt[s][ng] > 0) continue;
                 int64_t nl = s * lplane + (int64_t)nj * w + ni;
                 float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) + bend;
-                if ((flag[nl] & 1) && k >= 4) c += bexit;
+                if ((MK[nl].flag & 1) && k >= 4) c += bexit;
                 int64_t NL = nl * ND + k;
-                if (d0 + c < dist[NL]) { dist[NL] = d0 + c; par[NL] = (int32_t)L; pq.push({dist[NL] + hfun(nl), (int32_t)NL}); }
+                if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
             }
         }
         bool via_ok = legal_own(own_via[gx], net) && cnt_via[gx] == 0 && !(via_block && via_block[(int64_t)jj * w + ii]);
@@ -375,14 +474,14 @@ int gr_search_dir(int nx, int ny, int ns,
             }
             int64_t nl = t * lplane + r;
             int64_t NL = nl * ND + nd2;
-            if (d0 + c < dist[NL]) { dist[NL] = d0 + c; par[NL] = (int32_t)L; pq.push({dist[NL] + hfun(nl), (int32_t)NL}); }
+            if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
         }
     }
     out[1] = (double)expanded;
     if (found < 0) { out[0] = INFINITY; return 0; }
-    out[0] = dist[found];
+    out[0] = ST[found].d;
     int n = 0;
-    for (int64_t L = found; L >= 0; L = par[L]) {
+    for (int64_t L = found; L >= 0; L = ST[L].par) {
         if (n >= cap) return -1;
         int64_t l = L / ND;
         int s = (int)(l / lplane); int64_t r = l % lplane;

@@ -106,6 +106,16 @@ __global__ void k_span_add(int32_t* a, int64_t off, int nx, const int32_t* sp, i
     for (int i = sp[3 * k + 1] + threadIdx.x; i <= sp[3 * k + 2]; i += blockDim.x) a[row + i] += d;
 }
 
+// one block per span (map, j, i0, i1) from gr_stamp: map < ntrk -> cnt_trk plane map, else cnt_via plane map - ntrk
+__global__ void k_span_add4(int32_t* trk, int32_t* via, int ntrk, int64_t N, int nx, const int32_t* sp, int64_t n,
+                            int32_t d) {
+    int64_t k = blockIdx.x;
+    if (k >= n) return;
+    const int32_t* q = sp + 4 * k;
+    int32_t* row = (q[0] < ntrk ? trk + (int64_t)q[0] * N : via + (int64_t)(q[0] - ntrk) * N) + (int64_t)q[1] * nx;
+    for (int i = q[2] + threadIdx.x; i <= q[3]; i += blockDim.x) row[i] += d;
+}
+
 // sources: st[idx] = (0, none); a source that is also a target ends its job at cost 0 (targets are set first)
 __global__ void k_init_src(u64* st, const int64_t* idx, const int32_t* job, int64_t n, const uint8_t* tgt,
                            const Job* jobs, u64* best) {
@@ -136,7 +146,7 @@ __global__ void k_compact(const Job* jobs, int njobs, uint32_t* tkey, const floa
         uint32_t kb = *f;
         if (kb == KINF) continue;
         float key = __uint_as_float(kb);
-        if (key >= bd) { *f = KINF; continue; }
+        if (key > bd) { *f = KINF; continue; }
         if (key < th) {
             *f = KINF;
             int k = atomicAdd(nact, 1);
@@ -275,7 +285,7 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
                     u64 cand = pack(td + c, (uint32_t)(t * plane_sz + (int64_t)y * w + x));
                     if (cand < bestv) bestv = cand;
                 }
-                if (bestv < cur && pdist(bestv) + hcell < bestd) {
+                if (bestv < cur && pdist(bestv) + hcell <= bestd) {   // <=: equal-cost ties resolve by (dist, parent), deterministic
                     S[s][ly + 1][lx + 1] = bestv;
                     mine_changed[s] = true;
                     ch = true;
@@ -418,6 +428,15 @@ int grc_span_add(int which, int64_t off, int nx, const int32_t* spans, int64_t n
     if (grow(D.spans, D.spans_cap, (size_t)n * 3)) return -1;
     CK(gpuMemcpy(D.spans, spans, n * 12, gpuMemcpyHostToDevice));
     k_span_add<<<(unsigned)n, 64>>>(which == 0 ? D.cnt_trk : D.cnt_via, off, nx, D.spans, n, delta);
+    CK(gpuGetLastError());
+    return 0;
+}
+
+int grc_span_add4(int ntrk, const int32_t* spans, int64_t n, int32_t delta) {
+    if (n <= 0) return 0;
+    if (grow(D.spans, D.spans_cap, (size_t)n * 4)) return -1;
+    CK(gpuMemcpy(D.spans, spans, n * 16, gpuMemcpyHostToDevice));
+    k_span_add4<<<(unsigned)n, 64>>>(D.cnt_trk, D.cnt_via, ntrk, (int64_t)D.nx * D.ny, D.nx, D.spans, n, delta);
     CK(gpuGetLastError());
     return 0;
 }

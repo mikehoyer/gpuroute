@@ -216,43 +216,37 @@ class Router:
 
     # ------------------------------------------------------------------ stamping
     def stamp(self, net, delta):
-        """Add (+1) or remove (-1) the net's copper in every routing class's count maps (row spans)."""
+        """Add (+1) or remove (-1) the net's copper in every routing class's count maps (row spans, gr_stamp).
+        self.stamps[net] = int32 [n, 4] spans (map, j, i0, i1): map = rc * nr + li (track maps), nrc * nr + rc (via)."""
         M, P, G = self.m, self.m.prob, self.m.grid
         core = self.core
+        nrc = len(M.rcs)
         if delta < 0:
-            for arr, kind, rc, li, sp in self.stamps.pop(net, []):
-                core.span_add(arr, sp, -1)
-                if hasattr(core, 'on_stamp'):
-                    core.on_stamp(kind, rc, li, sp, -1)
+            sp = self.stamps.pop(net, None)
+            if sp is not None and len(sp):
+                core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via, sp, -1)
+                if hasattr(core, 'on_stamp4'):
+                    core.on_stamp4(sp, -1)
             return
         t0 = time.perf_counter()
         segs, vias = self.net_geometry(net)
         if not segs and not vias:
-            self.stamps[net] = []
+            self.stamps[net] = np.zeros((0, 4), np.int32)
             return
         nB = P.nets[net]
-        sigB, vrB, vdB = nB['cclass'], nB['via_diameter'] / 2, nB['via_drill'] / 2
-        hc, h2h = P.rules['hole_clearance'], P.rules['hole_to_hole']
-        out = []
-        for rc, (sig, w, vd, vdr) in enumerate(M.rcs):
-            c = float(self.cmat[sig, sigB])
-            for li in range(M.nr):
-                caps = [(x1, y1, x2, y2, w / 2 + c + sw / 2 + MARGIN) for (l, x1, y1, x2, y2, sw) in segs if l == li]
-                caps += [(x, y, x, y, w / 2 + c + vrB + MARGIN) for (x, y) in vias]
-                sp = core.capsule_spans(G, np.array(caps))
-                if len(sp):
-                    out.append((self.cnt_trk[rc, li], 't', rc, li, sp))
-            caps = [(x1, y1, x2, y2, max(vd / 2 + c, vdr / 2 + hc) + sw / 2 + MARGIN)
-                    for (l, x1, y1, x2, y2, sw) in segs]
-            caps += [(x, y, x, y, max(vd / 2 + c + vrB, vdr / 2 + vdB + h2h) + MARGIN) for (x, y) in vias]
-            sp = core.capsule_spans(G, np.array(caps))
-            if len(sp):
-                out.append((self.cnt_via[rc], 'v', rc, 0, sp))
-        for arr, kind, rc, li, sp in out:
-            core.span_add(arr, sp, +1)
-            if hasattr(core, 'on_stamp'):
-                core.on_stamp(kind, rc, li, sp, +1)
-        self.stamps[net] = out
+        sigB = nB['cclass']
+        if not hasattr(self, '_rcp_cache'):
+            self._rcp_cache = {}
+        rcp = self._rcp_cache.get(sigB)
+        if rcp is None:
+            rcp = np.array([(w, float(self.cmat[sig, sigB]), vd, vdr) for (sig, w, vd, vdr) in M.rcs], np.float64)
+            self._rcp_cache[sigB] = rcp
+        sp = core.stamp(G, np.array(segs, np.float64), np.array(vias, np.float64), rcp, M.nr,
+                        nB['via_diameter'] / 2, nB['via_drill'] / 2, P.rules['hole_clearance'],
+                        P.rules['hole_to_hole'], MARGIN, self.cnt_trk, self.cnt_via, +1)
+        if hasattr(core, 'on_stamp4') and len(sp):
+            core.on_stamp4(sp, +1)
+        self.stamps[net] = sp
         self.stats['stamp_s'] += time.perf_counter() - t0
 
     # ------------------------------------------------------------------ helpers
@@ -461,13 +455,18 @@ class Router:
         i0, j0, i1, j1 = roi
         out = np.zeros((M.ns, j1 - j0, i1 - i0), np.uint8)
         rcs = M.net_rcs[net]
-        for arr, kind, rc, li, sp in self.stamps.get(net, []):
-            if kind == 't':
-                for v in range(M.NV):
-                    if rcs[v] == rc:
-                        self.core.spans_mask(sp, roi, out[li * M.NV + v])
-            elif rc == rcs[0]:
-                self.core.spans_mask(sp, roi, out[M.ns - 1])
+        sp = self.stamps.get(net)
+        if sp is None or not len(sp):
+            return out
+        ntrk = len(M.rcs) * M.nr
+        for v in range(M.NV):
+            for li in range(M.nr):
+                sel = sp[sp[:, 0] == rcs[v] * M.nr + li][:, 1:]
+                if len(sel):
+                    self.core.spans_mask(np.ascontiguousarray(sel), roi, out[li * M.NV + v])
+        sel = sp[sp[:, 0] == ntrk + rcs[0]][:, 1:]
+        if len(sel):
+            self.core.spans_mask(np.ascontiguousarray(sel), roi, out[M.ns - 1])
         return out
 
     def route_batch(self, nets, pres):
@@ -491,7 +490,7 @@ class Router:
             flat = [j for js in pending.values() for j in js]
             if jacobi:
                 for j in flat:
-                    if self.stamps.get(j.net):
+                    if self.stamps.get(j.net) is not None and len(self.stamps[j.net]):
                         j.osub = self.own_sub(j.net, j.roi)
             t0 = time.perf_counter()
             self.core.run_jobs(self, flat)

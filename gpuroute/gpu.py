@@ -107,6 +107,7 @@ class GpuCore:
         L.grc_init.argtypes = [C.c_int, C.c_int, i32p, C.c_size_t, i32p, C.c_size_t, C.c_size_t, u8p, C.c_size_t]
         L.grc_span_add.argtypes = [C.c_int, C.c_int64, C.c_int, i32p, C.c_int64, C.c_int32]
         L.grc_upload_hist.argtypes = [f32p, f32p]
+        L.grc_span_add4.argtypes = [C.c_int, i32p, C.c_int64, C.c_int32]
         L.grc_upload_counts.argtypes = [i32p, i32p]
         L.grc_download_counts.argtypes = [i32p, i32p]
         L.grc_search_batch.argtypes = [C.c_int, C.POINTER(JobC), C.c_int64, C.c_int64, C.c_int64, i64p, i32p,
@@ -124,6 +125,18 @@ class GpuCore:
 
     def capsule_spans(self, grid, caps):
         return self.cpu.capsule_spans(grid, caps)
+
+    def stamp(self, *a):
+        return self.cpu.stamp(*a)
+
+    def apply_spans(self, *a):
+        self.cpu.apply_spans(*a)
+
+    def on_stamp4(self, spans, delta):
+        sp = np.ascontiguousarray(spans, np.int32)
+        r = self.lib.grc_span_add4(len(self.router.m.rcs) * self.router.m.nr, _ptr(sp, i32p), len(sp), delta)
+        if r:
+            raise RuntimeError(f'grc_span_add4 failed ({r})')
 
     def spans_mask(self, spans, roi, out2d):
         self.cpu.spans_mask(spans, roi, out2d)

@@ -49,6 +49,12 @@ class CpuCore:
         L.gr_spans_mask.argtypes = [i32p, C.c_int64, C.c_int, C.c_int, C.c_int, C.c_int, u8p]
         L.gr_span_add.restype = None
         L.gr_span_add.argtypes = [i32p, C.c_int, i32p, C.c_int64, C.c_int32]
+        L.gr_stamp.restype = C.c_int64
+        L.gr_stamp.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, C.c_int, f64p,
+                               C.c_int, f64p, C.c_int, C.c_double, C.c_double, C.c_double, C.c_double, C.c_double,
+                               i32p, i32p, C.c_int32, i32p, C.c_int64]
+        L.gr_apply_spans.restype = None
+        L.gr_apply_spans.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, i32p, i32p, i32p, C.c_int64, C.c_int32]
         L.gr_search.restype = C.c_int
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                 i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
@@ -85,6 +91,27 @@ class CpuCore:
             if n >= 0:
                 return path[:n][::-1].copy(), float(out[0]), int(out[1])
             cap *= 4
+
+    def stamp(self, grid, segs, vias, rcp, nr, vrB, vdB, hc, h2h, margin, cnt_trk, cnt_via, delta):
+        """All routing classes' stamps of one net (see gr_stamp): applies delta to the host maps, returns the spans
+        int32 [n, 4] = (map, j, i0, i1)."""
+        segs = np.ascontiguousarray(segs, np.float64).reshape(-1, 6)
+        vias = np.ascontiguousarray(vias, np.float64).reshape(-1, 2)
+        rcp = np.ascontiguousarray(rcp, np.float64)
+        cap = 1 << 15
+        while True:
+            out = np.empty((cap, 4), np.int32)
+            n = self.lib.gr_stamp(grid.nx, grid.ny, grid.x0, grid.y0, grid.g, len(segs), _ptr(segs, f64p), len(vias),
+                                  _ptr(vias, f64p), len(rcp), _ptr(rcp, f64p), nr, vrB, vdB, hc, h2h, margin,
+                                  _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), delta, _ptr(out, i32p), cap)
+            if n >= 0:
+                return out[:n].copy()
+            cap = -n
+
+    def apply_spans(self, grid, nrc, nr, cnt_trk, cnt_via, spans, delta):
+        sp = np.ascontiguousarray(spans, np.int32)
+        self.lib.gr_apply_spans(grid.nx, grid.ny, nrc, nr, _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), _ptr(sp, i32p),
+                                len(sp), delta)
 
     def capsule_cells(self, grid, caps):
         caps = np.ascontiguousarray(caps, dtype=np.float64).reshape(-1, 5)
