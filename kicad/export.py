@@ -237,8 +237,13 @@ def main():
         m = dru.matching_opt(rules, 'annular_width', V)
         if m and 'min' in m:
             vd = max(vd, vh + 2 * m['min'])
+        # length-matched / coupled nets (skew, length, diff-pair rules; undecidable conditions count): the
+        # post-route optimizer must not change their length
+        matched = any(r['condition'] is None or dru.evaluate(r['condition'], A, {}) is not False
+                      for r in rules if set(r['constraints']) & {'skew', 'length', 'diff_pair_gap',
+                                                                 'diff_pair_uncoupled'})
         n.update(cclass=sig_index[sig(n)], track_width=round(w, 6), via_diameter=round(vd, 6),
-                 via_drill=round(vh, 6), clearance=nc['clearance'])
+                 via_drill=round(vh, 6), clearance=nc['clearance'], matched=bool(matched))
 
     # ---------------- pads ----------------
     pads = []

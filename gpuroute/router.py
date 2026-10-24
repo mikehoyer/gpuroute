@@ -25,6 +25,7 @@ DJ = (0, 0, 1, -1, 1, -1, 1, -1)
 ANG = (0, 4, 2, 6, 1, 7, 3, 5)                 # heading in units of 45 degrees
 PERP = {0: 0b1100, 1: 0b1100, 2: 0b0011, 3: 0b0011, 4: 0b01100000, 7: 0b01100000, 5: 0b10010000, 6: 0b10010000}
 STEP_K = {(DI[k], DJ[k]): k for k in range(8)}
+REV = (1, 0, 3, 2, 7, 6, 5, 4)                 # opposite step direction
 
 
 class Params:
@@ -57,6 +58,17 @@ class Params:
     b90 = 1.5            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
     bexit = 0.5          # diagonal first step out of a pad / via, or diagonal entry into a target
     polish_margin = 3.0  # mm around the net's islands (no full-board fallback in the polish)
+    polish_via_cost = -1.0   # polish: via cost (-1 = via_cost); higher = via minimisation (M7)
+    polish_wchange = -1.0    # polish: width-change cost (-1 = wchange); higher = fewer neck-down flip-flops (M7)
+    pad_entry_cost = 3.0     # polish metric: an end that enters such a pad off its centre lines (mm equivalent)
+    clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
+    jog_mm = 0.5             # longest jog piece removed
+    chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner
+    thermal_mm = 0.5         # thermal spoke corridor length outside a through-hole pad (pour_guard)
+    pour_guard = 1           # post-route passes: reject edits that split a pour-net pour further (pour_islands)
+    keep_matched = 1         # post-route passes (polish, M7) skip length-matched / coupled nets
+    pad_approach = 0.25      # mm of straight centre-line track outside a pad before any bend (pad_axis)
+    pad_axis = 0             # polish: enter / leave non-round pads along their grid centre lines, end at the centre (M7)
     polish_gpu = 1       # GPU backends: the polish's direction-aware search on the GPU (0 = CPU reference)
     pour_penalty = 0.0   # extra step cost factor for routing through a pour-net's pour on its layer (keeps it whole)
 
@@ -69,7 +81,7 @@ class Params:
 
 class Job:
     __slots__ = ('net', 'roi', 'src', 'tgt', 'plane', 'vblock', 'pres', 'path', 'cost', 'tag', 'osub', 'smask',
-                 'tmask', 'tboxes')
+                 'tmask', 'tboxes', 'tails')
 
     def __init__(self, net, roi, src, tgt, plane, vblock, pres, tag=None):
         self.net, self.roi, self.src, self.tgt, self.plane, self.vblock, self.pres = net, roi, src, tgt, plane, \
@@ -77,6 +89,7 @@ class Job:
         self.path, self.cost, self.tag = None, None, tag
         self.osub = None          # [ns][h][w] uint8: own previous stamp still in the maps (Jacobi batches)
         self.smask = self.tmask = None   # polish: allowed first moves per source / arrival headings per target
+        self.tails = None         # polish pad access: {approach state: tail states to the pad centre}
         self.tboxes = None        # [n, 4] int32 target boxes (one per target island) for a tighter A* bound
 
 
@@ -358,9 +371,15 @@ class Router:
                 job = Job(net, roi, src, tgt, False, vb, pres)
                 job.tboxes = tboxes
                 if pol:
-                    job.smask, job.tmask = self.lookup_masks(pm, src), self.lookup_masks(pm, tgt)
+                    self.pol_job_masks(job, pm)
                 jobs = yield [job]
-                path = jobs[0].path
+                path = self.pol_finish(jobs[0]) if pol else jobs[0].path
+                if not len(path) and pol and self.p.pad_axis:
+                    job = Job(net, roi, src, tgt, False, vb, pres)       # pad entry blocked: unrestricted
+                    job.tboxes = tboxes
+                    self.pol_job_masks(job, pm, pad=False)
+                    jobs = yield [job]
+                    path = jobs[0].path
                 if len(path):
                     break
             if len(path) == 0:
@@ -376,7 +395,7 @@ class Router:
                 tree += att[k].tolist()
             tree += self.tree_cells(net, path)
             if pol:
-                pm.update(self.path_masks(path))
+                pm = self.net_masks(net)
         self._set_unrouted(net, unrouted)
 
     def prog_plane(self, net, pres):
@@ -411,11 +430,12 @@ class Router:
             vbc = self.via_block_cells(net, vias)
             js = [Job(net, rois[k], att[k], tarr, True, self.vblock(rois[k], vbc), pres, tag=k) for k in rd]
             if pol:
-                tm = self.lookup_masks(pm, tarr)
                 for j in js:
-                    j.smask, j.tmask = self.lookup_masks(pm, j.src), tm
+                    self.pol_job_masks(j, pm)
             jobs = yield js
             for j in jobs:
+                if pol:
+                    self.pol_finish(j)
                 k = j.tag
                 if len(j.path) == 0:
                     retry.append(k)
@@ -426,19 +446,21 @@ class Router:
                 done |= self.touched_islands(net, j.path, set(todo))
                 tree += self.tree_cells(net, j.path) + att[k].tolist()
                 if pol:
-                    pm.update(self.path_masks(j.path))
+                    pm = self.net_masks(net)
         for k in retry:
             if k in done:
                 continue
             ok = False
-            for margin in ((5.0,) if pol else (5.0, None)):
+            for margin, padr in (((5.0, True), (5.0, False)) if pol else ((5.0, True), (None, True))):
                 roi = self.roi(att[k], margin) if margin else self.full_roi()
                 vb = self.vblock(roi, self.via_block_cells(net, vias))
                 tarr = np.array(tree, np.int64)
                 job = Job(net, roi, att[k], tarr, True, vb, pres, tag=k)
                 if pol:
-                    job.smask, job.tmask = self.lookup_masks(pm, job.src), self.lookup_masks(pm, tarr)
+                    self.pol_job_masks(job, pm, pad=padr)
                 jobs = yield [job]
+                if pol:
+                    self.pol_finish(jobs[0])
                 if len(jobs[0].path):
                     path = jobs[0].path
                     self.routes[net].append(path)
@@ -447,7 +469,7 @@ class Router:
                     done |= self.touched_islands(net, path, set(todo))
                     tree += self.tree_cells(net, path) + att[k].tolist()
                     if pol:
-                        pm.update(self.path_masks(path))
+                        pm = self.net_masks(net)
                     ok = True
                     break
             if not ok:
@@ -673,6 +695,10 @@ class Router:
     def _post(self, nets, bad, t_start):
         """Passes after negotiation, clean-up and smoothing: polish, then the post-route optimizer (optimize.py)."""
         p = self.p
+        if not bad and (p.polish or p.clean) and p.pour_guard:
+            self.pour_ok()                      # baseline of the pours' connected regions
+            self.log(f'guards: pour regions holding their net {self._pour_base[0]}, {len(self._pour_base[1])} '
+                     f'thermal pads, {sum(1 for x in self._pour_base[1] if x < 2)} with < 2 free spokes')
         if not bad and p.polish:
             t0 = time.perf_counter()
             for ps_ in range(p.polish_passes):
@@ -680,6 +706,15 @@ class Router:
                 self.log(f'polish pass {ps_ + 1}: {nb} of {len(nets)} nets re-routed cleaner, cost {n0:.0f} -> {n1:.0f}')
                 if nb == 0:
                     break
+            if p.pad_axis:
+                n = self.center_pad_ends(nets)
+                self.log(f'pad centring: {n} track ends extended to their pad centre')
+            if p.clean:
+                from .optimize import clean
+                t1 = time.perf_counter()
+                nj, nc = clean(self, nets, p.jog_mm, p.chamfer_mm)
+                self.log(f'clean-up geometry: {nj} jogs removed, {nc} corners chamfered, '
+                         f'{time.perf_counter() - t1:.1f} s')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
         bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
@@ -796,10 +831,289 @@ class Router:
             out[(s // M.NV, c)] = PERP[ks[0]] & PERP[ks[1]]
         return out
 
-    def lookup_masks(self, pm, states):
-        """Masks of states from {(li, cell): mask} (0xFF where absent), vectorised by a sorted key array."""
+    def pol_job_masks(self, job, pm, pad=True):
+        """Polish job masks: branch masks (pm); with pad_axis, every axis-aligned non-round pad among the sources /
+        targets is reached through its approach cells instead of its own cells: cells on the pad's grid centre lines,
+        pad_approach mm outside its edge, arrived at heading into the pad (targets) or left heading out of it
+        (sources). The straight tail from there to the pad centre is added to the path afterwards (pol_finish)."""
+        src, tgt = np.asarray(job.src, np.int64), np.asarray(job.tgt, np.int64)
+        sm, tm = self.lookup_masks(pm, src), self.lookup_masks(pm, tgt, True)
+        job.tails = None
+        if self.p.pad_axis and pad:
+            acc = self.pad_access(job.net)
+            if acc:
+                M, N = self.m, self.N
+                tails = {}
+
+                def apply(st, m, outward):
+                    key = ((st // N) // M.NV) * N + st % N
+                    m = np.full(len(st), 0xFF, np.uint8) if m is None else m
+                    ks = set(key.tolist())
+                    drop = np.zeros(len(st), bool)
+                    add_s, add_m = [], []
+                    for P in acc:
+                        if not (P['cells'] & ks):
+                            continue
+                        got = []
+                        for (li, ac, kin, tail) in P['entries']:
+                            for v in range(M.NV):
+                                if self.cells_free(job.net, li, v, [ac] + tail):
+                                    sst = (li * M.NV + v) * N + ac
+                                    got.append(sst)
+                                    add_m.append(1 << (REV[kin] if outward else kin))
+                                    tails[sst] = [(li * M.NV + v) * N + c for c in tail]
+                        if got:
+                            add_s += got
+                            drop |= np.isin(key, np.fromiter(P['cells'], np.int64, len(P['cells'])))
+                    if not add_s:
+                        return st, m
+                    return (np.concatenate([st[~drop], np.array(add_s, np.int64)]),
+                            np.concatenate([m[~drop], np.array(add_m, np.uint8)]))
+                src2, sm2 = apply(src, sm, True)
+                if len(tgt):
+                    tgt2, tm2 = apply(tgt, tm, False)
+                else:
+                    tgt2, tm2 = tgt, tm
+                if len(src2) and (len(tgt2) or job.plane):
+                    src, sm, tgt, tm = src2, sm2, tgt2, tm2
+                    job.tails = tails
+        job.src, job.tgt = src, tgt
+        job.smask, job.tmask = sm, tm
+
+    def pol_finish(self, job):
+        """Add the pad tails of a polish path that starts / ends at a pad approach cell."""
+        t = getattr(job, 'tails', None)
+        if not t or not len(job.path):
+            return job.path
+        p = job.path.tolist()
+        if p[-1] in t:
+            p = p + t[p[-1]]
+        if p[0] in t:
+            p = t[p[0]][::-1] + p
+        job.path = np.array(p, np.int64)
+        return job.path
+
+    def cells_free(self, net, li, v, cells):
+        M = self.m
+        rc = M.net_rcs[net][v]
+        c = np.asarray(cells, np.int64)
+        o = M.own_trk[rc, li].reshape(-1)[c]
+        return bool((((o == -1) | (o == net)) & (self.cnt_trk[rc, li].reshape(-1)[c] == 0)).all())
+
+    def pad_access(self, net):
+        """Per lined pad of the net (see pad_lines): {'cells': its attach keys li * N + cell, 'entries': [(li,
+        approach cell, inward step k, tail cells from the approach cell (exclusive) to the centre cell)]}."""
+        if not hasattr(self, '_padacc'):
+            self._padacc = {}
+        if net in self._padacc:
+            return self._padacc[net]
+        lines, drop = self.pad_lines(net)
+        M, G, N = self.m, self.m.grid, self.N
+        nx, ny = G.nx, G.ny
+        m = max(1, int(round(self.p.pad_approach / G.g)))
+        bypad = defaultdict(set)
+        for k in list(lines) + drop.tolist():
+            bypad[self._pad_id[(net, k)]].add(k)
+        out = []
+        for pid, keys in bypad.items():
+            ic, jc, li = pid[1], pid[2], pid[3]
+            cells = {k % N for k in keys}
+            row = sorted(c % nx for c in cells if c // nx == jc)
+            col = sorted(c // nx for c in cells if c % nx == ic)
+            ents = []
+            centre = jc * nx + ic
+            if centre not in cells:
+                continue
+            if row:
+                ia, ib = row[0], row[-1]
+                if ib + m < nx:            # approach from +x, moving -x (k 1)
+                    ents.append((li, jc * nx + ib + m, 1, [jc * nx + i for i in range(ib + m - 1, ic - 1, -1)]))
+                if ia - m >= 0:            # from -x, moving +x (k 0)
+                    ents.append((li, jc * nx + ia - m, 0, [jc * nx + i for i in range(ia - m + 1, ic + 1)]))
+            if col:
+                ja, jb = col[0], col[-1]
+                if jb + m < ny:            # from +y, moving -y (k 3)
+                    ents.append((li, (jb + m) * nx + ic, 3, [j * nx + ic for j in range(jb + m - 1, jc - 1, -1)]))
+                if ja - m >= 0:            # from -y, moving +y (k 2)
+                    ents.append((li, (ja - m) * nx + ic, 2, [j * nx + ic for j in range(ja - m + 1, jc + 1)]))
+            if ents:
+                out.append(dict(cells={li * N + c for c in cells}, entries=ents))
+        self._padacc[net] = out
+        return out
+
+    def pad_lines(self, net):
+        """({li * N + cell: axis mask}, drop keys) for the net's axis-aligned, non-round pads on routing layers: cells
+        on the grid row / column nearest the pad centre (mask: steps along that line, bits 0-1 = x, 2-3 = y); the
+        pad's other attach cells are 'drop' (only for pads that have line cells)."""
+        if not hasattr(self, '_padlines'):
+            self._padlines = {}
+        if net in self._padlines:
+            return self._padlines[net]
+        M, G, N = self.m, self.m.grid, self.N
+        allc = set()
+        for a in M.attach[net]:
+            for c in np.asarray(a).tolist():
+                allc.add(((c // N) // M.NV) * N + c % N)
+        lines, drop = {}, []
+        self._pad_of = getattr(self, '_pad_of', {})
+        for isl in M.net_islands[net]:
+            for i in isl['items']:
+                it = M.items[i]
+                if it['kind'] != 'pad' or it['layer'] not in M.rl or len(it['pts']) < 2:
+                    continue
+                q = np.asarray(it['pts'], float)
+                e = np.diff(np.vstack([q, q[:1]]) if len(q) > 2 else q, axis=0)
+                if not np.all((np.abs(e[:, 0]) < 1e-6) | (np.abs(e[:, 1]) < 1e-6)):
+                    continue                                      # rotated pad: no grid centre lines
+                li = M.rl.index(it['layer'])
+                x0, y0, x1, y1 = geom.bbox(it['pts'], it['r'])
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                ic, jc = G.ij(cx, cy)
+                i0, j0, i1, j1 = G.window(x0, y0, x1, y1)
+                X, Y = G.coords(i0, j0, i1, j1)
+                d = geom.prim_dist(X, Y, it['pts'], it['r'])
+                jj, ii = np.nonzero(d <= -ATTACH_DEPTH)
+                cells = [(int(a + i0), int(b + j0)) for a, b in zip(ii, jj)]
+                keys = [li * N + b * G.nx + a for a, b in cells]
+                on = {}
+                for (a, b), k in zip(cells, keys):
+                    if k not in allc:
+                        continue
+                    m = (0b0011 if b == jc else 0) | (0b1100 if a == ic else 0)
+                    if m:
+                        on[k] = m
+                if not on:
+                    continue
+                self._pad_id = getattr(self, '_pad_id', {})
+                for (a, b), k in zip(cells, keys):
+                    if k in allc:
+                        self._pad_id[(net, k)] = (i, ic, jc, li)
+                    if k in on:
+                        lines[k] = lines.get(k, 0) | on[k]
+                        self._pad_of[(net, k)] = (ic, jc)
+                    elif k in allc:
+                        drop.append(k)
+        drop = np.array(sorted(set(drop) - set(lines)), np.int64)
+        self._padlines[net] = (lines, drop)
+        return lines, drop
+
+    def center_pad_ends(self, nets):
+        """After the polish: extend every path end that arrived along a pad's centre line on into the pad, cell by
+        cell while legal, to the cell nearest the pad centre. Reverted per net on any conflict. Returns the number of
+        extended ends."""
+        M, N, nx = self.m, self.N, self.m.grid.nx
+        plane = M.nr * M.NV
+        total = 0
+        for net in nets:
+            if not self.routes[net] or self.frozen(net):
+                continue
+            lines, _ = self.pad_lines(net)
+            if not lines:
+                continue
+            old = list(self.routes[net])
+            self.stamp(net, -1)
+            new, n_ext = [], 0
+            for path in old:
+                p = [int(x) for x in path]
+                for end in (1, 0):                      # 1: last cell, 0: first cell
+                    if len(p) < 2:
+                        break
+                    a, b = (p[-2], p[-1]) if end else (p[1], p[0])
+                    sa, sb = a // N, b // N
+                    if sa != sb or sb >= plane:
+                        continue
+                    ca, cb = a % N, b % N
+                    li = sb // M.NV
+                    key = li * N + cb
+                    if key not in lines:
+                        continue
+                    ic, jc = self._pad_of[(net, key)]
+                    di_, dj_ = cb % nx - ca % nx, cb // nx - ca // nx
+                    if (di_ != 0) == (dj_ != 0):
+                        continue                        # diagonal arrival
+                    rc = M.net_rcs[net][sb % M.NV]
+                    own, cnt = M.own_trk[rc, li].reshape(-1), self.cnt_trk[rc, li].reshape(-1)
+                    ext = []
+                    c = cb
+                    while True:
+                        i, j = c % nx, c // nx
+                        if (di_ and i == ic) or (dj_ and j == jc):
+                            break
+                        if di_ and (ic - i) * di_ < 0 or dj_ and (jc - j) * dj_ < 0:
+                            break                       # moving away from the centre
+                        nc = c + di_ + dj_ * nx
+                        if li * N + nc not in lines or not (own[nc] == -1 or own[nc] == net) or cnt[nc] != 0:
+                            break
+                        ext.append(sb * N + nc)
+                        c = nc
+                    if ext:
+                        n_ext += 1
+                        p = p + ext if end else ext[::-1] + p
+                new.append(np.array(p, np.int64))
+            self.routes[net] = new
+            self.stamp(net, +1)
+            if self.conflicts(net) or not self.pour_ok():
+                self.stamp(net, -1)
+                self.routes[net] = old
+                self.stamp(net, +1)
+            else:
+                total += n_ext
+        return total
+
+    def net_masks(self, net):
+        """Branch masks of the net's fixed copper and current routes: {(li, cell): allowed leave directions}."""
+        out = dict(self.fixed_masks(net))
+        for key, m in self.arm_masks(self.routes[net]).items():
+            out[key] = out.get(key, 0xFF) & m
+        return out
+
+    def arm_masks(self, paths):
+        """{(li, cell): mask} of directions a new track may leave a routed cell in (bit k = step k): at least 90
+        degrees from every track arm already at the cell. Straight run interiors therefore allow perpendicular
+        branches only; bends, width changes inside bends and cells with three or more arms allow none; via cells and
+        path ends allow every direction >= 90 degrees from their arms (no acute junctions at vias or track ends)."""
+        M, N, nx = self.m, self.N, self.m.grid.nx
+        plane = M.nr * M.NV
+        arms, node = defaultdict(set), set()
+        for path in paths:
+            if len(path) == 0:
+                continue
+            s_arr, c_arr = (np.asarray(path) // N).tolist(), (np.asarray(path) % N).tolist()
+            n = len(s_arr)
+            for a in range(n):
+                if s_arr[a] < plane and (a == 0 or a == n - 1):
+                    node.add((s_arr[a] // M.NV, c_arr[a]))
+            for a in range(n - 1):
+                sa, sb, ca, cb = s_arr[a], s_arr[a + 1], c_arr[a], c_arr[a + 1]
+                if sa == sb and sa < plane:
+                    k = STEP_K[(cb % nx - ca % nx, cb // nx - ca // nx)]
+                    li = sa // M.NV
+                    arms[(li, ca)].add(k)
+                    arms[(li, cb)].add(REV[k])
+                elif ca == cb and (sa // M.NV) != (sb // M.NV):          # via (or plane entry) at this cell
+                    for s_ in (sa, sb):
+                        if s_ < plane:
+                            node.add((s_ // M.NV, ca))
+        out = {}
+        for key, ks in arms.items():
+            if key not in node:
+                if len(ks) != 2 or (lambda a, b: REV[a] != b)(*ks):
+                    out[key] = 0                                      # bend or junction: no branching
+                    continue
+            m = 0
+            for k in range(8):
+                if all(min(abs(ANG[k] - ANG[a]), 8 - abs(ANG[k] - ANG[a])) >= 2 for a in ks):
+                    m |= 1 << k
+            out[key] = m
+        return out
+
+    def lookup_masks(self, pm, states, arrival=False):
+        """Masks of states from {(li, cell): mask} (0xFF where absent), vectorised by a sorted key array.
+        arrival: as arrival-heading masks (a track arriving with heading d leaves the cell's arm towards REV[d])."""
         if not pm:
             return None
+        if arrival:
+            pm = {key: sum(((m >> REV[d]) & 1) << d for d in range(8)) for key, m in pm.items()}
         M, N = self.m, self.N
         st = np.asarray(states, np.int64)
         q = ((st // N) // M.NV) * N + st % N
@@ -810,6 +1124,155 @@ class Router:
         pos = np.clip(np.searchsorted(keys, q), 0, len(keys) - 1)
         return np.where(keys[pos] == q, vals[pos], 0xFF).astype(np.uint8)
 
+    def pour_islands(self):
+        """Per (pour net, layer): the number of connected regions of its fillable pour (cells inside the pour where
+        the net's narrow track is legal against everyone else's copper) that hold some of the net's copper (attach
+        cells or routed cells). A post-route edit of another net must not raise it (a split pour -> KiCad
+        'unconnected'). Tuple in a fixed order."""
+        from .core import label4
+        M, N, G = self.m, self.N, self.m.grid
+        if not hasattr(self, '_pour_reg'):
+            self._pour_reg = []
+            for net, layers in sorted(M.pour_layers.items()):
+                if net not in M.route_nets:
+                    continue
+                for L in sorted(layers):
+                    li = M.rl.index(L)
+                    regs = [reg for (LL, reg) in M.planes.get(net, []) if LL == L]
+                    if not regs:
+                        continue
+                    i0 = j0 = 10 ** 9
+                    i1 = j1 = 0
+                    for reg in regs:
+                        a = G.window(*geom.bbox(reg['outer']))
+                        i0, j0, i1, j1 = min(i0, a[0]), min(j0, a[1]), max(i1, a[2]), max(j1, a[3])
+                    ins = np.zeros((j1 - j0, i1 - i0), bool)
+                    for reg in regs:
+                        _, m, _ = M.region_dist((i0, j0, i1, j1), reg)
+                        ins |= m
+                    att = np.zeros_like(ins)
+                    for a in M.attach[net]:
+                        c = np.asarray(a, np.int64)
+                        c = c[((c // N) // M.NV) == li] % N
+                        jj, ii = c // G.nx - j0, c % G.nx - i0
+                        ok = (ii >= 0) & (ii < i1 - i0) & (jj >= 0) & (jj < j1 - j0)
+                        att[jj[ok], ii[ok]] = True
+                    self._pour_reg.append((net, li, (i0, j0, i1, j1), ins, att))
+        out = []
+        for net, li, (i0, j0, i1, j1), ins, att in self._pour_reg:
+            rc = max(M.net_rcs[net], key=lambda r: M.rcs[r][1])   # widest class: conservative fill model
+            own = M.own_trk[rc, li, j0:j1, i0:i1]
+            cnt = self.cnt_trk[rc, li, j0:j1, i0:i1].copy()
+            sp = self.stamps.get(net)
+            if sp is not None and len(sp):                 # the net's own stamp does not block its own pour
+                sel = sp[sp[:, 0] == rc * M.nr + li][:, 1:]
+                if len(sel):
+                    m = np.zeros((j1 - j0, i1 - i0), np.uint8)
+                    self.core.spans_mask(np.ascontiguousarray(sel), (i0, j0, i1, j1), m)
+                    cnt -= m
+            free = ins & ((own == -1) | (own == net)) & (cnt <= 0)
+            mine = att.copy()
+            for p in self.routes.get(net, []):
+                p = np.asarray(p, np.int64)
+                c = p[(p // N) // M.NV == li] % N
+                jj, ii = c // G.nx - j0, c % G.nx - i0
+                ok = (ii >= 0) & (ii < i1 - i0) & (jj >= 0) & (jj < j1 - j0)
+                mine[jj[ok], ii[ok]] = True
+            lab, n = label4(free | mine)
+            out.append(len(set(np.unique(lab[mine]).tolist()) - {0}))
+        return tuple(out)
+
+    def thermal_spokes(self):
+        """Free thermal-spoke corridors per pad (through-hole or SMD) of a net that has a zone on its layer: for each
+        axis direction, the centre-line cells from the pad edge to edge + thermal_mm must be legal for the pad net's
+        widest track (no other copper within its clearance). Tuple of counts (0..4) per (pad, layer)."""
+        M, N, G = self.m, self.N, self.m.grid
+        P = M.prob
+        if not hasattr(self, '_spokes'):
+            zl = defaultdict(set)
+            for z in P.d['zones']:
+                for L in z['layers']:
+                    if L in M.rl and z['net'] > 0:
+                        zl[z['net']].add(L)
+            self._spokes = []
+            n_out = int(np.ceil(self.p.thermal_mm / G.g))
+            for pad in P.d['pads']:
+                if pad['kind'] not in ('pth', 'smd', 'conn') or pad['net'] not in zl:
+                    continue
+                for L in pad['layers']:
+                    if L not in zl[pad['net']]:
+                        continue
+                    sh = pad['shape'] or pad['shapes'][L]
+                    x0, y0, x1, y1 = geom.bbox(sh['pts'], sh['r'])
+                    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+                    ic, jc = G.ij(cx, cy)
+                    ia, ja = G.ij(x0, y0)
+                    ib, jb = G.ij(x1, y1)
+                    dirs = []
+                    for (di_, dj_, s0) in ((1, 0, ib), (-1, 0, ia), (0, 1, jb), (0, -1, ja)):
+                        if di_:
+                            cells = [jc * G.nx + s0 + di_ * t for t in range(1, n_out + 1)]
+                        else:
+                            cells = [(s0 + dj_ * t) * G.nx + ic for t in range(1, n_out + 1)]
+                        cells = [c for c in cells if 0 <= c < N]
+                        dirs.append(np.array(cells, np.int64))
+                    self._spokes.append((pad['net'], M.rl.index(L), dirs))
+        out = []
+        for net, li, dirs in self._spokes:
+            if net in M.net_rcs:
+                rc = max(M.net_rcs[net], key=lambda r: M.rcs[r][1])
+            else:
+                rc = 0
+            own = M.own_trk[rc, li].reshape(-1)
+            cnt = self.cnt_trk[rc, li].reshape(-1)
+            mine = self.own_cells(net, rc, li)
+            nfree = 0
+            for c in dirs:
+                o = own[c]
+                k = cnt[c] - (mine[c] if mine is not None else 0)
+                nfree += bool((((o == -1) | (o == net)) & (k <= 0)).all())
+            out.append(nfree)
+        return tuple(out)
+
+    def own_cells(self, net, rc, li):
+        """Flat uint8 mask of the net's own stamp in map (rc, li), or None."""
+        sp = self.stamps.get(net)
+        if sp is None or not len(sp):
+            return None
+        sel = sp[sp[:, 0] == rc * self.m.nr + li][:, 1:]
+        if not len(sel):
+            return None
+        G = self.m.grid
+        m = np.zeros((G.ny, G.nx), np.uint8)
+        self.core.spans_mask(np.ascontiguousarray(sel), (0, 0, G.nx, G.ny), m)
+        return m.reshape(-1)
+
+    def pour_ok(self):
+        """Post-route guards against the state at the start of the post-route passes: no pour more split (see
+        pour_islands), no through-hole pad on a zone left with fewer than min(2, before) free thermal spokes."""
+        if not self.p.pour_guard:
+            return True
+        cur = (self.pour_islands() if self.m.pour_layers else (), self.thermal_spokes())
+        if not hasattr(self, '_pour_base'):
+            self._pour_base = cur
+            return True
+        return all(a <= b for a, b in zip(cur[0], self._pour_base[0])) and \
+            all(a >= min(2, b) for a, b in zip(cur[1], self._pour_base[1]))
+
+    def frozen(self, net):
+        """Nets the post-route passes leave alone: length-matched / coupled nets (problem 'matched': a skew, length
+        or diff-pair rule applies), unless keep_matched=0."""
+        return bool(self.p.keep_matched and self.m.prob.nets[net].get('matched'))
+
+    def pol_via_cost(self):
+        """Via cost of the polish search and its acceptance metric (polish_via_cost, default via_cost): raising it
+        makes the polish trade track length for fewer vias (via minimisation)."""
+        return self.p.polish_via_cost if self.p.polish_via_cost >= 0 else self.p.via_cost
+
+    def pol_wchange(self):
+        """Width-change cost in the polish (polish_wchange, default wchange): neck-down hysteresis."""
+        return self.p.polish_wchange if self.p.polish_wchange >= 0 else self.p.wchange
+
     def polish_metric(self, net):
         """The polish search's cost of the net's current routes (length x factors + bends + exits + vias)."""
         M, p, G = self.m, self.p, self.m.grid
@@ -818,8 +1281,25 @@ class Router:
         dirf, fac = self.dirf(), self.factor()
         bend = (0.0, p.b45, p.b90, 1e3, 1e3)
         tot = 0.0
+        if p.pad_axis:
+            lines, drop = self.pad_lines(net)
+            dset = set(drop.tolist())
         for path in self.routes[net]:
             s_arr, c_arr = (path // N).tolist(), (path % N).tolist()
+            if p.pad_axis and len(path) >= 2:
+                # pad entry: an end on a pad that has centre lines must sit on a line and run along it
+                for a, b in ((len(path) - 2, len(path) - 1), (1, 0)):
+                    sb = s_arr[b]
+                    if sb >= plane:
+                        continue
+                    key = (sb // M.NV) * N + c_arr[b]
+                    if key in dset:
+                        tot += p.pad_entry_cost
+                    elif key in lines and s_arr[a] == sb:
+                        di_, dj_ = c_arr[b] % nx - c_arr[a] % nx, c_arr[b] // nx - c_arr[a] // nx
+                        ax = (0b0011 if dj_ == 0 else 0) | (0b1100 if di_ == 0 else 0)
+                        if not (lines[key] & ax):
+                            tot += p.pad_entry_cost
             head = None
             for a in range(len(path) - 1):
                 sa, sb, ca, cb = s_arr[a], s_arr[a + 1], c_arr[a], c_arr[a + 1]
@@ -835,9 +1315,9 @@ class Router:
                         tot += bend[min(t, 8 - t)]
                     head = k
                 elif sa < plane and sb < plane and sa // M.NV == sb // M.NV:
-                    tot += p.wchange
+                    tot += self.pol_wchange()
                 else:
-                    tot += p.via_cost
+                    tot += self.pol_via_cost()
                     head = None
         return tot
 
@@ -854,13 +1334,16 @@ class Router:
         better = 0
         try:
             for net in nets:
+                if self.frozen(net):
+                    continue                    # length-matched / coupled: keep its negotiated length
                 old_routes, old_unr = list(self.routes[net]), self.unrouted.get(net)
                 old_cost = self.polish_metric(net)
                 cells = [r % self.N for r in old_routes if len(r)]
                 self._polish_old[net] = np.concatenate(cells) if cells else np.zeros(0, np.int64)
                 self.route_batch([net], 0.0)
                 new_cost = self.polish_metric(net)
-                if self.conflicts(net) or self.unrouted.get(net) != old_unr or new_cost > old_cost + 1e-6:
+                if self.conflicts(net) or self.unrouted.get(net) != old_unr or new_cost > old_cost + 1e-6 or \
+                        not self.pour_ok():
                     self.stamp(net, -1)
                     self.routes[net] = old_routes
                     self._set_unrouted(net, old_unr or [])
@@ -1046,7 +1529,8 @@ class PolishCore:
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
             t0 = time.perf_counter()
-            j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, p.via_cost, p.wchange,
+            j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, router.pol_via_cost(),
+                                                    router.pol_wchange(),
                                                     g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
                                                     j.smask, j.tmask)
             exp += e

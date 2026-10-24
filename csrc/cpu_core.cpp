@@ -440,6 +440,29 @@ void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int 
     else parallel_ranges(j1 - j0, [&](int a, int b) { rows(j0 + a, j0 + b); });
 }
 
+
+// 4-connected component labels of a w x h uint8 mask (0 = background): lab[] = 1.. per component, 0 background.
+// Returns the component count.
+int32_t gr_label(int w, int h, const uint8_t* mask, int32_t* lab) {
+    const int64_t n = (int64_t)w * h;
+    std::fill(lab, lab + n, 0);
+    std::vector<int64_t> st;
+    int32_t c = 0;
+    for (int64_t s0 = 0; s0 < n; ++s0) {
+        if (!mask[s0] || lab[s0]) continue;
+        lab[s0] = ++c;
+        st.assign(1, s0);
+        while (!st.empty()) {
+            int64_t q = st.back(); st.pop_back();
+            int x = (int)(q % w), y = (int)(q / w);
+            const int64_t nb[4] = {x > 0 ? q - 1 : -1, x < w - 1 ? q + 1 : -1, y > 0 ? q - w : -1, y < h - 1 ? q + w : -1};
+            for (int k = 0; k < 4; ++k)
+                if (nb[k] >= 0 && mask[nb[k]] && !lab[nb[k]]) { lab[nb[k]] = c; st.push_back(nb[k]); }
+        }
+    }
+    return c;
+}
+
 // Add delta over spans (map, j, i0, i1) as written by gr_stamp.
 void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
                     int32_t delta) {

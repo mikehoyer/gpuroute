@@ -46,11 +46,21 @@ def cpu_lib():
         L.gr_static_holes.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
                                       f64p, f64p, C.c_double, C.c_double, C.c_double, C.c_double, C.c_int, u8p, f64p,
                                       f64p, i32p, f64p, i32p, i32p]
+        L.gr_label.restype = C.c_int32
+        L.gr_label.argtypes = [C.c_int, C.c_int, u8p, i32p]
         L.gr_region_dist.restype = None
         L.gr_region_dist.argtypes = [C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, C.c_int, C.c_int, C.c_int,
                                      i32p, f64p, f64p, u8p, f64p]
         _LIB = L
     return _LIB
+
+
+def label4(mask):
+    """4-connected component labels of a 2-D bool mask (C++): (labels int32, count)."""
+    m = np.ascontiguousarray(mask, np.uint8)
+    lab = np.empty(m.shape, np.int32)
+    n = cpu_lib().gr_label(m.shape[1], m.shape[0], _ptr(m, u8p), _ptr(lab, i32p))
+    return lab, int(n)
 
 
 def region_dist(grid, win, region):

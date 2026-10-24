@@ -11,21 +11,53 @@ three or more segments join), off-axis segments (within 5 degrees of 0/45/90 but
 import argparse
 import json
 import math
+import os
+import sys
 from collections import defaultdict
 
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 JOG = 0.5          # mm: a segment shorter than this between opposite turns is a jog
+TINY = 0.15        # mm: ... a tiny jog (a lateral step that reads as a routing defect, not a lane change)
 
 
 def key(p):
     return (round(p[0], 4), round(p[1], 4))
 
 
-def stats(sol, where=None):
+class PadIndex:
+    """Pad copper per layer for 'inside a pad' tests (problem-aware metrics)."""
+
+    def __init__(self, prob):
+        from gpuroute import geom
+        self.geom = geom
+        self.by_layer = defaultdict(list)
+        for p in prob.d['pads']:
+            for L in p['layers']:
+                sh = p['shape'] or p['shapes'][L]
+                pts = np.asarray(sh['pts'], float)
+                self.by_layer[L].append((pts, sh['r'], geom.bbox(pts, sh['r'])))
+
+    def inside(self, layer, x, y):
+        X, Y = np.atleast_1d(np.asarray(x, float)), np.atleast_1d(np.asarray(y, float))
+        out = np.zeros(X.shape, bool)
+        for pts, r, (x0, y0, x1, y1) in self.by_layer.get(layer, []):
+            m = (X >= x0) & (X <= x1) & (Y >= y0) & (Y <= y1) & ~out
+            if m.any():
+                out[m] |= self.geom.prim_dist(X[m], Y[m], pts, r) <= 1e-6
+        return out
+
+
+def stats(sol, where=None, pads=None):
+    """pads: PadIndex -> joints inside pad copper are not counted as bends / junctions, and length_out_mm /
+    segments_out count only copper outside pads."""
     where = [] if where is None else where
     tr = sol['tracks']
     vias = sol['vias']
     out = dict(segments=len(tr), vias=len(vias), length_mm=0.0, bends45=0, bends90=0, bends_sharp=0,
-               acute_junctions=0, off_axis=0, jogs=0)
+               acute_junctions=0, off_axis=0, jogs=0, tiny_jogs=0)
     ends = defaultdict(list)       # (net, layer, point) -> [(segment index, direction away from the point)]
     via_pts = defaultdict(set)
     for v in vias:
@@ -43,7 +75,27 @@ def stats(sol, where=None):
         ends[(t['net_name'], t['layer'], key(t['a']))].append((k, ((bx - ax) / L, (by - ay) / L)))
         ends[(t['net_name'], t['layer'], key(t['b']))].append((k, ((ax - bx) / L, (ay - by) / L)))
     other = {}                     # (segment, end point) -> direction of the other segment at a bent 2-joint
+    inpad = {}
+    if pads is not None:
+        keys = list(ends)
+        for layer in {k[1] for k in keys}:
+            ks = [k for k in keys if k[1] == layer]
+            ins = pads.inside(layer, [k[2][0] for k in ks], [k[2][1] for k in ks])
+            inpad.update(zip(ks, ins.tolist()))
+        lo, so = 0.0, 0
+        for t in tr:
+            (ax, ay), (bx, by) = t['a'], t['b']
+            L = math.hypot(bx - ax, by - ay)
+            n = max(2, int(L / 0.025) + 1)
+            f = np.linspace(0, 1, n)
+            ins = pads.inside(t['layer'], ax + f * (bx - ax), ay + f * (by - ay))
+            lo += L * (1 - ins.mean())
+            so += int(not ins.all())
+        out['length_out_mm'] = round(lo, 1)
+        out['segments_out'] = so
     for (net, layer, p), lst in ends.items():
+        if inpad.get((net, layer, p)):
+            continue
         if len(lst) == 2 and p not in via_pts[net]:
             (k1, d1), (k2, d2) = lst
             # interior angle between the two segments leaving p: 180 = straight
@@ -79,6 +131,7 @@ def stats(sol, where=None):
         ca, cb = ux * wa[1] - uy * wa[0], ux * wb[1] - uy * wb[0]
         if ca * cb < 0:
             out['jogs'] += 1
+            out['tiny_jogs'] += math.hypot(ux, uy) < TINY
             where.append(('jog', t['net_name'], t['layer'], round((ax + bx) / 2, 2), round((ay + by) / 2, 2),
                           round(math.hypot(ux, uy), 3)))
     out['length_mm'] = round(out['length_mm'], 1)
@@ -96,11 +149,16 @@ def main():
     ap.add_argument('solutions', nargs='+')
     ap.add_argument('--json')
     ap.add_argument('--where', action='store_true', help='list jog / acute junction locations')
+    ap.add_argument('--problem', help='problem.json: ignore joints inside pad copper, add length / segments outside pads')
     a = ap.parse_args()
     res = {}
+    pads = None
+    if a.problem:
+        from gpuroute.problem import Problem
+        pads = PadIndex(Problem(a.problem))
     for p in a.solutions:
         w = []
-        res[p] = stats(json.load(open(p)), w)
+        res[p] = stats(json.load(open(p)), w, pads)
         print(p, json.dumps(res[p]))
         if a.where:
             for x in w:
