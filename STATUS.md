@@ -75,3 +75,50 @@ claudette: `GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 -m gpuroute.route pro
 trogdor: `python3 kicad/import_solution.py tests/carrier/carrier.kicad_pcb solution.json out/x` then
 `python3 kicad/drc_diff.py out/baseline_unrouted/drc.rpt out/x/drc.rpt`.
 Tests: `tests/m0_roundtrip.py`, `tests/test_capsule.py`, `tests/test_parity.py` (claudette), `tools/svg_compare.py`.
+
+## 24 Oct 2026: branch rocm-optimizer (M5-M8)
+Fixture `tests/carrier24` = the hw/carrier stage-2 board of 24 Oct 10:34 (unrouted, what route_pcb.py sends to
+gpuroute) + its problem.json; settings = route_pcb.py's (`tools/bench_carrier.sh`, no `--skip-net`). Metrics:
+`tools/sol_stats.py`; KiCad: `kicad/import_solution.py` + `kicad/drc_diff.py out/baseline24/drc.rpt ...` (baseline =
+the unrouted board: 140 violations incl. 5 pre-route clearances, 146 unconnected); renders of the owner's two areas:
+`tools/render_areas.py` (bottom: GPS can SH1 / TP1-TP10 / U3 / U4 / Q1, mirrored; top: between the DF40s).
+
+### M5 ROCm/HIP backend (done)
+One GPU source `csrc/gpu_core.cu` for nvcc and hipcc via `csrc/gpu_runtime.h` (openEMS-GPU scheme); binding
+`gpuroute/gpu.py` (`--backend hip|cuda`, `--device`, `GPUROUTE_DEVICE`; `cuda.py` stays an alias). trogdor: hipcc of
+the private ROCm 7.2.4 (~/opt/openEMS-gpu/rocm, rpath'd; Ubuntu's ROCm 5.7 fails on the non-display card), gfx1100,
+`HIP_VISIBLE_DEVICES=1` = PCI 23:00 (never both HIP_ and ROCR_VISIBLE_DEVICES=1: that leaves 0 devices).
+Parity (tests/test_parity.py --backend hip): 0 failures on carrier and carrier24, worst cost difference 8e-7.
+
+| carrier24, full settings incl. polish | wall | route | polish | segments / vias / length | KiCad new errors / unconnected |
+|---|---|---|---|---|---|
+| CPU (trogdor, 1 thread) | 402 s | 396 s | 216 s | 813 / 189 / 1349 mm | 0 / 1 (+5V pour split once) |
+| HIP 7900 XTX (M5) | 264 s | 257 s | 208 s (CPU) | 787 / 191 / 1386 mm | 0 / 0 |
+| CUDA RTX 5060 Ti (claudette, 24 Oct 10:31 board, from route_pcb's log) | ~314 s | 305 s | 282 s (CPU) | 762 / 193 | 0 / 0 after route_pcb |
+Without the polish: CPU 155 s, HIP 49 s (negotiation 83 iterations: two nets oscillate at pres_max for ~60).
+(23 Oct numbers above: CUDA 9.6 s on the older fixture without polish.)
+
+### M6 hot paths into the cores (done)
+- stamping: `gr_stamp` (all classes in one call, rasterisation shared by classes with equal radii, one GPU launch);
+  bit-identical (tests/test_stamp.py). 15 s -> 5 s.
+- model: `gr_static_copper` / `gr_static_holes` / `gr_region_dist` (<= 8 threads, -ffp-contract=off): owner maps,
+  plane sites, attach cells identical to numpy (tests/test_model_native.py). 5.7 s -> 2.3 s.
+- smoothing `gr_smooth_run` (identical), conflicts / tree cells / polish mask lookups vectorised.
+- CPU searches: thread-local epoch pools (no per-call allocation); A* bound per axis with diagonals no dearer than
+  two straights; one box per target island.
+- GPU: fused compaction + threshold (2 launches per step), and a real fix: A* pruning with a 1e-4 band (PRUNE_TOL).
+  Before, equal-cost ties came out differently from run to run (float d + h of an optimal-path state rounding above
+  the best cost made its survival schedule-dependent); now repeated, fused/unfused and K=8/16 runs are identical.
+- **Polish on the GPU**: `grc_search_dir_batch` is the twin of gr_search_dir (heading states, bend costs, exits,
+  masks, hard occupancy, plane/pour targets) on 8x8 tiles; tests/test_parity_dir.py 0 failures (both fixtures, plane
+  rounds, masks, via blocks), 41 s CPU vs 2.6 s GPU on the same 63 jobs. `polish_gpu=0` = CPU reference.
+- `--save-routes` / `--resume` checkpoints (restart at the polish).
+
+| carrier24, HIP 7900 XTX | wall | model | negotiation+clean-up+smooth | polish | result |
+|---|---|---|---|---|---|
+| M5 | 264 s | 5.8 s | 49 s | 208 s | 787 seg / 191 vias / 1386 mm, 25 jogs, DRC 0 / 0 |
+| M6 | **51 s** | 2.4 s | 29 s | 19 s | 771 seg / 189 vias / 1386 mm, 21 jogs, DRC 0 / 0 |
+Polish costs per search are identical CPU vs GPU; equal-cost ties resolve differently, which ended slightly better
+here (polish metric 2603 vs 2630). Images: out/img/m5_{bottom,top}.png (CPU | HIP), out/img/m6_*.png (M5 | M6).
+Left in the GPU: in-tile convergence latency (~160 us per step, independent of launches: 13 s negotiation sweeps,
+14 s polish sweeps); the 60 oscillation iterations of two nets (M8's rip-up should end them).
