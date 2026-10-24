@@ -9,25 +9,26 @@ Net `GND` (mounting holes MH1-3, see notes) is skipped with `--skip-net GND`.
 |---|---|---|
 | M0 export/import | done | round trip nm-exact (40 tracks, 13 vias); copper renders match KiCad SVG on all 4 layers (0 px beyond 1 px of an edge) |
 | M1 CPU reference | done | 100 % of routable islands, 0 conflicts, **0 new KiCad DRC errors/warnings** |
-| M2 CUDA | done | CPU/GPU parity exact (450+ jobs, cost diff < 1e-6); GPU route 6-8 s vs CPU A* 112 s vs Freerouting 264 s |
-| M3 tuning/clean-up | open | |
+| M2 CUDA | done | CPU/GPU parity exact (750+ jobs incl. via blocks / own-stamp masks, cost diff < 1e-6) |
+| M3 tuning/clean-up | done (first pass) | clean-up reroute (19 nets shorter), octilinear smoothing (1407 -> 761 segments), tuned PathFinder (5 iterations) |
 
-## Numbers (carrier, 50 nets / 270 islands to connect)
-| router | machine | route time | wall | unconnected (KiCad) | new DRC errors | tracks / vias |
+## Numbers (carrier, 50 nets / 270 islands to connect; final = M3 defaults)
+| router | machine | route | wall | unconnected (KiCad) | new DRC errors | segments / length / vias |
 |---|---|---|---|---|---|---|
-| Freerouting 2.5.0 `-mp 100` | trogdor, 8 threads | 257 s | 264 s | 81 | 62 (26 clearance, 21 track width, 9 hole clearance, ...) | 536 / 63 |
-| gpuroute CPU, Dijkstra (M1) | trogdor, 1 thread | 251-326 s | | 3 * | 0 | 1628 / 146 |
-| gpuroute CPU, A* | claudette, 1 or 8 threads | 112 s | 115 s | 3 * | 0 | 3124 / 152 |
-| gpuroute GPU | claudette RTX 5060 Ti | 6.3-8.5 s | ~10 s | 3 * | 0 | 1483 / 154 |
+| Freerouting 2.5.0 `-mp 100` | trogdor, 8 threads | 257 s | 264 s | 81 | 62 (26 clearance, 21 track width, 9 hole clearance, 3 starved thermal, ...) | 536 / 1692 mm / 63 (incomplete) |
+| gpuroute CPU Dijkstra (M1) | trogdor, 1 thread | 251-326 s | | 3 * | 0 | 1628 / - / 146 |
+| gpuroute CPU A* (M3) | claudette, 8 threads | 67 s | 70 s | 3 * | 0 | 815 / 2006 mm / 155 |
+| **gpuroute GPU (M3)** | claudette RTX 5060 Ti | **6.7 s** | **9.6 s** | 3 * | **0** | 775 / 1992 mm / 154 |
 
 \* the 3 are not routable by design: D4.2 (the locked GPS_RF stub runs over the D4.2 GND pad, pre-route defect) and
 the skipped `GND` mounting-hole net (2 connections).
 "new DRC errors" = violations not present on the unrouted board (`kicad/drc_diff.py`); the fixture itself has 285 DRC
-items before routing (pre-routes, footprints, silkscreen).
+items before routing (pre-routes, footprints, silkscreen). Freerouting's lower via count: it treats the F/B GND pours
+as planes and does not fan GND SMD pads out; gpuroute gives every GND pad its own via to In1/In2.
 
-GPU time split (route 6.2 s): search 3.9 s (GPU sweeps 2.3, host job prep 1.2, setup 0.2, paths 0.1), stamping 0.9 s,
-rest Python (conflicts, tree bookkeeping). CPU 8 threads = 1 thread because Gauss-Seidel PathFinder gives one search
-at a time except for plane fan-out rounds.
+GPU wall split (9.6 s): model build 2.6 s (numpy), search 2.8 s (GPU sweeps ~1.6 s, host job prep ~1 s), clean-up
+1.1 s, smoothing 2.1 s, stamping ~0.7 s, rest Python. The GPU kernels are no longer the bottleneck; Python is.
+CPU 8 threads ~= 1 thread: Gauss-Seidel gives one search at a time except plane fan-out rounds.
 
 ## Findings
 - Pure Jacobi PathFinder (all nets per iteration against the previous iteration's routes of the others, own
@@ -48,6 +49,14 @@ at a time except for plane fan-out rounds.
    (clearance 0.000); LINE_D pair gap 0.063 mm; isolation 0.30 mm vs 2.0 mm required in 6 places; 0.45 mm vias vs
    the 0.5 mm fab rule (8); PTH annular 0.15 vs 0.25 (24).
 
-## Next (M3)
-Clean-up pass (octilinear smoothing, detour removal), lower Python overhead, in-tile directional sweeps on the GPU,
-diff pairs (M4), more boards.
+## Next
+Move smoothing/stamping/bookkeeping to C++ (Python is ~2/3 of GPU wall time); in-tile directional sweeps on the GPU;
+starved-thermal avoidance (keep spoke corridors of pour-connected pads free); diff pairs (M4); more boards
+(hw/ant-fe, hw/fe-lna) as regression cases.
+
+## How to run
+trogdor: `python3 kicad/export.py tests/carrier/carrier.kicad_pcb tests/carrier/problem.json`
+claudette: `GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 -m gpuroute.route problem.json solution.json --backend cuda --skip-net GND`
+trogdor: `python3 kicad/import_solution.py tests/carrier/carrier.kicad_pcb solution.json out/x` then
+`python3 kicad/drc_diff.py out/baseline_unrouted/drc.rpt out/x/drc.rpt`.
+Tests: `tests/m0_roundtrip.py`, `tests/test_capsule.py`, `tests/test_parity.py` (claudette), `tools/svg_compare.py`.

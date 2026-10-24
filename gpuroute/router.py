@@ -20,9 +20,9 @@ from .model import MARGIN
 
 
 class Params:
-    pres0 = 0.5          # present-congestion factor, first iteration
-    pres_mult = 1.6
-    hist_inc = 0.3       # history added per iteration to a cell in conflict
+    pres0 = 2.0          # present-congestion factor, first iteration (sweep 23 Oct: fastest, same length)
+    pres_mult = 2.5
+    hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
     wchange = 0.05       # cost of a width change (neck-down) at a cell
     neck_factor = 1.5    # cost multiplier for neck-down cells
@@ -32,6 +32,9 @@ class Params:
     batch = 'gs'         # gs: one net per batch; disjoint: nets with disjoint regions together; jacobi: all nets
     order = 'small-first'
     astar = 1            # A* bound (CPU: A* search; GPU: prune d + h >= best)
+    cleanup = 1          # after convergence: reroute every net alone, history off, other nets as hard costs
+    cleanup_pres = 1000.0
+    smooth = 1           # octilinear smoothing of every same-layer run (fixed: path ends, cells in islands)
     delta = 4.0          # GPU delta-stepping bucket width (cost units = mm); large = plain Bellman-Ford sweeps
 
     def __init__(self, **kw):
@@ -515,9 +518,148 @@ class Router:
                 self.core.on_hist()
             pres *= p.pres_mult
             todo = [n for n in nets if n in bad]
+        if not bad and p.cleanup:
+            t0 = time.perf_counter()
+            n = self.cleanup(nets)
+            self.stats['cleanup_s'] = time.perf_counter() - t0
+            self.log(f'clean-up: {n} of {len(nets)} nets rerouted shorter, {self.stats["cleanup_s"]:.1f} s')
+        if not bad and p.smooth:
+            t0 = time.perf_counter()
+            n0, n1 = self.smooth_all(nets)
+            self.stats['smooth_s'] = time.perf_counter() - t0
+            self.log(f'smoothing: {n0} -> {n1} track segments, {self.stats["smooth_s"]:.1f} s')
+        bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
         self.stats['total_s'] = time.perf_counter() - t_start
         self.final_conflicts = bad
         return not bad
+
+    # ------------------------------------------------------------------ clean-up
+    def route_cost(self, net):
+        """Track length + vias * via_cost of the net's current routes (mm)."""
+        segs, vias = self.net_geometry(net)
+        return sum(np.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs) + len(vias) * self.p.via_cost
+
+    def cleanup(self, nets):
+        self.hist_trk[:] = 0
+        self.hist_via[:] = 0
+        if hasattr(self.core, 'on_hist'):
+            self.core.on_hist()
+        better = 0
+        for net in nets:
+            old_routes, old_unr = list(self.routes[net]), self.unrouted.get(net)
+            old_cost = self.route_cost(net)
+            self.route_batch([net], self.p.cleanup_pres)
+            if self.conflicts(net) or self.unrouted.get(net) != old_unr or self.route_cost(net) > old_cost + 1e-9:
+                self.stamp(net, -1)
+                self.routes[net] = old_routes
+                self._set_unrouted(net, old_unr or [])
+                self.stamp(net, +1)
+            elif self.route_cost(net) < old_cost - 1e-9:
+                better += 1
+        return better
+
+    # ------------------------------------------------------------------ smoothing
+    @staticmethod
+    def octi_cells(a, b, variant):
+        """Grid cells from a (exclusive) to b (inclusive) along an octilinear 2-segment path: variant 0 diagonal
+        first, 1 straight first."""
+        (i0, j0), (i1, j1) = a, b
+        dx, dy = i1 - i0, j1 - j0
+        sx, sy = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+        nd = min(abs(dx), abs(dy))
+        ns_ = max(abs(dx), abs(dy)) - nd
+        st = (sx, 0) if abs(dx) > abs(dy) else (0, sy)
+        steps = [(sx, sy)] * nd + [st] * ns_ if variant == 0 else [st] * ns_ + [(sx, sy)] * nd
+        out, i, j = [], i0, j0
+        for (u, v) in steps:
+            i += u
+            j += v
+            out.append((i, j))
+        return out
+
+    def smooth_path(self, net, path, fixed):
+        M, G, N = self.m, self.m.grid, self.N
+        nx = G.nx
+        plane = M.nr * M.NV
+        s_arr, c_arr = (path // N).tolist(), (path % N).tolist()
+        out = []
+        k = 0
+        n = len(path)
+        while k < n:
+            s = s_arr[k]
+            e = k
+            while e + 1 < n and s_arr[e + 1] == s:
+                e += 1
+            run = [(c % nx, c // nx) for c in c_arr[k:e + 1]]
+            if s >= plane or len(run) < 3:
+                out += [s * N + j * nx + i for (i, j) in run]
+                k = e + 1
+                continue
+            li, v = s // M.NV, s % M.NV
+            rc = M.net_rcs[net][v]
+            own, cnt = M.own_trk[rc, li], self.cnt_trk[rc, li]
+
+            def ok(cells):
+                if not cells:
+                    return True
+                ii = np.fromiter((c[0] for c in cells), np.int64, len(cells))
+                jj = np.fromiter((c[1] for c in cells), np.int64, len(cells))
+                o = own[jj, ii]
+                return bool((((o == -1) | (o == net)) & (cnt[jj, ii] == 0)).all())
+
+            fx = [0] + [q for q in range(1, len(run) - 1) if (li, run[q][1] * nx + run[q][0]) in fixed] + \
+                 [len(run) - 1]
+            cells = [run[0]]
+            for a, b in zip(fx, fx[1:]):
+                i = a
+                while i < b:
+                    best_j, best_cells = i + 1, [run[i + 1]]
+                    misses = 0
+                    for j in range(i + 2, b + 1):
+                        cand = None
+                        for var in (0, 1):
+                            cc = self.octi_cells(run[i], run[j], var)
+                            if ok(cc):
+                                cand = cc
+                                break
+                        if cand is not None:
+                            best_j, best_cells, misses = j, cand, 0
+                        else:
+                            misses += 1
+                            if misses > 8:
+                                break
+                    cells += best_cells
+                    i = best_j
+            out += [s * N + j * nx + i for (i, j) in cells]
+            k = e + 1
+        return np.array(out, np.int64)
+
+    def smooth_all(self, nets):
+        M = self.m
+        n0 = n1 = 0
+        for net in nets:
+            if not self.routes[net]:
+                continue
+            fixed = set()
+            for p in self.routes[net]:
+                for c in (int(p[0]), int(p[-1])):
+                    s = c // self.N
+                    if s < M.nr * M.NV:
+                        fixed.add((s // M.NV, c % self.N))
+            for a in M.attach[net]:
+                for c in a.tolist():
+                    fixed.add(((c // self.N) // M.NV, c % self.N))
+            old = list(self.routes[net])
+            n0 += len(self.net_geometry(net)[0])
+            self.stamp(net, -1)
+            self.routes[net] = [self.smooth_path(net, p, fixed) for p in old]
+            self.stamp(net, +1)
+            if self.conflicts(net):
+                self.stamp(net, -1)
+                self.routes[net] = old
+                self.stamp(net, +1)
+            n1 += len(self.net_geometry(net)[0])
+        return n0, n1
 
     # ------------------------------------------------------------------ output
     def solution(self):
