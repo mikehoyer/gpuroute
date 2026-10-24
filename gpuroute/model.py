@@ -149,6 +149,7 @@ class Model:
                     if pour:
                         self.pour_layers[z['net']].add(L)
         uf = UF()
+        self.copper_comp = {}
         for net, idx in by_net.items():
             # same physical item on several layers
             for i in idx:
@@ -168,6 +169,11 @@ class Model:
                         continue
                     if poly_poly_dist(ia['pts'], ia['r'], ib['pts'], ib['r']) <= 1e-6:
                         uf.union(idx[a_], idx[b_])
+            # physical copper components (overlap only, before any plane membership): pour connectivity checks
+            comp = defaultdict(list)
+            for i in idx:
+                comp[uf.find(i)].append(i)
+            self.copper_comp[net] = list(comp.values())
             # plane membership: an item on a plane layer inside that net's zone there
             for i in idx:
                 it = items[i]

@@ -61,6 +61,8 @@ class Params:
     polish_via_cost = -1.0   # polish: via cost (-1 = via_cost); higher = via minimisation (M7)
     polish_wchange = -1.0    # polish: width-change cost (-1 = wchange); higher = fewer neck-down flip-flops (M7)
     pad_entry_cost = 3.0     # polish metric: an end that enters such a pad off its centre lines (mm equivalent)
+    pour_rounds = 10         # negotiation: extra rounds that push pour cutters out of the pours (pour_guard)
+    pour_cut_hist = 5.0      # ... history added per round on a cutter's cells inside the pour
     pour_repair_cost = 50.0  # rip-up for a cut pour: history added inside the pours for the cutter's re-route
     ripup = 0                # negotiation: rip up stuck nets and the nets in their way (M8)
     ripup_after = 4          # ... after this many iterations with the same nets in conflict at pres_max
@@ -68,6 +70,8 @@ class Params:
     clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
     jog_mm = 0.5             # longest jog piece removed
     chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner
+    spoke_rounds_tht_only = 1  # negotiation spoke rounds protect through-hole pads only (SMD: solid downstream)
+    spoke_penalty = 1.0      # polish: history cost near thermal spoke corridors (pour_guard)
     thermal_mm = 0.5         # thermal spoke corridor length outside a through-hole pad (pour_guard)
     pour_guard = 1           # post-route passes: reject edits that split a pour-net pour further (pour_islands)
     keep_matched = 1         # post-route passes (polish, M7) skip length-matched / coupled nets
@@ -604,7 +608,36 @@ class Router:
                     out.append(('t', int(li[i]), int(c_arr[i])))
                 if bad_v[i]:
                     out.append(('v', int(c_arr[i])))
+        out += self.own_via_clash(net)
         return out
+
+    def own_via_clash(self, net):
+        """('v', cell) for the net's own distinct vias closer than drill + hole-to-hole (a search can place two
+        vias of one path that close; via blocks only cover vias of earlier paths)."""
+        M, N, G, P = self.m, self.N, self.m.grid, self.m.prob
+        plane = M.nr * M.NV
+        cells = set()
+        for path in self.routes[net]:
+            path = np.asarray(path, np.int64)
+            if len(path) < 2:
+                continue
+            s_arr, c_arr = path // N, path % N
+            k = np.nonzero((c_arr[1:] == c_arr[:-1]) & ((s_arr[1:] // M.NV) != (s_arr[:-1] // M.NV)))[0] + 1
+            for i in k.tolist():
+                sa, sb, c = int(s_arr[i - 1]), int(s_arr[i]), int(c_arr[i])
+                if sb == plane and sa < plane and net in M.plane_site and \
+                        (int(M.plane_site[net].reshape(-1)[c]) >> (1 + sa // M.NV)) & 1:
+                    continue                                  # pour entry, no via
+                cells.add(c)
+        if len(cells) < 2:
+            return []
+        c = np.array(sorted(cells), np.int64)
+        x, y = (c % G.nx) * G.g, (c // G.nx) * G.g
+        lim = P.nets[net]['via_drill'] + P.rules['hole_to_hole'] + MARGIN
+        d = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
+        np.fill_diagonal(d, np.inf)
+        bad = np.nonzero((d < lim).any(axis=1))[0]
+        return [('v', int(c[i])) for i in bad]
 
     # ------------------------------------------------------------------ PathFinder
     def save_routes(self, path):
@@ -687,7 +720,7 @@ class Router:
         t_start = time.perf_counter()
         self.history = []
         bad = {}
-        stuck, last_key, ripups = 0, None, 0
+        stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
         for it in range(p.max_iter):
             t0 = time.perf_counter()
             batches = self.make_batches(todo)
@@ -705,6 +738,20 @@ class Router:
             self.log(f'iter {it + 1:2d}: rerouted {len(todo):3d} nets in {len(batches):3d} batches, {len(bad):3d} in '
                      f'conflict ({ncells} cells), {len(self.unrouted)} with unrouted islands, pres {pres:.2f}, '
                      f'{dt:.1f} s')
+            if not bad and p.pour_guard and pour_rounds < p.pour_rounds:
+                cutters = self.pour_cutters() if self.m.pour_layers else set()
+                starvers, pads = self.spoke_starvers()
+                if cutters or starvers:
+                    pour_rounds += 1
+                    self.log(f'pour split by {sorted(cutters)}, thermal spokes of {len(pads)} pads blocked by '
+                             f'{sorted(starvers)}: history, re-route (round {pour_rounds})')
+                    for net in cutters:
+                        self.pour_history(net)
+                    self.spoke_history(p.pour_cut_hist, pads=pads)
+                    if hasattr(self.core, 'on_hist'):
+                        self.core.on_hist()
+                    todo = [n for n in nets if n in cutters | starvers]
+                    continue
             if not bad:
                 break
             for net, cells in bad.items():
@@ -1193,8 +1240,9 @@ class Router:
         return np.where(keys[pos] == q, vals[pos], 0xFF).astype(np.uint8)
 
     def pour_islands(self):
-        """Per (pour net, layer), sorted by net then layer name: the number of separate fill islands of the net's
-        pour that hold its copper, modelled like KiCad's fill: inside the zone outline (minus no-pour rule areas),
+        """Per pour net (sorted): the number of separately connected groups of its pour fill, modelled like KiCad's
+        fill (groups = fill islands holding the net's copper, joined through the net's own tracks, vias and fixed
+        copper on any layer); the fill: inside the zone outline (minus no-pour rule areas),
         at max(zone clearance, pair clearance) + min width / 2 from every other net's copper (fixed and routed) and
         holes, edge clearance from the board edge. A post-route edit must not raise it (split pour -> KiCad
         'unconnected')."""
@@ -1277,6 +1325,7 @@ class Router:
         out = []
         if not hasattr(self, '_pour_sp'):
             self._pour_sp = {}
+        self._pour_last = {}
         for k, (net, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in enumerate(self._pour_reg):
             sigB = P.nets[net]['cclass']
             blk = np.zeros((j1 - j0, i1 - i0), np.uint8)
@@ -1307,7 +1356,39 @@ class Router:
                 mine[jj[ok], ii[ok]] = True
             mine &= ins                                    # only the net's copper inside the zone outline
             lab, n = label4(free | mine)
-            out.append(len(set(np.unique(lab[mine]).tolist()) - {0}))
+            self._pour_last[k] = (lab, mine)
+        # connected groups per pour net: fill islands holding its copper, joined by any of its routed paths or
+        # fixed islands (pads, pre-routes: connected copper, any layer) that touch several of them
+        out = []
+        for net in sorted({r[0] for r in self._pour_reg}):
+            ks = [k for k, r in enumerate(self._pour_reg) if r[0] == net]
+            par = {}
+
+            def find(a):
+                while par.setdefault(a, a) != a:
+                    par[a] = par[par[a]]
+                    a = par[a]
+                return a
+            nodes = set()
+            for k in ks:
+                lab, mine = self._pour_last[k]
+                nodes |= {(k, x) for x in np.unique(lab[mine]).tolist() if x}
+            groups = [np.asarray(p, np.int64) for p in self.routes.get(net, []) if len(p)]
+            groups += self.copper_groups(net)
+            for grp in groups:
+                hit = []
+                st_li = (grp // N) // M.NV
+                c = grp % N
+                for k in ks:
+                    _, li, (i0, j0, i1, j1) = self._pour_reg[k][:3]
+                    lab, _ = self._pour_last[k]
+                    cc = c[st_li == li]
+                    jj, ii = cc // G.nx - j0, cc % G.nx - i0
+                    ok = (ii >= 0) & (ii < i1 - i0) & (jj >= 0) & (jj < j1 - j0)
+                    hit += [(k, x) for x in np.unique(lab[jj[ok], ii[ok]]).tolist() if x and (k, x) in nodes]
+                for a in hit[1:]:
+                    par[find(a)] = find(hit[0])
+            out.append(len({find(a) for a in nodes}))
         return tuple(out)
 
     def conflicts_near(self, net):
@@ -1354,6 +1435,52 @@ class Router:
                     break
         return out
 
+    def pour_cutters(self):
+        """Nets whose routes split a pour-net pour (more connected fill groups than on the unrouted board; removing
+        the net rejoins it). Empty when no pour is split."""
+        if not hasattr(self, '_pour_inherent'):
+            saved = self.routes
+            self.routes = defaultdict(list)
+            self._pour_inherent = self.pour_islands()
+            self.routes = saved
+        cur = self.pour_islands()
+        if all(a <= b for a, b in zip(cur, self._pour_inherent)):
+            return set()
+        out = set()
+        for net in self.m.route_nets:
+            if not self.routes[net] or net in self.m.pour_layers or self.frozen(net):
+                continue
+            keep = self.routes[net]
+            self.routes[net] = []
+            self._ver[net] = self._ver.get(net, 0) + 1
+            without = self.pour_islands()
+            self.routes[net] = keep
+            self._ver[net] += 1
+            if any(a < b for a, b in zip(without, cur)):
+                out.add(net)
+        return out
+
+    def pour_history(self, net):
+        """History on the net's routed cells inside the pour-net pours (on the pour's layer, with a 0.3 mm halo)."""
+        M, N, G, p = self.m, self.N, self.m.grid, self.p
+        h = int(np.ceil(0.3 / G.g))
+        for (pn, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in self._pour_reg:
+            m = np.zeros((j1 - j0, i1 - i0), bool)
+            for path in self.routes[net]:
+                path = np.asarray(path, np.int64)
+                c = path[(path // N) // M.NV == li] % N
+                jj, ii = c // G.nx - j0, c % G.nx - i0
+                ok = (ii >= 0) & (ii < i1 - i0) & (jj >= 0) & (jj < j1 - j0)
+                m[jj[ok], ii[ok]] = True
+            if not m.any():
+                continue
+            jj, ii = np.nonzero(m)
+            for dj in range(-h, h + 1):
+                for di in range(-h, h + 1):
+                    a, b = np.clip(jj + dj, 0, j1 - j0 - 1), np.clip(ii + di, 0, i1 - i0 - 1)
+                    m[a, b] = True
+            self.hist_trk[li, j0:j1, i0:i1] += (m & ins) * np.float32(p.pour_cut_hist)
+
     def pour_repair(self, nets):
         """M8 rip-up for pours: after the negotiation, while a pour-net pour has more fill islands holding its net than
         the unrouted board, find the nets whose removal joins them again (the cutters) and re-route each with the
@@ -1389,70 +1516,364 @@ class Router:
             if hasattr(self.core, 'on_hist'):
                 self.core.on_hist()
             new = self.pour_islands()
-            if self.conflicts_near(net) or self.unrouted.get(net) or any(a > b for a, b in zip(new, without)) or \
-                    all(a >= b for a, b in zip(new, cur)):
+            moved = {}
+            if not self.unrouted.get(net) and any(a < b for a, b in zip(new, cur)) and self.conflicts_near(net):
+                moved = self.local_negotiate({net}, avoid_pours=True)       # move the others around it
+                new = self.pour_islands()
+            if self.conflicts_near(net) or self.unrouted.get(net) or all(a >= b for a, b in zip(new, cur)) or \
+                    any(self.unrouted.get(o) != moved[o][1] or self.conflicts_near(o) for o in moved):
+                self.revert(moved)
                 self.stamp(net, -1)
                 self.routes[net] = old
                 self.stamp(net, +1)
-                self.log(f'pour repair: re-routing net {net} did not rejoin the pour')
+                self.log(f'pour repair: re-routing net {net} did not rejoin the pour'
+                         + (f' ({len(moved)} nets negotiated)' if moved else ''))
                 continue
             fixed += 1
             cur = new
             self.log(f'pour repair: net {net} re-routed, pour fill islands {cur} (unrouted board {inherent})')
             if all(a <= b for a, b in zip(cur, inherent)):
                 break
+        if any(a > b for a, b in zip(cur, inherent)):
+            fixed += self.pour_bridge(inherent)
         return fixed
 
-    def thermal_spokes(self):
-        """Free thermal-spoke corridors per pad (through-hole or SMD) of a net that has a zone on its layer: for each
-        axis direction, the centre-line cells from the pad edge to edge + thermal_mm must be legal for the pad net's
-        widest track (no other copper within its clearance). Tuple of counts (0..4) per (pad, layer)."""
+    def local_negotiate(self, fixed, max_iter=30, max_nets=12, avoid_pours=False):
+        """Rip-up and retry with the nets in `fixed` held in place: while other nets are in conflict, rip them up and
+        re-route them (Gauss-Seidel, full pressure, history added on their conflict cells each round), at most
+        max_nets distinct nets. Returns {net: (old routes, old unrouted)} of every net touched (for a revert);
+        success = no net left in conflict. History is restored afterwards."""
+        M, p = self.m, self.p
+        moved = {}
+        hist_t, hist_v = self.hist_trk.copy(), self.hist_via.copy()
+        if avoid_pours and hasattr(self, '_pour_reg'):
+            for (pn, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in self._pour_reg:
+                self.hist_trk[li, j0:j1, i0:i1] += ins * np.float32(p.pour_repair_cost)
+        for it in range(max_iter):
+            bad = {o: c for o in M.route_nets if o not in fixed for c in [self.conflicts(o)] if c}
+            if any(self.conflicts(f) for f in fixed):
+                # the fixed net is the one counted in conflict: the nets near it have to move
+                for f in fixed:
+                    for o in self.blockers(f, self.conflicts(f)):
+                        if o not in fixed:
+                            bad.setdefault(o, [])
+            if not bad:
+                break
+            if any(self.frozen(o) for o in bad) or len(set(moved) | set(bad)) > max_nets:
+                break
+            for o, cells in bad.items():
+                for c in cells:
+                    if c[0] == 't':
+                        self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
+                    else:
+                        self.hist_via.reshape(-1)[c[1]] += p.hist_inc
+            if hasattr(self.core, 'on_hist'):
+                self.core.on_hist()
+            for o in bad:
+                if o not in moved:
+                    moved[o] = (list(self.routes[o]), self.unrouted.get(o))
+                self.route_batch([o], p.pres_max)
+        self.hist_trk[:], self.hist_via[:] = hist_t, hist_v
+        if hasattr(self.core, 'on_hist'):
+            self.core.on_hist()
+        return moved
+
+    def revert(self, moved):
+        for o, (r, u) in moved.items():
+            self.stamp(o, -1)
+            self.routes[o] = r
+            self._set_unrouted(o, u or [])
+            self.stamp(o, +1)
+
+    def pour_bridge(self, inherent):
+        """Connect every cut-off fill island of a pour-net pour to its largest island with a track of the net
+        (sources: the net's copper in the small island; targets: fill cells of the large one), routed against
+        everyone at full pressure; kept when the island count drops without new conflicts."""
         M, N, G = self.m, self.N, self.m.grid
-        P = M.prob
-        if not hasattr(self, '_spokes'):
-            zl = defaultdict(set)
-            for z in P.d['zones']:
-                for L in z['layers']:
-                    if L in M.rl and z['net'] > 0:
-                        zl[z['net']].add(L)
-            self._spokes = []
-            n_out = int(np.ceil(self.p.thermal_mm / G.g))
-            for pad in P.d['pads']:
-                if pad['kind'] not in ('pth', 'smd', 'conn') or pad['net'] not in zl:
+        done = 0
+        for _ in range(8):
+            cur = self.pour_islands()
+            nets_ = sorted({r[0] for r in self._pour_reg})
+            bad = [nets_[q] for q, (a, b) in enumerate(zip(cur, inherent)) if a > b]
+            if not bad:
+                break
+            q = nets_.index(bad[0])
+            # the pour (layer) of that net with the most fill islands holding copper
+            ks = [k for k, r in enumerate(self._pour_reg) if r[0] == bad[0]]
+            k = max(ks, key=lambda k: len(set(np.unique(self._pour_last[k][0][self._pour_last[k][1]]).tolist())))
+            net, li, (i0, j0, i1, j1) = self._pour_reg[k][:3]
+            lab, mine = self._pour_last[k]
+            labs = [x for x in np.unique(lab[mine]).tolist() if x]
+            sizes = {x: int((lab == x).sum()) for x in labs}
+            main = max(sizes, key=sizes.get)
+            progress = False
+            for x in sorted(labs, key=sizes.get):
+                if x == main:
                     continue
-                for L in pad['layers']:
-                    if L not in zl[pad['net']]:
-                        continue
-                    sh = pad['shape'] or pad['shapes'][L]
-                    x0, y0, x1, y1 = geom.bbox(sh['pts'], sh['r'])
-                    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-                    ic, jc = G.ij(cx, cy)
-                    ia, ja = G.ij(x0, y0)
-                    ib, jb = G.ij(x1, y1)
-                    dirs = []
-                    for (di_, dj_, s0) in ((1, 0, ib), (-1, 0, ia), (0, 1, jb), (0, -1, ja)):
-                        if di_:
-                            cells = [jc * G.nx + s0 + di_ * t for t in range(1, n_out + 1)]
-                        else:
-                            cells = [(s0 + dj_ * t) * G.nx + ic for t in range(1, n_out + 1)]
-                        cells = [c for c in cells if 0 <= c < N]
-                        dirs.append(np.array(cells, np.int64))
-                    self._spokes.append((pad['net'], M.rl.index(L), dirs))
+                jj, ii = np.nonzero((lab == x) & mine)
+                cells = (jj + j0) * G.nx + (ii + i0)
+                jt, it = np.nonzero(lab == main)
+                tcells = (jt + j0) * G.nx + (it + i0)
+                tcells = tcells[::max(1, len(tcells) // 20000)]
+                src = np.concatenate([(li * M.NV + v) * N + cells for v in range(M.NV)])
+                tgt = np.concatenate([(li * M.NV + v) * N + tcells for v in range(M.NV)])
+                roi = self.roi(np.concatenate([cells, tcells[:1]]), 6.0)
+                job = Job(net, roi, src, tgt, False, None, self.p.cleanup_pres)
+                self.core.run_jobs(self, [job])
+                if not len(job.path):
+                    self.log(f'pour bridge: no path for island {x} of net {net}')
+                    continue
+                self.stamp(net, -1)
+                self.routes[net].append(job.path)
+                self.stamp(net, +1)
+                new = self.pour_islands()
+                moved = {}
+                if new[q] < cur[q] and self.conflicts_near(net):
+                    # rip-up and retry around the bridge (kept fixed)
+                    moved = self.local_negotiate({net}, avoid_pours=True)
+                    new = self.pour_islands()
+                    self.log(f'pour bridge: re-routed {sorted(moved)} around the bridge, islands {new}, in conflict '
+                             f'{[o for o in M.route_nets if self.conflicts(o)]}')
+                if self.conflicts_near(net) or not (new[q] < cur[q]) or \
+                        any(self.unrouted.get(o) != moved[o][1] or self.conflicts_near(o) for o in moved):
+                    self.revert(moved)
+                    self.stamp(net, -1)
+                    self.routes[net].pop()
+                    self.stamp(net, +1)
+                    self.log(f'pour bridge: island {x} of net {net} not joined (conflicts '
+                             f'{bool(self.conflicts(net))} / near, islands {cur} -> {new}, path {len(job.path)} '
+                             f'states, cost {job.cost:.1f})')
+                    continue
+                done += 1
+                progress = True
+                self.log(f'pour bridge: island {x} of net {net} joined, pour fill islands {new}')
+                break
+            if not progress:
+                break
+        return done
+
+    def copper_groups(self, net):
+        """Fixed copper of the net as physical components (Model.copper_comp: overlap only, no plane membership),
+        each as state indices (layer, variant 0) of the cells inside its copper on routing layers."""
+        if not hasattr(self, '_cgroups'):
+            self._cgroups = {}
+        if net in self._cgroups:
+            return self._cgroups[net]
+        M, G, N = self.m, self.m.grid, self.N
         out = []
-        for net, li, dirs in self._spokes:
-            # the net's narrowest class: a 0.15-0.2 mm spoke at the class clearance (the zone's own clearance is
-            # close to it on the carrier); nets not routed here use class 0
-            rc = min(M.net_rcs[net], key=lambda r: M.rcs[r][1]) if net in M.net_rcs else 0
-            own = M.own_trk[rc, li].reshape(-1)
-            cnt = self.cnt_trk[rc, li].reshape(-1)
-            mine = self.own_cells(net, rc, li)
-            nfree = 0
-            for c in dirs:
-                o = own[c]
-                k = cnt[c] - (mine[c] if mine is not None else 0)
-                nfree += bool((((o == -1) | (o == net)) & (k <= 0)).all())
-            out.append(nfree)
+        for comp in M.copper_comp.get(net, []):
+            cells = []
+            for i in comp:
+                it = M.items[i]
+                if it['layer'] not in M.rl:
+                    continue
+                li = M.rl.index(it['layer'])
+                i0, j0, i1, j1 = G.window(*geom.bbox(it['pts'], it['r']))
+                X, Y = G.coords(i0, j0, i1, j1)
+                jj, ii = np.nonzero(geom.prim_dist(X, Y, it['pts'], it['r']) <= 0)
+                cells.append((li * M.NV) * N + (jj + j0) * G.nx + (ii + i0))
+            if cells:
+                out.append(np.concatenate(cells).astype(np.int64))
+        self._cgroups[net] = out
+        return out
+
+    def thermal_spokes(self):
+        """Free thermal spokes per pad (through-hole or SMD) of a net that has a thermal-relief zone on its routing
+        layer, modelled on KiCad's fill: a spoke along each axis from the pad edge across the thermal gap and min
+        width into the fill, inside the zone outline, every centre-line cell at spoke width / 2 + max(zone
+        clearance, pair clearance) from other nets' fixed and routed copper (and holes). Tuple of counts (0..4)."""
+        from .core import cpu_lib, _ptr, i32p, f64p, u8p
+        M, N, G, P = self.m, self.N, self.m.grid, self.m.prob
+        if not hasattr(self, '_spokes'):
+            self._spokes, self._spoke_zones, self._spoke_kind = [], [], []
+            for z in P.d['zones']:
+                if not z.get('thermal', True) or z['net'] <= 0:
+                    continue
+                for L in z['layers']:
+                    if L not in M.rl:
+                        continue
+                    li = M.rl.index(L)
+                    net, zcl, rr = z['net'], z['clearance'], z.get('spoke_width', 0.3) / 2
+                    reach = z.get('thermal_gap', 0.25) + z['min_width']
+                    n_out = int(np.ceil(reach / G.g))
+                    win = G.window(*geom.bbox(np.concatenate([np.asarray(r['outer']) for r in z['outline']])))
+                    i0, j0, i1, j1 = win
+                    ins = np.zeros((j1 - j0, i1 - i0), bool)
+                    for reg in z['outline']:
+                        _, m, _ = M.region_dist(win, reg)
+                        ins |= m
+                    pads, kinds = [], []
+                    for pad in P.d['pads']:
+                        if pad['net'] != net or pad['kind'] not in ('pth', 'smd', 'conn') or L not in pad['layers']:
+                            continue
+                        zc = pad.get('zone_conn', -1)
+                        if zc in (0, 2) or (zc == 3 and pad['kind'] != 'pth'):
+                            continue                          # no connection / solid: no spokes to keep
+                        sh = pad['shape'] or pad['shapes'][L]
+                        x0, y0, x1, y1 = geom.bbox(sh['pts'], sh['r'])
+                        cx, cy = pad['pos'] if pad.get('pos') else ((x0 + x1) / 2, (y0 + y1) / 2)
+                        ic, jc = G.ij(cx, cy)
+                        if not (i0 <= ic < i1 and j0 <= jc < j1) or not ins[jc - j0, ic - i0]:
+                            continue
+                        ang = pad.get('spoke_angle', 90.0) % 90.0
+                        diag = abs(ang - 45.0) < 1.0
+                        steps = ((1, 1), (-1, 1), (1, -1), (-1, -1)) if diag else ((1, 0), (-1, 0), (0, 1), (0, -1))
+                        no = int(np.ceil(reach / (G.g * (1.41421356 if diag else 1.0))))
+                        dirs = []
+                        for (di_, dj_) in steps:
+                            # walk out of the pad copper along the spoke, then across gap + min width
+                            t = 0
+                            while t < 400:
+                                x, y = G.xy(ic + di_ * t, jc + dj_ * t)
+                                if geom.prim_dist(np.array([x]), np.array([y]), sh['pts'], sh['r'])[0] > 0:
+                                    break
+                                t += 1
+                            # the spoke must land in fill beyond the gap: test the fill part of the corridor
+                            ng = int(np.floor(z.get('thermal_gap', 0.25) / (G.g * (1.41421356 if diag else 1.0))))
+                            cl = [(jc + dj_ * (t + u), ic + di_ * (t + u)) for u in range(ng, no)]
+                            ok = all(j0 <= a < j1 and i0 <= b < i1 and ins[a - j0, b - i0] for a, b in cl)
+                            dirs.append(np.array([a * G.nx + b for a, b in cl], np.int64) if ok else None)
+                        pads.append(dirs)
+                        kinds.append(pad['kind'])
+                    if not pads:
+                        continue
+                    allc = np.unique(np.concatenate([d for dirs in pads for d in dirs if d is not None]
+                                                    or [np.zeros(0, np.int64)]))
+                    # static obstacles at the corridor cells
+                    items = [c for c in P.copper(L) if c['net'] != net]
+                    stat = self._static_free(items, P.holes(), net, zcl, rr) if len(allc) else None
+                    sfree = stat.reshape(-1)[allc] if stat is not None else np.zeros(0, bool)
+                    # higher-priority zones of other nets on this layer fill first (their outline bounds their fill)
+                    for z2 in P.d['zones']:
+                        if z2['net'] == net or L not in z2['layers'] or z2['priority'] <= z['priority'] or \
+                                not len(allc):
+                            continue
+                        for reg in z2['outline']:
+                            cj, ci = allc // G.nx, allc % G.nx
+                            w2 = (int(ci.min()), int(cj.min()), int(ci.max()) + 1, int(cj.max()) + 1)
+                            d2, _, _ = M.region_dist(w2, reg)
+                            sfree &= d2[cj - w2[1], ci - w2[0]] >= max(zcl, z2['clearance']) + rr
+                    zk = len(self._spoke_zones)
+                    self._spoke_zones.append(dict(net=net, li=li, zcl=zcl, rr=rr, cells=allc, sfree=sfree, pads=pads))
+                    for dirs, kind in zip(pads, kinds):
+                        self._spokes.append((net, li, [d if d is not None else np.zeros(0, np.int64) for d in dirs],
+                                             zk))
+                        self._spoke_kind.append(kind)
+        if not hasattr(self, '_spoke_dyn'):
+            self._spoke_dyn = {}
+        free_by_zone = []
+        for zk, Z in enumerate(self._spoke_zones):
+            free = Z['sfree'].copy()
+            sigB = P.nets[Z['net']]['cclass']
+            for other in self.routes:
+                if other == Z['net'] or not self.routes[other]:
+                    continue
+                ver = self._ver.get(other, 0)
+                got = self._spoke_dyn.get((zk, other))
+                if got is None or got[0] != ver:
+                    c = max(Z['zcl'], float(P.cmat[P.nets[other]['cclass'], sigB]))
+                    segs, vias = self.net_geometry(other)
+                    caps = [(x1, y1, x2, y2, w / 2 + c + Z['rr']) for (l, x1, y1, x2, y2, w) in segs if l == Z['li']]
+                    rv = P.nets[other]['via_diameter'] / 2
+                    caps += [(x, y, x, y, rv + c + Z['rr']) for (x, y) in vias]
+                    blk = np.zeros(len(Z['cells']), bool)
+                    if caps:
+                        cc = self.core.capsule_cells(G, np.array(caps))
+                        blk = np.isin(Z['cells'], cc)
+                    got = (ver, blk)
+                    self._spoke_dyn[(zk, other)] = got
+                free &= ~got[1]
+            free_by_zone.append(free)
+        out = []
+        for net, li, dirs, zk in self._spokes:
+            Z, free = self._spoke_zones[zk], free_by_zone[zk]
+            n = 0
+            for d in dirs:
+                if len(d):
+                    n += bool(free[np.searchsorted(Z['cells'], d)].all())
+            out.append(n)
         return tuple(out)
+
+    def _static_free(self, items, holes, net, zcl, rr):
+        """Full-grid bool map: cells at rr + max(zone clearance, pair / pad clearance, local clearance) from every
+        fixed copper item in `items` and at rr + max(hole clearance, zone clearance) from holes of other nets."""
+        from .core import cpu_lib, _ptr, i32p, f64p, u8p
+        M, G, P = self.m, self.m.grid, self.m.prob
+        own = np.full((1, 1, G.ny, G.nx), -1, np.int32)
+        ownv = np.full((1, G.ny, G.nx), -1, np.int32)
+        q = [np.asarray(c['pts'], np.float64).reshape(-1, 2) for c in items]
+        arr = lambda xs, t: np.ascontiguousarray(np.array(xs, t))
+        A = [arr([0] * len(items), np.int32), arr([c['net'] for c in items], np.int32),
+             arr([P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0 for c in items], np.int32),
+             arr([1 if c['kind'] in ('pad', 'graphic') else 0 for c in items], np.uint8),
+             arr([max(c['lc'], zcl) for c in items], np.float64), arr([c['r'] for c in items], np.float64),
+             arr([len(x) for x in q], np.int32)]
+        pts = np.ascontiguousarray(np.concatenate(q).reshape(-1) if q else np.zeros(2))
+        one = lambda v: np.array([v], np.float64)
+        tr, vr, dr = one(rr), one(0.0), one(0.0)
+        sg = np.array([P.nets[net]['cclass']], np.int32)
+        cm = np.ascontiguousarray(P.cmat, np.float64)
+        cmp_ = np.ascontiguousarray(P.cmat_pad, np.float64)
+        reach = rr + max(zcl, float(cm.max()), float(cmp_.max())) + 0.1
+        lib = cpu_lib()
+        lib.gr_static_copper(G.nx, G.ny, G.x0, G.y0, G.g, 1, 1, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
+                             _ptr(sg, i32p), cm.shape[0], _ptr(cm, f64p), _ptr(cmp_, f64p), reach, 0.0, 0.0,
+                             len(items), _ptr(A[0], i32p), _ptr(A[1], i32p), _ptr(A[2], i32p), _ptr(A[3], u8p),
+                             _ptr(A[4], f64p), _ptr(A[5], f64p), _ptr(A[6], i32p), _ptr(pts, f64p),
+                             _ptr(own, i32p), _ptr(ownv, i32p))
+        hs = [h for h in holes if h['net'] != net]
+        if hs:
+            hq = [np.asarray(h['pts'], np.float64).reshape(-1, 2) for h in hs]
+            hp = np.ascontiguousarray(np.concatenate(hq).reshape(-1))
+            hn1, hl0 = arr([1] * len(hs), np.uint8), arr([0.0] * len(hs), np.float64)
+            hr_, hnp = arr([h['r'] for h in hs], np.float64), arr([len(x) for x in hq], np.int32)
+            lib.gr_static_holes(G.nx, G.ny, G.x0, G.y0, G.g, 1, 1, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
+                                reach, max(P.rules['hole_clearance'], zcl), 0.0, 0.0, len(hs), _ptr(hn1, u8p),
+                                _ptr(hl0, f64p), _ptr(hr_, f64p), _ptr(hnp, i32p), _ptr(hp, f64p),
+                                _ptr(own, i32p), _ptr(ownv, i32p))
+        return own[0, 0] == -1
+
+    def spoke_starvers(self):
+        """(nets, pad indices): pads whose free thermal spokes fell below min(2, their count on the unrouted board),
+        and the other nets whose routed copper blocks one of their corridors."""
+        cur = self.thermal_spokes()
+        if not hasattr(self, '_spoke_inherent'):
+            saved = self.routes
+            self.routes = defaultdict(list)
+            self._spoke_inherent = self.thermal_spokes()
+            self.routes = saved
+            cur = self.thermal_spokes()
+        # through-hole pads only: route_pcb.py turns SMD pads left with one spoke solid after its DRC
+        pads = [k for k, (a, b) in enumerate(zip(cur, self._spoke_inherent))
+                if a < min(2, b) and (self._spoke_kind[k] == 'pth' or not self.p.spoke_rounds_tht_only)]
+        nets = set()
+        for k in pads:
+            net, li, dirs, zk = self._spokes[k]
+            Z = self._spoke_zones[zk]
+            idx = np.concatenate([np.searchsorted(Z['cells'], d) for d in dirs if len(d)] or [np.zeros(0, np.int64)])
+            for (zz, o), (ver, blk) in self._spoke_dyn.items():
+                if zz == zk and o != net and ver == self._ver.get(o, 0) and self.routes.get(o) and blk[idx].any() \
+                        and not self.frozen(o):
+                    nets.add(o)
+        return nets, pads
+
+    def spoke_history(self, cost, halo=0.35, pads=None):
+        """Add `cost` to the history on cells within halo mm of the thermal spoke corridors (of `pads`, indices
+        into thermal_spokes(), or all): the polish then keeps them free instead of being rejected, the negotiation
+        moves blocking nets off them."""
+        self.thermal_spokes()
+        G = self.m.grid
+        h = int(np.ceil(halo / G.g))
+        for k, (net, li, dirs, zk) in enumerate(self._spokes):
+            if pads is not None and k not in pads:
+                continue
+            for c in dirs:
+                if not len(c):
+                    continue
+                jj, ii = c // G.nx, c % G.nx
+                j0, j1 = max(0, jj.min() - h), min(G.ny, jj.max() + h + 1)
+                i0, i1 = max(0, ii.min() - h), min(G.nx, ii.max() + h + 1)
+                self.hist_trk[li, j0:j1, i0:i1] += np.float32(cost)
 
     def own_cells(self, net, rc, li):
         """Flat uint8 mask of the net's own stamp in map (rc, li), or None."""
@@ -1476,8 +1897,13 @@ class Router:
         if not hasattr(self, '_pour_base'):
             self._pour_base = cur
             return True
-        return all(a <= b for a, b in zip(cur[0], self._pour_base[0])) and \
-            all(a >= min(2, b) for a, b in zip(cur[1], self._pour_base[1]))
+        ok_p = all(a <= b for a, b in zip(cur[0], self._pour_base[0]))
+        ok_t = all(a >= min(2, b) for a, b in zip(cur[1], self._pour_base[1]))
+        if not ok_p:
+            self.stats['guard_pour'] += 1
+        if not ok_t:
+            self.stats['guard_thermal'] += 1
+        return ok_p and ok_t
 
     def frozen(self, net):
         """Nets the post-route passes leave alone: length-matched / coupled nets (problem 'matched': a skew, length
@@ -1550,6 +1976,12 @@ class Router:
         base = self.core
         self.core = PolishCore(base, self._pcpu)
         self.polishing = True
+        hist_save = None
+        if self.p.pour_guard and self.p.spoke_penalty > 0:
+            hist_save = self.hist_trk.copy()
+            self.spoke_history(self.p.spoke_penalty)
+            if hasattr(base, 'on_hist'):
+                base.on_hist()
         c0 = c1 = 0.0
         better = 0
         try:
@@ -1562,8 +1994,10 @@ class Router:
                 self._polish_old[net] = np.concatenate(cells) if cells else np.zeros(0, np.int64)
                 self.route_batch([net], 0.0)
                 new_cost = self.polish_metric(net)
-                if self.conflicts_near(net) or self.unrouted.get(net) != old_unr or new_cost > old_cost + 1e-6 or \
-                        not self.pour_ok():
+                why = ('conflict' if self.conflicts_near(net) else 'unrouted' if self.unrouted.get(net) != old_unr
+                       else 'dearer' if new_cost > old_cost + 1e-6 else 'guard' if not self.pour_ok() else None)
+                if why:
+                    self.stats[f'polish_reject_{why}'] += 1
                     self.stamp(net, -1)
                     self.routes[net] = old_routes
                     self._set_unrouted(net, old_unr or [])
@@ -1576,6 +2010,10 @@ class Router:
         finally:
             self.core = base
             self.polishing = False
+            if hist_save is not None:
+                self.hist_trk[:] = hist_save
+                if hasattr(base, 'on_hist'):
+                    base.on_hist()
         return c0, c1, better
 
     # ------------------------------------------------------------------ smoothing
