@@ -21,6 +21,7 @@ def main():
     ap.add_argument('--backend', default='cpu')
     ap.add_argument('--skip-net', action='append', default=[])
     ap.add_argument('--param', action='append', default=[])
+    ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (owner rule: <= 8)')
     a = ap.parse_args()
     kw = {}
     for s in a.param:
@@ -32,7 +33,7 @@ def main():
     t1 = time.perf_counter()
     if a.backend == 'cpu':
         from .core import CpuCore
-        core = CpuCore()
+        core = CpuCore(min(a.threads, 8))
     else:
         from .cuda import CudaCore
         core = CudaCore()

@@ -1,4 +1,4 @@
-# gpuroute — GPU PCB autorouter for KiCad (design, rev 0, 23 Oct 2026)
+# gpuroute — GPU PCB autorouter for KiCad (design, rev 1, 23 Oct 2026; rev 0 by the main session)
 
 Goal: route KiCad boards faster than Freerouting with equal or better DRC results, on an NVIDIA GPU (claudette,
 RTX 5060 Ti sm_120, CUDA 13.4), with no network code at all. First target: hw/carrier in ~/projects/adsb-receiver
@@ -59,3 +59,37 @@ GPU port: the GPU result must match the CPU reference on small cases).
 ## Hygiene
 No network access in code (no telemetry, no update checks). Heavy jobs: at most 8 workers / threads (owner rule).
 claudette: source in ~/gpuroute (home volume nearly full), build + data in /var/tmp/gpuroute.
+
+## Rev 1: as built (M0-M2), and what changed from rev 0
+- Obstacles: no raster EDT. Every grid point's legality is tested against the exact geometry: pads are exported as
+  (convex polygon, radius) = rect / inset roundrect + corner radius / oval segment / circle, tracks as capsules. Per
+  routing class rc and layer an int32 *owner map*: -1 free, n = only net n's copper is within w/2 + clearance(rc, n)
+  (+ pad local clearance, + 0.01 mm margin), -2 blocked for all (two nets, netless copper, rule areas, board edge,
+  NPTH holes). Same for vias (via radius, hole clearance, hole-to-hole vs every hole, no via in SMD pads). The margin
+  covers the sagitta of a grid segment passing a corner (<= 0.009 mm for R >= 0.07 mm).
+- Clearances: matrix over clearance signatures (netclass, or netclass + net name when a rule names the net) =
+  max(netclass clearances, board minimum, every matching .kicad_dru clearance rule, either item order). Conditions
+  the evaluator cannot decide count as matching (conservative).
+- Routing classes: each net has two width variants per layer: netclass width and a neck-down at the board minimum
+  track width (fab rule 0.127 mm), cost x1.5, so Power/PoE nets can enter 0.4 mm pitch / 0402 pads.
+- Islands are computed geometrically (any overlap of same-net copper on a layer connects; through items join their
+  layers; an item on a plane layer inside its net's zone joins the plane). Locked copper therefore connects at
+  T-junctions, unlike Specctra.
+- Planes: a virtual state layer reachable only by a via inside the net's plane zone (0.25 mm inside the outline, outside
+  no-pour rule areas); it is a target, never traversed.
+- Search contract (identical on CPU and GPU, parity-tested): states (layer x width variant, cell) + plane; lateral step
+  len * factor * (1 + hist) * (1 + pres * cnt) into a legal cell; via via_cost * (1 + hist_via) * (1 + pres * cnt_via);
+  width change 0.05; optional own-stamp subtraction, via blocks (own vias, hole-to-hole). A* bound = octile distance
+  to the targets' bounding box (admissible: every step costs >= its length).
+- Count maps: each routed net is stamped into every routing class's maps as a union of capsules
+  (radius = w_rc/2 + clearance + w_net/2 + margin), stored as row spans; conflict = cnt - 1 on the net's own cells.
+- PathFinder: Gauss-Seidel by default (rip up, route, stamp one net at a time; small nets first). Jacobi (rev 0) was
+  implemented faithfully and oscillates on the carrier (STATUS.md), so batching across nets is only used for
+  ROI-disjoint nets; GPU parallelism comes from tiles within each search and from plane fan-out rounds (islands of a
+  plane net with disjoint fan-out regions are searched together).
+- GPU search: per job a packed (dist, parent) u64 state array; 16x16 tiles relaxed to local convergence in shared
+  memory (pull updates), changed boundaries push a key (d + h) to the neighbour tiles; delta-stepping over tile keys
+  (bucket 4 mm), tiles that cannot beat the best target are dropped; 8 steps per host check; one thread per job walks
+  the parents. Stamps reach the device as span adds, history once per iteration.
+- Output: grid paths -> octilinear polylines (collinear merge), split at same-net junctions (KiCad reports T-junction
+  stubs as dangling), vias at layer changes, deduplicated per net.

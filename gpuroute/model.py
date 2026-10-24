@@ -310,23 +310,25 @@ class Model:
         """plane_site[net] uint8 [ny, nx]: a via of that net centred here lands well inside its plane zone."""
         P, G = self.prob, self.grid
         self.plane_site = {}
-        X, Y = G.coords(0, 0, G.nx, G.ny)
         for net, regs in self.planes.items():
             if net not in self.route_nets:
                 continue
-            rc = self.rc_of[net]
-            rv = self.rc_via_r(rc)
+            rv = self.rc_via_r(self.net_rcs[net][0])
             m = np.zeros((G.ny, G.nx), bool)
             for (L, reg) in regs:
+                i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer']))
+                X, Y = G.coords(i0, j0, i1, j1)
                 _, ins, db = geom.poly_region_dist(X, Y, reg)
-                m |= ins & (db >= rv + 0.25)
+                m[j0:j1, i0:i1] |= ins & (db >= rv + 0.25)
             # rule areas that forbid pour on the plane layers
             for k in P.d['keepouts']:
                 if not k['no_pour']:
                     continue
                 for reg in k['outline']:
+                    i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer'], rv + 0.3))
+                    X, Y = G.coords(i0, j0, i1, j1)
                     d, _, _ = geom.poly_region_dist(X, Y, reg)
-                    m &= d >= rv + 0.25
+                    m[j0:j1, i0:i1] &= d >= rv + 0.25
             self.plane_site[net] = m.astype(np.uint8)
 
     # ------------------------------------------------------------------ attach cells

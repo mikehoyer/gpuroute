@@ -31,17 +31,29 @@ def build_cpu():
 class CpuCore:
     name = 'cpu'
 
-    def __init__(self):
+    def __init__(self, threads=1):
+        self.threads = threads
+        self.pool = None
+        if threads > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            self.pool = ThreadPoolExecutor(threads)      # ctypes releases the GIL during gr_search
         self.lib = C.CDLL(build_cpu())
         L = self.lib
         L.gr_capsule_cells.restype = C.c_int64
         L.gr_capsule_cells.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, i64p,
                                        C.c_int64]
+        L.gr_capsule_spans.restype = C.c_int64
+        L.gr_capsule_spans.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, i32p,
+                                       C.c_int64]
+        L.gr_spans_mask.restype = None
+        L.gr_spans_mask.argtypes = [i32p, C.c_int64, C.c_int, C.c_int, C.c_int, C.c_int, u8p]
+        L.gr_span_add.restype = None
+        L.gr_span_add.argtypes = [i32p, C.c_int, i32p, C.c_int64, C.c_int32]
         L.gr_search.restype = C.c_int
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
-                                i32p, f32p, i32p, i32p, f32p, u8p, u8p,
+                                i32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
                                 C.c_int, C.c_float, C.c_float, C.c_float, C.c_float,
-                                C.c_int, C.c_int, C.c_int, C.c_int,
+                                C.c_int, C.c_int, C.c_int, C.c_int, i32p,
                                 C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p]
 
     def capsule_cells(self, grid, caps):
@@ -57,7 +69,31 @@ class CpuCore:
                 return out[:n]
             cap = -n
 
-    def search(self, S, net, roi, src, tgt, pres, via_cost, wchange, g, plane_site=None, via_block=None):
+    def capsule_spans(self, grid, caps):
+        """Union of capsules as int32 row spans [(j, i0, i1)] (inclusive), merged per row."""
+        caps = np.ascontiguousarray(caps, dtype=np.float64).reshape(-1, 5)
+        if len(caps) == 0:
+            return np.zeros((0, 3), np.int32)
+        cap = 1 << 14
+        while True:
+            out = np.empty((cap, 3), np.int32)
+            n = self.lib.gr_capsule_spans(grid.nx, grid.ny, grid.x0, grid.y0, grid.g, len(caps), _ptr(caps, f64p),
+                                          _ptr(out, i32p), cap)
+            if n >= 0:
+                return out[:n]
+            cap = -n
+
+    def span_add(self, arr2d, spans, delta):
+        assert arr2d.dtype == np.int32 and arr2d.flags['C_CONTIGUOUS']
+        self.lib.gr_span_add(_ptr(arr2d, i32p), arr2d.shape[1], _ptr(np.ascontiguousarray(spans), i32p),
+                             len(spans), delta)
+
+    def spans_mask(self, spans, roi, out2d):
+        i0, j0, i1, j1 = roi
+        self.lib.gr_spans_mask(_ptr(np.ascontiguousarray(spans), i32p), len(spans), i0, j0, i1, j1, _ptr(out2d, u8p))
+
+    def search(self, S, net, roi, src, tgt, pres, via_cost, wchange, g, plane_site=None, via_block=None,
+               tbox=None, own_sub=None):
         """S: dict of state arrays (see router.SearchState). Returns (path int64[], cost, expanded)."""
         src = np.ascontiguousarray(src, np.int64)
         tgt = np.ascontiguousarray(tgt, np.int64)
@@ -69,12 +105,40 @@ class CpuCore:
             n = self.lib.gr_search(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
                                    _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p),
                                    _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(S['hist_via'], f32p),
-                                   _ptr(plane_site, u8p), _ptr(via_block, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
+                                   _ptr(plane_site, u8p), _ptr(via_block, u8p), _ptr(own_sub, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
+                                   _ptr(tbox, i32p),
                                    len(src), _ptr(src, i64p), len(tgt), _ptr(tgt, i64p), _ptr(path, i64p), cap,
                                    _ptr(out, f64p))
             if n >= 0:
                 return path[:n][::-1].copy(), float(out[0]), int(out[1])
             cap *= 4
+
+
+    def run_jobs(self, router, jobs):
+        p = router.p
+
+        def one(j):
+            ps = router.m.plane_site.get(j.net) if j.plane else None
+            vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
+            j.path, j.cost, exp = self.search(router.S(j.net), j.net, j.roi, j.src, j.tgt, j.pres, p.via_cost,
+                                              p.wchange, router.m.grid.g, ps, vb, target_box(router, j), j.osub)
+            return exp
+        if self.pool and len(jobs) > 1:
+            exp = sum(self.pool.map(one, jobs))
+        else:
+            exp = sum(one(j) for j in jobs)
+        router.stats['expanded'] += exp
+
+
+def target_box(router, j):
+    """A* bound: bounding box (i0, j0, i1, j1) of the job's targets, or None (no heuristic) when the plane is a
+    target or the heuristic is switched off."""
+    if j.plane or not router.p.astar or len(j.tgt) == 0:
+        return None
+    c = j.tgt % router.N
+    nx = router.m.grid.nx
+    jj, ii = c // nx, c % nx
+    return np.array([ii.min(), jj.min(), ii.max(), jj.max()], np.int32)
 
 
 def ptr_array(arrs, t):

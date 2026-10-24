@@ -8,7 +8,9 @@
 //       via_cost * (1 + hist_via[x]) * (1 + pres * cnt_via[x]), legal iff own_via[x] in {-1, net}, the entered
 //       routing state is legal, and (plane layer) plane_site[x].
 //   width change on the same routing layer: wchange, legal iff the entered state is legal.
-//   via_block (optional) [ny][nx]: extra cells where no via may go (the net's own vias, hole-to-hole).
+//   via_block (optional) [h][w], ROI-local: extra cells where no via may go (own vias, hole-to-hole).
+//   own_sub (optional) [ns][h][w], ROI-local: 1 where the net's own previous route is counted in cnt (Jacobi
+//       batches keep the old stamps in the maps): subtracted from cnt[s]; slot ns-1 (plane state) is for cnt_via.
 //   targets: listed states, plus every plane-layer state when plane_site != null.
 #include <cstdint>
 #include <cstring>
@@ -16,6 +18,7 @@
 #include <vector>
 #include <queue>
 #include <algorithm>
+#include <array>
 
 extern "C" {
 
@@ -23,50 +26,117 @@ int gr_version() { return 1; }
 
 // Union of capsules (segment a-b with radius R; a == b for a disk) as sorted unique flat cell indices j*nx+i.
 // Returns the count, or -(count) if it exceeds cap (nothing written past cap).
+// x-interval (lo, hi) of the capsule (segment a-b, radius R) on the horizontal line y; false if empty.
+// The capsule is convex, so its intersection with the line is the hull of the intersections with the two end
+// disks and with the strip between them (|distance to the segment's line| < R, projection within [0, 1]).
+static bool capsule_row(double ax, double ay, double bx, double by, double R, double y, double& lo, double& hi) {
+    lo = INFINITY; hi = -INFINITY;
+    for (int e = 0; e < 2; ++e) {
+        double cx = e ? bx : ax, cy = e ? by : ay, dy = y - cy, q = R * R - dy * dy;
+        if (q > 0) { double r = std::sqrt(q); lo = std::min(lo, cx - r); hi = std::max(hi, cx + r); }
+    }
+    double dx = bx - ax, dyy = by - ay, L = std::sqrt(dx * dx + dyy * dyy);
+    if (L > 0) {
+        double nx = -dyy / L, ny = dx / L;           // unit normal
+        double ux = dx / (L * L), uy = dyy / (L * L);  // t = (p - a) . u
+        double s0 = -INFINITY, s1 = INFINITY;        // strip: |nx (x-ax) + ny (y-ay)| < R
+        if (std::fabs(nx) > 1e-12) {
+            double c = ny * (y - ay);
+            double x1 = ax + (-R - c) / nx, x2 = ax + (R - c) / nx;
+            s0 = std::min(x1, x2); s1 = std::max(x1, x2);
+        } else if (std::fabs(ny * (y - ay)) >= R) s0 = INFINITY;
+        if (std::fabs(ux) > 1e-12) {                 // 0 <= ux (x-ax) + uy (y-ay) <= 1
+            double c = uy * (y - ay);
+            double x1 = ax + (0 - c) / ux, x2 = ax + (1 - c) / ux;
+            s0 = std::max(s0, std::min(x1, x2)); s1 = std::min(s1, std::max(x1, x2));
+        } else {
+            double t = uy * (y - ay);
+            if (t < 0 || t > 1) s0 = INFINITY;
+        }
+        if (s0 < s1) { lo = std::min(lo, s0); hi = std::max(hi, s1); }
+    }
+    return lo < hi;
+}
+
+// Union of capsules (segment a-b with radius R; a == b for a disk) as sorted unique flat cell indices j*nx+i.
+// A cell is included when its centre lies inside the closed capsule (row spans, boundary cells included).
+// Returns the count, or -(count) if it exceeds cap (nothing written then).
 int64_t gr_capsule_cells(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
                          int64_t* out, int64_t cap) {
-    if (ncap <= 0) return 0;
-    double bx0 = 1e300, by0 = 1e300, bx1 = -1e300, by1 = -1e300;
-    for (int k = 0; k < ncap; ++k) {
-        const double* c = caps + 5 * k;
-        bx0 = std::min(bx0, std::min(c[0], c[2]) - c[4]);
-        by0 = std::min(by0, std::min(c[1], c[3]) - c[4]);
-        bx1 = std::max(bx1, std::max(c[0], c[2]) + c[4]);
-        by1 = std::max(by1, std::max(c[1], c[3]) + c[4]);
-    }
-    int i0 = std::max(0, (int)std::floor((bx0 - x0) / g)), j0 = std::max(0, (int)std::floor((by0 - y0) / g));
-    int i1 = std::min(nx, (int)std::ceil((bx1 - x0) / g) + 1), j1 = std::min(ny, (int)std::ceil((by1 - y0) / g) + 1);
-    if (i0 >= i1 || j0 >= j1) return 0;
-    int w = i1 - i0, h = j1 - j0;
-    std::vector<uint8_t> m((size_t)w * h, 0);
+    static thread_local std::vector<uint8_t> mark;
+    if (mark.size() < (size_t)nx * ny) mark.assign((size_t)nx * ny, 0);
+    std::vector<int64_t> cells;
     for (int k = 0; k < ncap; ++k) {
         const double* c = caps + 5 * k;
         double ax = c[0], ay = c[1], bx = c[2], by = c[3], R = c[4];
-        double dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
-        int ci0 = std::max(i0, (int)std::floor((std::min(ax, bx) - R - x0) / g));
-        int cj0 = std::max(j0, (int)std::floor((std::min(ay, by) - R - y0) / g));
-        int ci1 = std::min(i1, (int)std::ceil((std::max(ax, bx) + R - x0) / g) + 1);
-        int cj1 = std::min(j1, (int)std::ceil((std::max(ay, by) + R - y0) / g) + 1);
-        double R2 = R * R;
+        int cj0 = std::max(0, (int)std::floor((std::min(ay, by) - R - y0) / g));
+        int cj1 = std::min(ny, (int)std::ceil((std::max(ay, by) + R - y0) / g) + 1);
         for (int j = cj0; j < cj1; ++j) {
-            double py = y0 + j * g;
-            for (int i = ci0; i < ci1; ++i) {
-                double px = x0 + i * g;
-                double t = L2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / L2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                double qx = ax + t * dx - px, qy = ay + t * dy - py;
-                if (qx * qx + qy * qy < R2) m[(size_t)(j - j0) * w + (i - i0)] = 1;
-            }
+            double lo, hi;
+            if (!capsule_row(ax, ay, bx, by, R, y0 + j * g, lo, hi)) continue;
+            int i0 = std::max(0, (int)std::ceil((lo - x0) / g - 1e-9));
+            int i1 = std::min(nx - 1, (int)std::floor((hi - x0) / g + 1e-9));
+            int64_t row = (int64_t)j * nx;
+            for (int i = i0; i <= i1; ++i)
+                if (!mark[row + i]) { mark[row + i] = 1; cells.push_back(row + i); }
         }
     }
+    for (int64_t id : cells) mark[id] = 0;
+    std::sort(cells.begin(), cells.end());
+    int64_t n = (int64_t)cells.size();
+    if (n > cap) return -n;
+    std::memcpy(out, cells.data(), n * sizeof(int64_t));
+    return n;
+}
+
+// Union of capsules as row spans (j, i0, i1) inclusive, merged per row, sorted. Same cells as gr_capsule_cells.
+// out: 3 int32 per span. Returns the span count, or -(count) if it exceeds cap.
+int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
+                         int32_t* out, int64_t cap) {
+    std::vector<std::array<int32_t, 3>> sp;
+    for (int k = 0; k < ncap; ++k) {
+        const double* c = caps + 5 * k;
+        double ax = c[0], ay = c[1], bx = c[2], by = c[3], R = c[4];
+        int cj0 = std::max(0, (int)std::floor((std::min(ay, by) - R - y0) / g));
+        int cj1 = std::min(ny, (int)std::ceil((std::max(ay, by) + R - y0) / g) + 1);
+        for (int j = cj0; j < cj1; ++j) {
+            double lo, hi;
+            if (!capsule_row(ax, ay, bx, by, R, y0 + j * g, lo, hi)) continue;
+            int i0 = std::max(0, (int)std::ceil((lo - x0) / g - 1e-9));
+            int i1 = std::min(nx - 1, (int)std::floor((hi - x0) / g + 1e-9));
+            if (i0 <= i1) sp.push_back({j, i0, i1});
+        }
+    }
+    std::sort(sp.begin(), sp.end());
     int64_t n = 0;
-    for (int j = 0; j < h; ++j)
-        for (int i = 0; i < w; ++i)
-            if (m[(size_t)j * w + i]) {
-                if (n < cap) out[n] = (int64_t)(j + j0) * nx + (i + i0);
-                ++n;
-            }
-    return n <= cap ? n : -n;
+    for (size_t k = 0; k < sp.size(); ++k) {
+        if (n > 0 && n <= cap && out[3 * (n - 1)] == sp[k][0] && sp[k][1] <= out[3 * (n - 1) + 2] + 1) {
+            out[3 * (n - 1) + 2] = std::max(out[3 * (n - 1) + 2], sp[k][2]);
+            continue;
+        }
+        if (n < cap) { out[3 * n] = sp[k][0]; out[3 * n + 1] = sp[k][1]; out[3 * n + 2] = sp[k][2]; }
+        ++n;
+    }
+    return n <= cap ? n : -(int64_t)sp.size();
+}
+
+void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t delta) {
+    for (int64_t k = 0; k < n; ++k) {
+        int32_t* row = map + (int64_t)spans[3 * k] * nx;
+        for (int i = spans[3 * k + 1]; i <= spans[3 * k + 2]; ++i) row[i] += delta;
+    }
+}
+
+// Mark row spans (j, i0, i1) inside the ROI [i0,i1) x [j0,j1) into a w*h uint8 mask (value 1).
+void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, int rj1, uint8_t* mask) {
+    const int w = ri1 - ri0;
+    for (int64_t k = 0; k < n; ++k) {
+        int j = spans[3 * k];
+        if (j < rj0 || j >= rj1) continue;
+        int a = std::max(spans[3 * k + 1], ri0), b = std::min(spans[3 * k + 2], ri1 - 1);
+        uint8_t* row = mask + (int64_t)(j - rj0) * w;
+        for (int i = a; i <= b; ++i) row[i - ri0] = 1;
+    }
 }
 
 struct Node { float d; int32_t k; };
@@ -81,8 +151,8 @@ int gr_search(int nx, int ny, int ns,
               const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
               const int32_t* state_layer, const float* factor,
               const int32_t* own_via, const int32_t* cnt_via, const float* hist_via, const uint8_t* plane_site,
-              const uint8_t* via_block, int net, float pres, float via_cost, float wchange, float g,
-              int i0, int j0, int i1, int j1,
+              const uint8_t* via_block, const uint8_t* own_sub, int net, float pres, float via_cost, float wchange, float g,
+              int i0, int j0, int i1, int j1, const int32_t* tbox,
               int nsrc, const int64_t* src, int ntgt, const int64_t* tgt,
               int64_t* path, int cap, double* out) {
     const int w = i1 - i0, h = j1 - j0;
@@ -99,10 +169,21 @@ int gr_search(int nx, int ny, int ns,
         return true;
     };
     for (int k = 0; k < ntgt; ++k) { int64_t l; if (loc(tgt[k], l)) flag[l] |= 1; }
+    // A*: h = octile distance (mm) to the targets' bounding box tbox = (i0, j0, i1, j1) on the board grid; every
+    // lateral step costs at least its length (factor >= 1), transitions >= 0, so h is admissible and consistent.
+    const bool use_h = tbox && tbox[0] <= tbox[2];
+    auto hfun = [&](int64_t l) -> float {
+        if (!use_h) return 0.f;
+        int64_t r = l % lplane;
+        int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
+        int dx = std::max(0, std::max(tbox[0] - i, i - tbox[2])), dy = std::max(0, std::max(tbox[1] - j, j - tbox[3]));
+        int mn = std::min(dx, dy), mx = std::max(dx, dy);
+        return g * ((float)(mx - mn) + 1.41421356f * (float)mn);
+    };
     std::priority_queue<Node, std::vector<Node>, Cmp> pq;
     for (int k = 0; k < nsrc; ++k) {
         int64_t l;
-        if (loc(src[k], l) && dist[l] > 0) { dist[l] = 0; par[l] = -1; pq.push({0.f, (int32_t)l}); }
+        if (loc(src[k], l) && dist[l] > 0) { dist[l] = 0; par[l] = -1; pq.push({hfun(l), (int32_t)l}); }
     }
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const float SQ2 = 1.41421356f;
@@ -118,21 +199,23 @@ int gr_search(int nx, int ny, int ns,
         bool is_plane = state_layer[s] < 0;
         if ((flag[l] & 1) || (is_plane && plane_site)) { found = l; break; }
         int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
-        float d0 = nd.d;
+        float d0 = dist[l];
         if (!is_plane) {
             for (int k = 0; k < 8; ++k) {
                 int ni = ii + di[k], nj = jj + dj[k];
                 if (ni < 0 || ni >= w || nj < 0 || nj >= h) continue;
                 int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
                 if (!legal_own(own[s][ng], net)) continue;
-                float c = (k < 4 ? g : g * SQ2) * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cnt[s][ng]);
+                int cn = cnt[s][ng] - (own_sub ? own_sub[s * lplane + (int64_t)nj * w + ni] : 0);
+                float c = (k < 4 ? g : g * SQ2) * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cn);
                 int64_t nl = s * lplane + (int64_t)nj * w + ni;
-                if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl], (int32_t)nl}); }
+                if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl] + hfun(nl), (int32_t)nl}); }
             }
         }
         // layer / width transitions at the same cell
-        bool via_ok = legal_own(own_via[gx], net) && !(via_block && via_block[gx]);
-        float vc = via_ok ? via_cost * (1.f + hist_via[gx]) * (1.f + pres * (float)cnt_via[gx]) : INFINITY;
+        bool via_ok = legal_own(own_via[gx], net) && !(via_block && via_block[(int64_t)jj * w + ii]);
+        int cv = cnt_via[gx] - (own_sub ? own_sub[(ns - 1) * lplane + r] : 0);
+        float vc = via_ok ? via_cost * (1.f + hist_via[gx]) * (1.f + pres * (float)cv) : INFINITY;
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c;
@@ -147,7 +230,7 @@ int gr_search(int nx, int ny, int ns,
                 else { if (!via_ok) continue; c = vc; }
             }
             int64_t nl = t * lplane + r;
-            if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl], (int32_t)nl}); }
+            if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl] + hfun(nl), (int32_t)nl}); }
         }
     }
     out[1] = (double)expanded;

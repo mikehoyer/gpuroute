@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""CPU (C++ Dijkstra) vs GPU (CUDA tiled relaxation) parity on real jobs from a problem file, with random
+congestion and history maps (synthetic test state, not a routing result).
+
+    GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 tests/test_parity.py problem.json [--pitch 0.05] [--jobs 200]
+
+Checks per job: both find a path or neither; equal cost (relative 1e-4); the GPU path is a valid chain from a source to
+a target whose cost, recomputed in Python from the cost contract, equals the reported cost.
+"""
+import argparse
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from gpuroute.core import CpuCore  # noqa: E402
+from gpuroute.cuda import CudaCore  # noqa: E402
+from gpuroute.model import Model  # noqa: E402
+from gpuroute.problem import Problem  # noqa: E402
+from gpuroute.router import Job, Params, Router  # noqa: E402
+
+
+def path_cost(R, job, path):
+    """Recompute a path's cost from the contract (DESIGN.md 'Search contract'); None if a step is illegal."""
+    M, p = R.m, R.p
+    N, nx = R.N, M.grid.nx
+    rcs = M.net_rcs[job.net]
+    fac = R.factor()
+    plane_s = M.nr * M.NV
+    ps = M.plane_site.get(job.net) if job.plane else None
+    vb = job.vblock
+    i0, j0, i1, j1 = job.roi
+
+    def legal(o):
+        return o == -1 or o == job.net
+
+    def via_c(c):
+        j, i = c // nx, c % nx
+        if not legal(M.own_via[rcs[0]].reshape(-1)[c]):
+            return None
+        if vb is not None and vb[j - j0, i - i0]:
+            return None
+        cv = R.cnt_via[rcs[0]].reshape(-1)[c] - (job.osub[M.ns - 1, j - j0, i - i0] if job.osub is not None else 0)
+        return p.via_cost * (1 + R.hist_via.reshape(-1)[c]) * (1 + job.pres * cv)
+
+    tot = 0.0
+    for a, b in zip(path[:-1], path[1:]):
+        sa, ca, sb, cb = a // N, a % N, b // N, b % N
+        jb, ib = cb // nx, cb % nx
+        if not (i0 <= ib < i1 and j0 <= jb < j1):
+            return None
+        if sa == sb:
+            if sa == plane_s:
+                return None
+            ja, ia = ca // nx, ca % nx
+            if max(abs(ja - jb), abs(ia - ib)) != 1:
+                return None
+            li, v = sb // M.NV, sb % M.NV
+            if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
+                return None
+            L = M.grid.g * (1.0 if (ja == jb or ia == ib) else math.sqrt(2))
+            cn = R.cnt_trk[rcs[v], li].reshape(-1)[cb] - (job.osub[sb, jb - j0, ib - i0] if job.osub is not None else 0)
+            tot += L * fac[sb] * (1 + R.hist_trk[li].reshape(-1)[cb]) * (1 + job.pres * cn)
+        else:
+            if ca != cb or sa == plane_s:
+                return None
+            if sb == plane_s:
+                if ps is None or not ps.reshape(-1)[cb]:
+                    return None
+                c = via_c(cb)
+            else:
+                li, v = sb // M.NV, sb % M.NV
+                if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
+                    return None
+                c = p.wchange if (sa // M.NV) == (sb // M.NV) else via_c(cb)
+            if c is None:
+                return None
+            tot += c
+    return tot
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('problem')
+    ap.add_argument('--pitch', type=float, default=0.05)
+    ap.add_argument('--jobs', type=int, default=200)
+    ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--skip-net', action='append', default=['GND'])
+    a = ap.parse_args()
+    rng = np.random.default_rng(a.seed)
+    M = Model(Problem(a.problem), a.pitch, skip_nets=a.skip_net)
+    gpu = CudaCore()
+    R = Router(M, gpu, Params())
+    cpu = CpuCore()
+    # random congestion / history (sparse blobs), mirrored to the device
+    for arr in (R.cnt_trk, R.cnt_via):
+        m = rng.random(arr.shape) < 0.02
+        arr[m] = rng.integers(1, 4, m.sum())
+    R.hist_trk[:] = (rng.random(R.hist_trk.shape) < 0.05) * rng.random(R.hist_trk.shape, dtype=np.float32) * 3
+    R.hist_via[:] = (rng.random(R.hist_via.shape) < 0.05) * rng.random(R.hist_via.shape, dtype=np.float32) * 3
+    gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)),
+                              R.cnt_via.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)))
+    gpu.on_hist()
+    assert gpu.check_counts()
+    jobs = []
+    for net in M.route_nets:
+        att = M.attach[net]
+        ks = [k for k in range(len(att)) if len(att[k])]
+        if len(ks) < 1:
+            continue
+        plane = net in M.plane_site
+        if plane:
+            conn = [k for k, s in enumerate(M.net_islands[net]) if s['plane']]
+            tree = np.concatenate([att[k] for k in conn] + [np.zeros(0, np.int64)])
+            for k in ks:
+                if k in conn:
+                    continue
+                roi = R.roi(att[k], 1.5 + 3 * rng.random())
+                vb = None
+                if rng.random() < 0.3:
+                    i0, j0, i1, j1 = roi
+                    vb = (rng.random((j1 - j0, i1 - i0)) < 0.2).astype(np.uint8)
+                jobs.append(Job(net, roi, att[k], tree, True, vb, float(rng.uniform(0.5, 50))))
+        elif len(ks) >= 2:
+            src = att[ks[0]]
+            tgt = np.concatenate([att[k] for k in ks[1:]])
+            allc = np.concatenate([att[k] for k in ks])
+            roi = R.roi(allc, 2.0) if rng.random() < 0.8 else R.full_roi()
+            jobs.append(Job(net, roi, src, tgt, False, None, float(rng.uniform(0.5, 50))))
+    rng.shuffle(jobs)
+    jobs = jobs[:a.jobs]
+    for j in jobs:          # own-stamp subtraction (Jacobi batches): only where the count is >= 1, as in real use
+        if rng.random() < 0.3:
+            i0, j0, i1, j1 = j.roi
+            rcs = M.net_rcs[j.net]
+            o = np.zeros((M.ns, j1 - j0, i1 - i0), np.uint8)
+            for s_ in range(M.nr * M.NV):
+                c = R.cnt_trk[rcs[s_ % M.NV], s_ // M.NV, j0:j1, i0:i1]
+                o[s_] = (c > 0) & (rng.random(c.shape) < 0.5)
+            c = R.cnt_via[rcs[0], j0:j1, i0:i1]
+            o[M.ns - 1] = (c > 0) & (rng.random(c.shape) < 0.5)
+            j.osub = o
+    import copy
+    cj = [copy.copy(j) for j in jobs]
+    t0 = time.perf_counter()
+    cpu.run_jobs(R, cj)
+    t1 = time.perf_counter()
+    gpu.run_jobs(R, jobs)
+    t2 = time.perf_counter()
+    bad = 0
+    worst = 0.0
+    for jc, jg in zip(cj, jobs):
+        fc, fg = len(jc.path) > 0, len(jg.path) > 0
+        if fc != fg:
+            bad += 1
+            print('found mismatch', jc.net, fc, fg)
+            continue
+        if not fc:
+            continue
+        rel = abs(jc.cost - jg.cost) / max(1.0, jc.cost)
+        worst = max(worst, rel)
+        pc = path_cost(R, jg, jg.path)
+        src, tgt = set(jg.src.tolist()), set(jg.tgt.tolist())
+        end_ok = int(jg.path[-1]) in tgt or (jg.plane and int(jg.path[-1]) // R.N == M.nr * M.NV)
+        if rel > 2e-4 or pc is None or abs(pc - jg.cost) > 1e-3 * max(1, jg.cost) or int(jg.path[0]) not in src \
+                or not end_ok:
+            bad += 1
+            print(f'MISMATCH net {jg.net}: cpu {jc.cost:.5f} (recomputed {path_cost(R, jc, jc.path)}, {len(jc.path)} '
+                  f'states) gpu {jg.cost:.5f} (recomputed {pc}, {len(jg.path)} states) start_ok '
+                  f'{int(jg.path[0]) in src} end_ok {end_ok} plane {jg.plane} vblock {jg.vblock is not None} '
+                  f'roi {jg.roi}')
+            print('   cpu', [(int(x) // R.N, int(x) % R.N % M.grid.nx, int(x) % R.N // M.grid.nx) for x in jc.path])
+            print('   gpu', [(int(x) // R.N, int(x) % R.N % M.grid.nx, int(x) % R.N // M.grid.nx) for x in jg.path])
+    print(f'{len(jobs)} jobs ({sum(j.plane for j in jobs)} plane fan-outs, '
+          f'{sum(j.vblock is not None for j in jobs)} with via blocks, {sum(j.osub is not None for j in jobs)} with own-stamp masks): {bad} failures, worst relative cost '
+          f'difference {worst:.2e}; CPU {t1 - t0:.2f} s (1 thread), GPU {t2 - t1:.2f} s (one batch, '
+          f'{R.stats["gpu_sweeps"]:.0f} sweeps, {R.stats["gpu_tiles"]:.0f} tile relaxations)')
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

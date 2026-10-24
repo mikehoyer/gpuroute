@@ -1,10 +1,14 @@
 """PathFinder negotiated-congestion router over the Model's grid.
 
-Per net: rip up, connect its islands (tree growth for ordinary nets; independent fan-outs to the plane for plane
-nets), stamp its copper into the dynamic count maps of every routing class. Count maps: cnt_trk[rc][L][x] = number of
-routed nets whose copper is closer to x than (rc's half width + clearance), i.e. that a track of class rc centred at
-x on layer L would violate; cnt_via[rc][x] likewise for a via. Stamps are unions per net, so a net's own route
-contributes exactly 1 on its own cells and conflict(A at x) = cnt - 1.
+Per net a *program* (generator) yields lists of independent search jobs and receives their paths: tree growth for
+ordinary nets (one job per step), fan-outs to the plane for plane nets (one job per island, islands with disjoint
+fan-out regions in the same round). The scheduler runs a *batch* of nets together: all their pending jobs go to the
+core in one call (GPU: one batched launch; CPU: a thread pool over the C++ Dijkstra), so nets in a batch see each
+other only through the previous stamps (Jacobi), batches see each other's results (Gauss-Seidel).
+
+Dynamic count maps: cnt_trk[rc][L][x] = number of routed nets whose copper is closer to x than (rc's half width +
+clearance), i.e. that a track of class rc centred at x on layer L would violate; cnt_via[rc][x] likewise for a via.
+Stamps are unions per net, so a net's own route contributes exactly 1 on its own cells and conflict = cnt - 1.
 """
 import time
 from collections import defaultdict
@@ -25,13 +29,26 @@ class Params:
     max_iter = 40
     roi_margin = 2.0     # mm around the net's islands
     fan_margin = 1.5     # mm around a plane-net island for its fan-out
+    batch = 'gs'         # gs: one net per batch; disjoint: nets with disjoint regions together; jacobi: all nets
     order = 'small-first'
+    astar = 1            # A* bound (CPU: A* search; GPU: prune d + h >= best)
+    delta = 4.0          # GPU delta-stepping bucket width (cost units = mm); large = plain Bellman-Ford sweeps
 
     def __init__(self, **kw):
         for k, v in kw.items():
             if not hasattr(self, k):
                 raise KeyError(k)
             setattr(self, k, v)
+
+
+class Job:
+    __slots__ = ('net', 'roi', 'src', 'tgt', 'plane', 'vblock', 'pres', 'path', 'cost', 'tag', 'osub')
+
+    def __init__(self, net, roi, src, tgt, plane, vblock, pres, tag=None):
+        self.net, self.roi, self.src, self.tgt, self.plane, self.vblock, self.pres = net, roi, src, tgt, plane, \
+            vblock, pres
+        self.path, self.cost, self.tag = None, None, tag
+        self.osub = None          # [ns][h][w] uint8: own previous stamp still in the maps (Jacobi batches)
 
 
 class Router:
@@ -44,20 +61,18 @@ class Router:
         self.hist_trk = np.zeros((M.nr, G.ny, G.nx), np.float32)
         self.hist_via = np.zeros((G.ny, G.nx), np.float32)
         self.routes = defaultdict(list)       # net -> list of paths (int64 state indices)
-        self.stamps = {}                      # net -> list of (array, flat idx)
+        self.stamps = {}                      # net -> list of (array, kind, rc, li, flat idx)
         self.unrouted = {}                    # net -> list of island ids not connected
         self.N = G.nx * G.ny
-        self.via_block = np.zeros((G.ny, G.nx), np.uint8)     # own vias of the net being routed (hole-to-hole)
         self._S = {}
         self.stats = defaultdict(float)
-        # state-layer layout per net: s = li * NV + v; plane = nr * NV
         self.state_layer = np.array([s // M.NV for s in range(M.nr * M.NV)] + [-1], np.int32)
         self.cmat = M.prob.cmat
         self.cell_isl = {}
         for net in M.route_nets:
             d = {}
             for k, a in enumerate(M.attach[net]):
-                for c in (a % (M.nr * M.NV * self.N)).tolist():
+                for c in a.tolist():
                     li = (c // self.N) // M.NV
                     d[li * self.N + c % self.N] = k
             self.cell_isl[net] = d
@@ -67,14 +82,16 @@ class Router:
             if len(cells):
                 jj, ii = cells // G.nx, cells % G.nx
                 self.net_bbox[net] = (int(ii.min()), int(jj.min()), int(ii.max()), int(jj.max()))
+        if hasattr(core, 'attach'):
+            core.attach(self)
 
-    # ------------------------------------------------------------------ search state per net
+    # ------------------------------------------------------------------ search state per net (CPU core)
     def S(self, net):
         if net in self._S:
             return self._S[net]
         M = self.m
         rcs = M.net_rcs[net]
-        own, cnt, hist, keep = [], [], [], []
+        own, cnt, hist = [], [], []
         for s in range(M.nr * M.NV):
             li, v = s // M.NV, s % M.NV
             own.append(M.own_trk[rcs[v], li])
@@ -83,14 +100,17 @@ class Router:
         own.append(None)
         cnt.append(None)
         hist.append(None)
-        factor = np.array([1.0 if s % M.NV == 0 else self.p.neck_factor for s in range(M.nr * M.NV)] + [1.0],
-                          np.float32)
         S = dict(nx=M.grid.nx, ny=M.grid.ny, ns=M.ns, own_p=ptr_array(own, i32p), cnt_p=ptr_array(cnt, i32p),
-                 hist_p=ptr_array(hist, f32p), state_layer=self.state_layer, factor=factor,
+                 hist_p=ptr_array(hist, f32p), state_layer=self.state_layer, factor=self.factor(),
                  own_via=M.own_via[rcs[0]], cnt_via=self.cnt_via[rcs[0]], hist_via=self.hist_via,
                  keep=(own, cnt, hist))
         self._S[net] = S
         return S
+
+    def factor(self):
+        M = self.m
+        return np.array([1.0 if s % M.NV == 0 else self.p.neck_factor for s in range(M.nr * M.NV)] + [1.0],
+                        np.float32)
 
     # ------------------------------------------------------------------ geometry
     def path_geometry(self, net, path):
@@ -102,11 +122,11 @@ class Router:
         if len(path) < 2:
             return segs, vias
         s_arr, c_arr = path // N, path % N
-        run = []
-        run_s = None
+        plane = M.nr * M.NV
+        run, run_s = [], None
 
         def flush():
-            if run_s is not None and run_s < M.nr * M.NV and len(run) >= 2:
+            if run_s is not None and run_s < plane and len(run) >= 2:
                 li, v = run_s // M.NV, run_s % M.NV
                 pts = [run[0]]
                 for k in range(1, len(run) - 1):
@@ -126,7 +146,6 @@ class Router:
                 run.append(ij)
             else:
                 flush()
-                plane = M.nr * M.NV
                 if s == plane or prev_s == plane or (s // M.NV) != (prev_s // M.NV):
                     vias.append(G.xy(*ij))
                 run, run_s = [ij], s
@@ -145,11 +164,16 @@ class Router:
 
     # ------------------------------------------------------------------ stamping
     def stamp(self, net, delta):
+        """Add (+1) or remove (-1) the net's copper in every routing class's count maps (row spans)."""
         M, P, G = self.m, self.m.prob, self.m.grid
+        core = self.core
         if delta < 0:
-            for arr, idx in self.stamps.pop(net, []):
-                arr.reshape(-1)[idx] -= 1
+            for arr, kind, rc, li, sp in self.stamps.pop(net, []):
+                core.span_add(arr, sp, -1)
+                if hasattr(core, 'on_stamp'):
+                    core.on_stamp(kind, rc, li, sp, -1)
             return
+        t0 = time.perf_counter()
         segs, vias = self.net_geometry(net)
         if not segs and not vias:
             self.stamps[net] = []
@@ -163,20 +187,23 @@ class Router:
             for li in range(M.nr):
                 caps = [(x1, y1, x2, y2, w / 2 + c + sw / 2 + MARGIN) for (l, x1, y1, x2, y2, sw) in segs if l == li]
                 caps += [(x, y, x, y, w / 2 + c + vrB + MARGIN) for (x, y) in vias]
-                idx = self.core.capsule_cells(G, np.array(caps))
-                if len(idx):
-                    self.cnt_trk[rc, li].reshape(-1)[idx] += 1
-                    out.append((self.cnt_trk[rc, li], idx))
+                sp = core.capsule_spans(G, np.array(caps))
+                if len(sp):
+                    out.append((self.cnt_trk[rc, li], 't', rc, li, sp))
             caps = [(x1, y1, x2, y2, max(vd / 2 + c, vdr / 2 + hc) + sw / 2 + MARGIN)
                     for (l, x1, y1, x2, y2, sw) in segs]
             caps += [(x, y, x, y, max(vd / 2 + c + vrB, vdr / 2 + vdB + h2h) + MARGIN) for (x, y) in vias]
-            idx = self.core.capsule_cells(G, np.array(caps))
-            if len(idx):
-                self.cnt_via[rc].reshape(-1)[idx] += 1
-                out.append((self.cnt_via[rc], idx))
+            sp = core.capsule_spans(G, np.array(caps))
+            if len(sp):
+                out.append((self.cnt_via[rc], 'v', rc, 0, sp))
+        for arr, kind, rc, li, sp in out:
+            core.span_add(arr, sp, +1)
+            if hasattr(core, 'on_stamp'):
+                core.on_stamp(kind, rc, li, sp, +1)
         self.stamps[net] = out
+        self.stats['stamp_s'] += time.perf_counter() - t0
 
-    # ------------------------------------------------------------------ routing one net
+    # ------------------------------------------------------------------ helpers
     def roi(self, cells, margin):
         G = self.m.grid
         c = cells % self.N
@@ -203,122 +230,228 @@ class Router:
                     out.append((li * M.NV + v) * self.N + c)
         return out
 
-    def search(self, net, roi, src, tgt, pres, plane):
-        t0 = time.perf_counter()
-        ps = self.m.plane_site.get(net) if plane else None
-        path, cost, exp = self.core.search(self.S(net), net, roi, src, tgt, pres, self.p.via_cost, self.p.wchange,
-                                           self.m.grid.g, ps, self.via_block)
-        self.stats['search_s'] += time.perf_counter() - t0
-        self.stats['searches'] += 1
-        self.stats['expanded'] += exp
-        return path
-
-    def block_own_vias(self, net, path, blocked):
-        """Forbid new vias of this net within hole-to-hole distance of the vias on `path` (cells kept in `blocked`)."""
+    def via_block_cells(self, net, vias):
+        """Flat board cells where a new via of `net` would be too close (hole-to-hole) to one of `vias`; the via
+        centres themselves stay free so a path may reuse an existing via."""
         P, G = self.m.prob, self.m.grid
-        _, vias = self.path_geometry(net, path)
         if not vias:
-            return
+            return np.zeros(0, np.int64)
         r = P.nets[net]['via_drill'] + P.rules['hole_to_hole'] + MARGIN
         idx = self.core.capsule_cells(G, np.array([(x, y, x, y, r) for x, y in vias]))
-        # a via exactly on an existing one is not a new hole: leave the centre cells free so paths may reuse them
         centre = [G.ij(x, y) for x, y in vias]
-        idx = idx[~np.isin(idx, [j * G.nx + i for i, j in centre])]
-        self.via_block.reshape(-1)[idx] = 1
-        blocked.append(idx)
+        return idx[~np.isin(idx, [j * G.nx + i for i, j in centre])]
 
-    def route_net(self, net, pres):
-        M = self.m
-        self.stamp(net, -1)
-        self.routes[net] = []
-        blocked = []
-        try:
-            self._route_net(net, pres, blocked)
-        finally:
-            for idx in blocked:
-                self.via_block.reshape(-1)[idx] = 0
-        self.stamp(net, +1)
+    def vblock(self, roi, cells):
+        if len(cells) == 0:
+            return None
+        G = self.m.grid
+        i0, j0, i1, j1 = roi
+        jj, ii = cells // G.nx, cells % G.nx
+        ok = (ii >= i0) & (ii < i1) & (jj >= j0) & (jj < j1)
+        if not ok.any():
+            return None
+        vb = np.zeros((j1 - j0, i1 - i0), np.uint8)
+        vb[jj[ok] - j0, ii[ok] - i0] = 1
+        return vb
 
-    def _route_net(self, net, pres, blocked):
+    def touched_islands(self, net, path, among):
+        M, ci = self.m, self.cell_isl[net]
+        hit = set()
+        for st in path.tolist():
+            s, c = st // self.N, st % self.N
+            if s < M.nr * M.NV:
+                k = ci.get((s // M.NV) * self.N + c)
+                if k is not None and k in among:
+                    hit.add(k)
+        return hit
+
+    # ------------------------------------------------------------------ net programs
+    def program(self, net, pres):
+        if net in self.m.plane_site:
+            return self.prog_plane(net, pres)
+        return self.prog_tree(net, pres)
+
+    def prog_tree(self, net, pres):
         M = self.m
-        isl = M.net_islands[net]
-        att = M.attach[net]
+        isl, att = M.net_islands[net], M.attach[net]
         unrouted = []
-        if net in M.plane_site:
-            conn = [k for k, s in enumerate(isl) if s['plane']]
-            tree = list(np.concatenate([att[k] for k in conn] + [np.zeros(0, np.int64)]).tolist())
-            done = set(conn)
-            ci = self.cell_isl[net]
-            for k, s in enumerate(isl):
-                if k in done:
+        order = sorted(range(len(isl)), key=lambda k: -len(att[k]))
+        start = order[0]
+        tree = list(att[start].tolist())
+        remaining = set(range(len(isl))) - {start}
+        vias = []
+        allc = np.concatenate([att[k] for k in range(len(isl)) if len(att[k])] or [np.zeros(1, np.int64)])
+        bbox_roi = self.roi(allc, self.p.roi_margin)
+        while remaining:
+            tg = [k for k in remaining if len(att[k])]
+            if not tg or not tree:
+                unrouted += sorted(remaining)
+                break
+            tgt = np.concatenate([att[k] for k in tg])
+            src = np.array(tree, np.int64)
+            path = None
+            for roi in (bbox_roi, self.full_roi()):
+                vb = self.vblock(roi, self.via_block_cells(net, vias))
+                jobs = yield [Job(net, roi, src, tgt, False, vb, pres)]
+                path = jobs[0].path
+                if len(path):
+                    break
+            if len(path) == 0:
+                unrouted += sorted(remaining)
+                break
+            self.routes[net].append(path)
+            vias += self.path_geometry(net, path)[1]
+            hit = self.touched_islands(net, path, remaining)
+            if not hit:
+                raise RuntimeError(f'path for net {net} reached no island')
+            for k in hit:
+                remaining.discard(k)
+                tree += att[k].tolist()
+            tree += self.tree_cells(net, path)
+        self._set_unrouted(net, unrouted)
+
+    def prog_plane(self, net, pres):
+        M, G = self.m, self.m.grid
+        isl, att = M.net_islands[net], M.attach[net]
+        done = {k for k, s in enumerate(isl) if s['plane']}
+        tree = list(np.concatenate([att[k] for k in done] + [np.zeros(0, np.int64)]).tolist())
+        unrouted = [k for k in range(len(isl)) if k not in done and len(att[k]) == 0]
+        todo = [k for k in range(len(isl)) if k not in done and len(att[k])]
+        vias = []
+        # rounds: islands whose fan-out regions (+ hole-to-hole reach) are disjoint go together
+        pad = int(np.ceil(0.5 / G.g))
+        rois = {k: self.roi(att[k], self.p.fan_margin) for k in todo}
+        rounds = []
+        for k in todo:
+            a = rois[k]
+            for rd in rounds:
+                if all(a[0] - pad >= b[2] + pad or b[0] - pad >= a[2] + pad or a[1] - pad >= b[3] + pad or
+                       b[1] - pad >= a[3] + pad for b in (rois[q] for q in rd)):
+                    rd.append(k)
+                    break
+            else:
+                rounds.append([k])
+        retry = []
+        for rd in rounds:
+            rd = [k for k in rd if k not in done]
+            if not rd:
+                continue
+            tarr = np.array(tree, np.int64)
+            vbc = self.via_block_cells(net, vias)
+            jobs = yield [Job(net, rois[k], att[k], tarr, True, self.vblock(rois[k], vbc), pres, tag=k) for k in rd]
+            for j in jobs:
+                k = j.tag
+                if len(j.path) == 0:
+                    retry.append(k)
                     continue
-                if len(att[k]) == 0:
-                    unrouted.append(k)
-                    continue
-                path = None
-                tarr = np.array(tree, np.int64)
-                for margin in (self.p.fan_margin, 5.0, None):
-                    roi = self.roi(att[k], margin) if margin else self.full_roi()
-                    path = self.search(net, roi, att[k], tarr, pres, True)
-                    if len(path):
-                        break
-                if len(path) == 0:
-                    unrouted.append(k)
-                    continue
-                self.routes[net].append(path)
-                self.block_own_vias(net, path, blocked)
+                self.routes[net].append(j.path)
+                vias += self.path_geometry(net, j.path)[1]
                 done.add(k)
-                for st in path.tolist():           # islands crossed on the way are connected too
-                    s_, c = st // self.N, st % self.N
-                    if s_ < M.nr * M.NV:
-                        kk = ci.get((s_ // M.NV) * self.N + c)
-                        if kk is not None and kk not in done:
-                            done.add(kk)
-                tree += self.tree_cells(net, path) + att[k].tolist()
-        else:
-            order = sorted(range(len(isl)), key=lambda k: -len(att[k]))
-            start = order[0]
-            connected = {start}
-            tree = list(att[start].tolist())
-            remaining = set(range(len(isl))) - connected
-            bbox_roi = None
-            while remaining:
-                tg = [k for k in remaining if len(att[k])]
-                if not tg or not tree:
-                    unrouted += sorted(remaining)
+                done |= self.touched_islands(net, j.path, set(todo))
+                tree += self.tree_cells(net, j.path) + att[k].tolist()
+        for k in retry:
+            if k in done:
+                continue
+            ok = False
+            for margin in (5.0, None):
+                roi = self.roi(att[k], margin) if margin else self.full_roi()
+                vb = self.vblock(roi, self.via_block_cells(net, vias))
+                jobs = yield [Job(net, roi, att[k], np.array(tree, np.int64), True, vb, pres, tag=k)]
+                if len(jobs[0].path):
+                    path = jobs[0].path
+                    self.routes[net].append(path)
+                    vias += self.path_geometry(net, path)[1]
+                    done.add(k)
+                    done |= self.touched_islands(net, path, set(todo))
+                    tree += self.tree_cells(net, path) + att[k].tolist()
+                    ok = True
                     break
-                tgt = np.concatenate([att[k] for k in tg])
-                if bbox_roi is None:
-                    allc = np.concatenate([att[k] for k in range(len(isl)) if len(att[k])])
-                    bbox_roi = self.roi(allc, self.p.roi_margin)
-                path = self.search(net, bbox_roi, np.array(tree, np.int64), tgt, pres, False)
-                if len(path) == 0:
-                    path = self.search(net, self.full_roi(), np.array(tree, np.int64), tgt, pres, False)
-                if len(path) == 0:
-                    unrouted += sorted(remaining)
-                    break
-                self.routes[net].append(path)
-                self.block_own_vias(net, path, blocked)
-                # every island the path touches is now connected
-                ci = self.cell_isl[net]
-                hit = set()
-                for st in path.tolist():
-                    s, c = st // self.N, st % self.N
-                    if s < M.nr * M.NV:
-                        k = ci.get((s // M.NV) * self.N + c)
-                        if k is not None and k in remaining:
-                            hit.add(k)
-                if not hit:          # should not happen: the target is an attach cell
-                    raise RuntimeError(f'path for net {net} reached no island')
-                for k in hit:
-                    remaining.discard(k)
-                    connected.add(k)
-                    tree += att[k].tolist()
-                tree += self.tree_cells(net, path)
+            if not ok:
+                unrouted.append(k)
+        self._set_unrouted(net, unrouted)
+
+    def _set_unrouted(self, net, unrouted):
         if unrouted:
             self.unrouted[net] = unrouted
         else:
             self.unrouted.pop(net, None)
+
+    # ------------------------------------------------------------------ scheduler
+    def own_sub(self, net, roi):
+        """ROI-local mask of the net's own stamp per state layer (+ via map in the last slot)."""
+        M = self.m
+        i0, j0, i1, j1 = roi
+        out = np.zeros((M.ns, j1 - j0, i1 - i0), np.uint8)
+        rcs = M.net_rcs[net]
+        for arr, kind, rc, li, sp in self.stamps.get(net, []):
+            if kind == 't':
+                for v in range(M.NV):
+                    if rcs[v] == rc:
+                        self.core.spans_mask(sp, roi, out[li * M.NV + v])
+            elif rc == rcs[0]:
+                self.core.spans_mask(sp, roi, out[M.ns - 1])
+        return out
+
+    def route_batch(self, nets, pres):
+        """Gauss-Seidel batch (one net): rip up, route, stamp. Multi-net batch (Jacobi): every net routes against
+        the maps as they were (other nets' previous routes included, its own previous stamp subtracted per job),
+        then all old stamps are replaced by the new routes."""
+        jacobi = len(nets) > 1
+        for net in nets:
+            if not jacobi:
+                self.stamp(net, -1)
+            self.routes[net] = []
+        gens, pending = {}, {}
+        for net in nets:
+            g = self.program(net, pres)
+            try:
+                pending[net] = next(g)
+                gens[net] = g
+            except StopIteration:
+                pass
+        while pending:
+            flat = [j for js in pending.values() for j in js]
+            if jacobi:
+                for j in flat:
+                    if self.stamps.get(j.net):
+                        j.osub = self.own_sub(j.net, j.roi)
+            t0 = time.perf_counter()
+            self.core.run_jobs(self, flat)
+            self.stats['search_s'] += time.perf_counter() - t0
+            self.stats['searches'] += len(flat)
+            self.stats['batches'] += 1
+            nxt = {}
+            for net, js in pending.items():
+                try:
+                    nxt[net] = gens[net].send(js)
+                except StopIteration:
+                    pass
+            pending = nxt
+        for net in nets:
+            if jacobi:
+                self.stamp(net, -1)
+            self.stamp(net, +1)
+
+    def make_batches(self, nets):
+        mode = self.p.batch
+        if mode == 'gs':
+            return [[n] for n in nets]
+        if mode == 'jacobi':
+            return [list(nets)]
+        reach = int(np.ceil((self.p.roi_margin + 3.0) / self.m.grid.g))
+        batches, boxes = [], []
+        for n in nets:
+            b = self.net_bbox.get(n, (0, 0, 0, 0))
+            b = (b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach)
+            for bt, bx in zip(batches, boxes):
+                if all(b[0] > c[2] or c[0] > b[2] or b[1] > c[3] or c[1] > b[3] for c in bx):
+                    bt.append(n)
+                    bx.append(b)
+                    break
+            else:
+                batches.append([n])
+                boxes.append([b])
+        return batches
 
     # ------------------------------------------------------------------ conflicts
     def conflicts(self, net):
@@ -352,10 +485,12 @@ class Router:
         todo = nets
         t_start = time.perf_counter()
         self.history = []
+        bad = {}
         for it in range(p.max_iter):
             t0 = time.perf_counter()
-            for net in todo:
-                self.route_net(net, pres)
+            batches = self.make_batches(todo)
+            for b in batches:
+                self.route_batch(b, pres)
             bad = {}
             for net in nets:
                 c = self.conflicts(net)
@@ -363,10 +498,11 @@ class Router:
                     bad[net] = c
             ncells = sum(len(c) for c in bad.values())
             dt = time.perf_counter() - t0
-            self.history.append(dict(iter=it + 1, routed=len(todo), conflict_nets=len(bad), conflict_cells=ncells,
-                                     unrouted_nets=len(self.unrouted), seconds=dt, pres=pres))
-            self.log(f'iter {it + 1:2d}: rerouted {len(todo):3d} nets, {len(bad):3d} in conflict ({ncells} cells), '
-                     f'{len(self.unrouted)} with unrouted islands, pres {pres:.2f}, {dt:.1f} s')
+            self.history.append(dict(iter=it + 1, routed=len(todo), batches=len(batches), conflict_nets=len(bad),
+                                     conflict_cells=ncells, unrouted_nets=len(self.unrouted), seconds=dt, pres=pres))
+            self.log(f'iter {it + 1:2d}: rerouted {len(todo):3d} nets in {len(batches):3d} batches, {len(bad):3d} in '
+                     f'conflict ({ncells} cells), {len(self.unrouted)} with unrouted islands, pres {pres:.2f}, '
+                     f'{dt:.1f} s')
             if not bad:
                 break
             for net, cells in bad.items():
@@ -375,6 +511,8 @@ class Router:
                         self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
                     else:
                         self.hist_via.reshape(-1)[c[1]] += p.hist_inc
+            if hasattr(self.core, 'on_hist'):
+                self.core.on_hist()
             pres *= p.pres_mult
             todo = [n for n in nets if n in bad]
         self.stats['total_s'] = time.perf_counter() - t_start
