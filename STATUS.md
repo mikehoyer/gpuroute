@@ -122,3 +122,48 @@ Polish costs per search are identical CPU vs GPU; equal-cost ties resolve differ
 here (polish metric 2603 vs 2630). Images: out/img/m5_{bottom,top}.png (CPU | HIP), out/img/m6_*.png (M5 | M6).
 Left in the GPU: in-tile convergence latency (~160 us per step, independent of launches: 13 s negotiation sweeps,
 14 s polish sweeps); the 60 oscillation iterations of two nets (M8's rip-up should end them).
+
+### M7 post-route optimizer (done, options; `tools/bench_m7.sh`)
+Settings: `polish_via_cost=10 polish_wchange=1.0 clean=1` (+ guards and `keep_matched`, on by default);
+`pad_axis=1 pad_approach=0.1` optional. What each does: DESIGN-level notes in the M7 commit (a906eda).
+- via minimisation (polish prices vias at 10 mm), neck-down hysteresis, arm-based branch masks (no acute junctions
+  at vias / path ends / width changes), jog removal + 45-degree chamfers on the grid paths (optimize.py), pad
+  centre-line access (option), guards on every post-route edit (pour split, thermal spokes), length-matched / coupled
+  nets untouched (export `nets[].matched`: ETH0-3, LINE_A-D, USB pairs are pre-routes and never edited).
+- orthogonality: every routed segment is exactly 0/45/90 degrees (grid-octilinear; `off_axis` 0 throughout).
+
+| carrier24 HIP | segments | vias | length (outside pads) | bends 45/90 | acute junct. | jogs (tiny < 0.15) | KiCad new / unconn. (route_pcb rule) |
+|---|---|---|---|---|---|---|---|
+| M6 | 771 | 189 | 1386 (1372) | 379 / 0 | 1 | 21 (4) | 0 / 0 |
+| M7 | 773 | **161** | 1392 (1378) | 433 / 0 | 1 | 28 (6) | 0 / 0 (raw: 1 starved SMD R13.2) |
+| M7 + pad_axis | 918 | 163 | 1625 (1453) | 558 / 0 | 3 | 26 (11) | 0 / 0 (raw 0 / 0) |
+Via minimisation removes 28 signal vias for +0.4 % length; the extra 45-degree bends are the price of staying on one
+layer. pad_axis gives clean centre-line pad entries but +6 % length outside pads and +30 % bends, so it is an
+option, not the default. Most remaining jogs are forced by neighbouring copper (moving them is illegal; that needs
+shoving). Images: out/img/m7_{bottom,top}.png (M6 | M7), out/img/m7_padaxis_*.png.
+
+### M8 rip-up and push-and-shove (partly done)
+Done: negotiation rip-up and retry (`ripup=1`: stuck nets + the nets in their way, stuck first; carrier 83 -> 47
+iterations on HIP, 299 -> 126 on CPU); `local_negotiate` (rip-up and retry with a net held fixed); pour cuts and
+through-hole thermal starvation as negotiation constraints (extra history rounds), `pour_repair` / `pour_bridge`;
+KiCad-accurate fill models (pour connectivity like the ratsnest, thermal spokes along the pad's spoke angle with the
+zones' gap / spoke / min width, higher-priority zones) validated against KiCad on 5 carrier results; own-via
+hole-to-hole conflicts (fixed a latent master bug: two vias of one search too close, KiCad hole_near_hole on /PPS);
+neighbour-aware acceptance of every edit; soft-occupancy mode of the direction-aware search (CPU + GPU, parity
+tested) as the basis of shove trials.
+Not done: the polish shove trials themselves (route a net through others with `pres > 0`, then `local_negotiate`
+the pushed nets) and geometric push of single runs. Reason: the time went into making rip-up safe for the KiCad
+result (it changed the negotiation so that the +5V pour split and thermals starved, which the old guards could not
+see); the building blocks are in place.
+
+| carrier24 HIP, route_pcb settings + M7 + `ripup=1` | wall | segments | vias | length | jogs (tiny) | KiCad new / unconn. |
+|---|---|---|---|---|---|---|
+| M8 | 70 s * | 836 | 163 | 1407 | 31 (6) | 0 / 0 after route_pcb's SMD rule (raw: C15.2 starved SMD) |
+\* an openEMS job (fe_run.py) was on GPU 1 during this run; uncontended M6 wall was 51 s. Images:
+out/img/m8_{bottom,top}.png (M6 | M8). M8 removes more layer hops on the top side; one thick +3V3 F.Cu run now
+crosses the module area diagonally.
+`tools/kicad_check.py`: import + DRC, then route_pcb.py's rule (SMD pads starved of spokes become solid) + DRC.
+
+### Next
+Polish shove trials (above); in-tile directional sweeps on the GPU (in-tile convergence is now the GPU cost);
+smoothing produces jogs that the hard polish cannot always remove (a min-segment-length search would); diff pairs.
