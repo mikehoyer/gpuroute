@@ -24,8 +24,47 @@ def build_cpu():
     src = os.path.join(REPO, 'csrc', 'cpu_core.cpp')
     so = os.path.join(BUILD, 'libgpuroute_cpu.so')
     if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-        subprocess.run(['g++', '-O3', '-march=native', '-std=c++17', '-shared', '-fPIC', '-o', so, src], check=True)
+        # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
+        subprocess.run(['g++', '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC', '-o', so,
+                        src], check=True)
     return so
+
+
+_LIB = None
+
+
+def cpu_lib():
+    """The CPU core library with the model-building entry points declared (shared by Model and CpuCore)."""
+    global _LIB
+    if _LIB is None:
+        L = C.CDLL(build_cpu())
+        L.gr_static_copper.restype = None
+        L.gr_static_copper.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
+                                       f64p, f64p, i32p, C.c_int, f64p, f64p, C.c_double, C.c_double, C.c_double,
+                                       C.c_int, i32p, i32p, i32p, u8p, f64p, f64p, i32p, f64p, i32p, i32p]
+        L.gr_static_holes.restype = None
+        L.gr_static_holes.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
+                                      f64p, f64p, C.c_double, C.c_double, C.c_double, C.c_double, C.c_int, u8p, f64p,
+                                      f64p, i32p, f64p, i32p, i32p]
+        L.gr_region_dist.restype = None
+        L.gr_region_dist.argtypes = [C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, C.c_int, C.c_int, C.c_int,
+                                     i32p, f64p, f64p, u8p, f64p]
+        _LIB = L
+    return _LIB
+
+
+def region_dist(grid, win, region):
+    """geom.poly_region_dist over grid window (i0, j0, i1, j1), in C++: (dist, inside, boundary dist) [h, w]."""
+    i0, j0, i1, j1 = win
+    loops = [np.asarray(region['outer'], np.float64)] + [np.asarray(h, np.float64) for h in region.get('holes', [])]
+    npts = np.array([len(l) for l in loops], np.int32)
+    pts = np.ascontiguousarray(np.concatenate(loops).reshape(-1))
+    sh = (max(0, j1 - j0), max(0, i1 - i0))
+    d, ins, db = np.empty(sh), np.empty(sh, np.uint8), np.empty(sh)
+    if sh[0] and sh[1]:
+        cpu_lib().gr_region_dist(grid.x0, grid.y0, grid.g, i0, j0, i1, j1, len(loops), _ptr(npts, i32p),
+                                 _ptr(pts, f64p), _ptr(d, f64p), _ptr(ins, u8p), _ptr(db, f64p))
+    return d, ins.astype(bool), db
 
 
 class CpuCore:
@@ -37,7 +76,7 @@ class CpuCore:
         if threads > 1:
             from concurrent.futures import ThreadPoolExecutor
             self.pool = ThreadPoolExecutor(threads)      # ctypes releases the GIL during gr_search
-        self.lib = C.CDLL(build_cpu())
+        self.lib = cpu_lib()
         L = self.lib
         L.gr_capsule_cells.restype = C.c_int64
         L.gr_capsule_cells.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, i64p,

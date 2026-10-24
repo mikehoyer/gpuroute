@@ -706,8 +706,7 @@ class Router:
                     continue
                 li = M.rl.index(L)
                 i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer']))
-                X, Y = G.coords(i0, j0, i1, j1)
-                _, ins, _ = geom.poly_region_dist(X, Y, reg)
+                _, ins, _ = M.region_dist((i0, j0, i1, j1), reg)
                 base[li, j0:j1, i0:i1] = np.maximum(base[li, j0:j1, i0:i1], ins * np.float32(p.pour_penalty))
         return base
 
@@ -798,13 +797,18 @@ class Router:
         return out
 
     def lookup_masks(self, pm, states):
+        """Masks of states from {(li, cell): mask} (0xFF where absent), vectorised by a sorted key array."""
         if not pm:
             return None
         M, N = self.m, self.N
         st = np.asarray(states, np.int64)
-        li = (st // N) // M.NV
-        c = st % N
-        return np.fromiter((pm.get((a, b), 0xFF) for a, b in zip(li.tolist(), c.tolist())), np.uint8, len(st))
+        q = ((st // N) // M.NV) * N + st % N
+        keys = np.fromiter((a * N + b for (a, b) in pm.keys()), np.int64, len(pm))
+        vals = np.fromiter(pm.values(), np.uint8, len(pm))
+        o = np.argsort(keys)
+        keys, vals = keys[o], vals[o]
+        pos = np.clip(np.searchsorted(keys, q), 0, len(keys) - 1)
+        return np.where(keys[pos] == q, vals[pos], 0xFF).astype(np.uint8)
 
     def polish_metric(self, net):
         """The polish search's cost of the net's current routes (length x factors + bends + exits + vias)."""

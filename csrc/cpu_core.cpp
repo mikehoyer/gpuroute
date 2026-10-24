@@ -22,6 +22,8 @@
 #include <queue>
 #include <algorithm>
 #include <array>
+#include <thread>
+#include <cstdlib>
 
 extern "C" {
 
@@ -250,6 +252,192 @@ int64_t gr_smooth_run(int nx, const int32_t* own, const int32_t* cnt, int net, i
     if ((int64_t)res.size() > cap) return -1;
     for (size_t k = 0; k < res.size(); ++k) { out[2 * k] = res[k][0]; out[2 * k + 1] = res[k][1]; }
     return (int64_t)res.size();
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Static legality maps (model.py _static_maps), bit-identical to the numpy reference: the same float64 formulas in
+// the same order (the library is built with -ffp-contract=off). Owner merge per cell: -1 free; n = only net n's
+// copper within reach; -2 blocked for all (two nets, netless copper, holes, rule areas).
+static inline void merge_owner1(int32_t& m, int net) {
+    if (net <= 0) { m = -2; return; }
+    m = (m == -1 || m == net) ? net : -2;
+}
+static inline double seg_dist1(double X, double Y, double ax, double ay, double bx, double by) {
+    double dx = bx - ax, dy = by - ay;
+    double L2 = dx * dx + dy * dy;
+    if (L2 <= 0) return std::hypot(X - ax, Y - ay);
+    double t = ((X - ax) * dx + (Y - ay) * dy) / L2;
+    t = std::min(1.0, std::max(0.0, t));
+    return std::hypot(X - (ax + t * dx), Y - (ay + t * dy));
+}
+static inline double boundary_dist1(double X, double Y, const double* p, int n, bool closed) {
+    if (n == 1) return std::hypot(X - p[0], Y - p[1]);
+    double d = INFINITY;
+    int m = (closed && n > 2) ? n : n - 1;
+    for (int i = 0; i < m; ++i) {
+        int j = (i + 1) % n;
+        d = std::min(d, seg_dist1(X, Y, p[2 * i], p[2 * i + 1], p[2 * j], p[2 * j + 1]));
+    }
+    return d;
+}
+static inline bool inside1(double X, double Y, const double* p, int n) {
+    bool in = false;
+    for (int i = 0; i < n; ++i) {
+        double x1 = p[2 * i], y1 = p[2 * i + 1], x2 = p[2 * ((i + 1) % n)], y2 = p[2 * ((i + 1) % n) + 1];
+        if (y1 == y2) continue;
+        bool cond = (Y >= std::min(y1, y2)) && (Y < std::max(y1, y2));
+        double xc = x1 + (Y - y1) * (x2 - x1) / (y2 - y1);
+        if (cond && X < xc) in = !in;
+    }
+    return in;
+}
+static inline double prim_dist1(double X, double Y, const double* p, int n, double r) {
+    double d = boundary_dist1(X, Y, p, n, true);
+    if (n >= 3 && inside1(X, Y, p, n)) d = -d;
+    return d - r;
+}
+struct Win { int i0, j0, i1, j1; };
+static Win window1(int nx, int ny, double x0, double y0, double g, const double* p, int n, double r) {
+    double xmin = INFINITY, ymin = INFINITY, xmax = -INFINITY, ymax = -INFINITY;
+    for (int k = 0; k < n; ++k) {
+        xmin = std::min(xmin, p[2 * k]); xmax = std::max(xmax, p[2 * k]);
+        ymin = std::min(ymin, p[2 * k + 1]); ymax = std::max(ymax, p[2 * k + 1]);
+    }
+    xmin -= r; ymin -= r; xmax += r; ymax += r;
+    Win w;
+    w.i0 = std::max(0, (int)std::floor((xmin - x0) / g));
+    w.j0 = std::max(0, (int)std::floor((ymin - y0) / g));
+    w.i1 = std::min(nx, (int)std::ceil((xmax - x0) / g) + 1);
+    w.j1 = std::min(ny, (int)std::ceil((ymax - y0) / g) + 1);
+    return w;
+}
+
+// Fixed copper. Per item: ili = routable layer index or -1, inet, icsig (clearance signature of its net), iflags bit 0
+// = use the pad matrix cmp (pads, graphics), bit 1 = SMD pad (no via inside), ilc = local clearance, ir = radius,
+// inpts points (x, y) in pts. Per class rc: tr / vr / drr = track, via and drill radius, sig = its signature.
+static int worker_threads() {               // owner rule: at most 8 worker threads on trogdor
+    const char* e = getenv("GPUROUTE_THREADS");
+    int n = e ? atoi(e) : 8;
+    return std::max(1, std::min(8, n));
+}
+
+}  // extern "C"
+template <class F> static void parallel_ranges(int n, F f) {
+    int nt = std::min(worker_threads(), std::max(1, n));
+    if (nt == 1) { f(0, n); return; }
+    std::vector<std::thread> th;
+    for (int t = 0; t < nt; ++t) th.emplace_back(f, n * t / nt, n * (t + 1) / nt);
+    for (auto& x : th) x.join();
+}
+
+extern "C" {
+void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
+                      const double* vr, const double* drr, const int32_t* sig, int nsig, const double* cm,
+                      const double* cmp, double reach, double hc, double margin, int nitem, const int32_t* ili,
+                      const int32_t* inet, const int32_t* icsig, const uint8_t* iflags, const double* ilc,
+                      const double* ir, const int32_t* inpts, const double* pts, int32_t* own_trk, int32_t* own_via) {
+    const int64_t N = (int64_t)nx * ny;
+    // classes are split over the worker threads: each owns the maps of its classes (no shared writes)
+    parallel_ranges(nrc, [&](int rc0, int rc1) {
+        std::vector<double> thr_t(nrc), thr_v(nrc), thr_s(nrc);
+        const double* p = pts;
+        for (int it = 0; it < nitem; ++it) {
+            const int n = inpts[it];
+            const double r = ir[it];
+            Win w = window1(nx, ny, x0, y0, g, p, n, r + reach);
+            const double* cmx = (iflags[it] & 1) ? cmp : cm;
+            double tmax = -INFINITY;
+            for (int rc = rc0; rc < rc1; ++rc) {
+                double cl = std::max(cmx[(int64_t)sig[rc] * nsig + icsig[it]], ilc[it]);
+                thr_t[rc] = tr[rc] + cl + margin;
+                thr_v[rc] = std::max(vr[rc] + cl, drr[rc] + hc) + margin;
+                thr_s[rc] = vr[rc] + margin;
+                tmax = std::max(tmax, std::max(ili[it] >= 0 ? thr_t[rc] : -INFINITY, std::max(thr_v[rc], thr_s[rc])));
+            }
+            for (int j = w.j0; j < w.j1; ++j) {
+                const double Y = y0 + j * g;
+                for (int i = w.i0; i < w.i1; ++i) {
+                    const double X = x0 + i * g;
+                    const double d = prim_dist1(X, Y, p, n, r);
+                    if (!(d < tmax)) continue;
+                    const int64_t c = (int64_t)j * nx + i;
+                    for (int rc = rc0; rc < rc1; ++rc) {
+                        if (ili[it] >= 0 && d < thr_t[rc]) merge_owner1(own_trk[((int64_t)rc * nr + ili[it]) * N + c], inet[it]);
+                        if (d < thr_v[rc]) merge_owner1(own_via[(int64_t)rc * N + c], inet[it]);
+                        if ((iflags[it] & 2) && d < thr_s[rc]) merge_owner1(own_via[(int64_t)rc * N + c], -1);
+                    }
+                }
+            }
+            p += 2 * n;
+        }
+    });
+}
+
+// Drilled holes: hole-to-hole for vias of every class; NPTH (inpth) also keep tracks and vias at max(hc, lc).
+void gr_static_holes(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
+                     const double* vr, const double* drr, double reach, double hc, double h2h, double margin, int nh,
+                     const uint8_t* inpth, const double* ilc, const double* ir, const int32_t* inpts,
+                     const double* pts, int32_t* own_trk, int32_t* own_via) {
+    const int64_t N = (int64_t)nx * ny;
+    parallel_ranges(nrc, [&](int rc0, int rc1) {
+        const double* p = pts;
+        for (int it = 0; it < nh; ++it) {
+            const int n = inpts[it];
+            const double r = ir[it];
+            Win w = window1(nx, ny, x0, y0, g, p, n, r + reach);
+            const double cl = std::max(hc, ilc[it]);
+            for (int j = w.j0; j < w.j1; ++j) {
+                const double Y = y0 + j * g;
+                for (int i = w.i0; i < w.i1; ++i) {
+                    const double X = x0 + i * g;
+                    const double d = prim_dist1(X, Y, p, n, r);
+                    const int64_t c = (int64_t)j * nx + i;
+                    for (int rc = rc0; rc < rc1; ++rc) {
+                        if (d < drr[rc] + h2h + margin) merge_owner1(own_via[(int64_t)rc * N + c], -1);
+                        if (inpth[it]) {
+                            if (d < tr[rc] + cl + margin)
+                                for (int li = 0; li < nr; ++li) merge_owner1(own_trk[((int64_t)rc * nr + li) * N + c], -1);
+                            if (d < vr[rc] + cl + margin) merge_owner1(own_via[(int64_t)rc * N + c], -1);
+                        }
+                    }
+                }
+            }
+            p += 2 * n;
+        }
+    });
+}
+
+// geom.poly_region_dist over a window [i0, i1) x [j0, j1): loops = outer then holes. Out (window row-major):
+// dist (0 inside, else distance to the boundary), inside, boundary distance.
+void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int j1, int nloops, const int32_t* npts,
+                    const double* pts, double* dist, uint8_t* inside, double* dbound) {
+    const int w = i1 - i0;
+    auto rows = [&](int ja, int jb) {
+    for (int j = ja; j < jb; ++j) {
+        const double Y = y0 + j * g;
+        for (int i = i0; i < i1; ++i) {
+            const double X = x0 + i * g;
+            const double* p = pts;
+            bool in = false;
+            double d = INFINITY;
+            for (int L = 0; L < nloops; ++L) {
+                const int n = npts[L];
+                bool li = inside1(X, Y, p, n);
+                double bd = boundary_dist1(X, Y, p, n, true);
+                if (L == 0) { in = li; d = bd; }
+                else { in = in && !li; d = std::min(d, bd); }
+                p += 2 * n;
+            }
+            const int64_t k = (int64_t)(j - j0) * w + (i - i0);
+            dist[k] = in ? 0.0 : d;
+            inside[k] = in;
+            dbound[k] = d;
+        }
+    }
+    };
+    if ((int64_t)(j1 - j0) * w < 200000) rows(j0, j1);
+    else parallel_ranges(j1 - j0, [&](int a, int b) { rows(j0 + a, j0 + b); });
 }
 
 // Add delta over spans (map, j, i0, i1) as written by gr_stamp.

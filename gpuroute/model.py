@@ -89,8 +89,9 @@ def seg_seg(a0, a1, b0, b1):
 
 
 class Model:
-    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print, pour_nets=()):
+    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print, pour_nets=(), native=True):
         self.prob, self.g, self.log = prob, pitch, log
+        self.native = native                          # C++ static maps / region distances (False: numpy reference)
         self.pour_names = set(pour_nets)              # nets whose copper pours on routing layers count as planes
         x0, y0, x1, y1 = prob.outline_bbox()
         self.grid = Grid.around(x0, y0, x1, y1, pitch, pad=0.0)
@@ -255,8 +256,10 @@ class Model:
             X, Y = G.coords(i0, j0, i1, j1)
             return (slice(j0, j1), slice(i0, i1)), X, Y
 
+        if self.native:
+            self._static_native(reach)
         # copper on every layer (vias go through all of them; tracks only on routable ones)
-        for L in P.layer_names:
+        for L in ([] if self.native else P.layer_names):
             li = self.rl.index(L) if L in self.rl else None
             for c in P.copper(L):
                 sl, X, Y = window(c['pts'], c['r'])
@@ -273,7 +276,7 @@ class Model:
                     if c['kind'] == 'pad' and c.get('smd'):
                         merge_owner(self.own_via[rc][sl], d < rv + MARGIN, -1)     # no via in an SMD pad
         # holes: hole-to-hole for vias (any net), NPTH clearance for tracks and vias
-        for h in P.holes():
+        for h in ([] if self.native else P.holes()):
             sl, X, Y = window(h['pts'], h['r'])
             d = geom.prim_dist(X, Y, h['pts'], h['r'])
             for rc in range(nrc):
@@ -288,8 +291,7 @@ class Model:
             for reg in k['outline']:
                 x0, y0, x1, y1 = geom.bbox(reg['outer'], reach)
                 i0, j0, i1, j1 = G.window(x0, y0, x1, y1)
-                X, Y = G.coords(i0, j0, i1, j1)
-                d, _, _ = geom.poly_region_dist(X, Y, reg)
+                d, _, _ = self.region_dist((i0, j0, i1, j1), reg)
                 sl = (slice(j0, j1), slice(i0, i1))
                 for rc in range(nrc):
                     if k['no_tracks']:
@@ -299,11 +301,10 @@ class Model:
                     if k['no_vias']:
                         merge_owner(self.own_via[rc][sl], d < self.rc_via_r(rc) + MARGIN, -1)
         # board outline: inside, and edge clearance from every outline/cutout edge
-        X, Y = G.coords(0, 0, G.nx, G.ny)
         inside = np.zeros((G.ny, G.nx), bool)
         dedge = np.full((G.ny, G.nx), np.inf)
         for reg in P.d['outline']:
-            _, ins, db = geom.poly_region_dist(X, Y, reg)
+            _, ins, db = self.region_dist((0, 0, G.nx, G.ny), reg)
             inside |= ins
             dedge = np.minimum(dedge, db)
         ec = R['edge_clearance']
@@ -312,6 +313,59 @@ class Model:
                 merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN + EDGE_GRID), -1)
             merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + ec + MARGIN + EDGE_GRID), -1)
         self.inside = inside
+
+    def region_dist(self, win, reg):
+        if self.native:
+            from .core import region_dist
+            return region_dist(self.grid, win, reg)
+        X, Y = self.grid.coords(*win)
+        return geom.poly_region_dist(X, Y, reg)
+
+    def _static_native(self, reach):
+        """Copper and hole obstacles in C++ (gr_static_copper / gr_static_holes, identical to the loops below)."""
+        from .core import cpu_lib, _ptr, i32p, f64p, u8p
+        P, G, R = self.prob, self.grid, self.prob.rules
+        nrc = len(self.rcs)
+        tr = np.array([self.rc_track_r(r) for r in range(nrc)])
+        vr = np.array([self.rc_via_r(r) for r in range(nrc)])
+        dr = np.array([self.rc_drill_r(r) for r in range(nrc)])
+        sig = np.array([k[0] for k in self.rcs], np.int32)
+        cm = np.ascontiguousarray(P.cmat, np.float64)
+        cmp_ = np.ascontiguousarray(P.cmat_pad, np.float64)
+        li_, net_, cs_, fl_, lc_, r_, np_, pts = [], [], [], [], [], [], [], []
+        for L in P.layer_names:
+            li = self.rl.index(L) if L in self.rl else -1
+            for c in P.copper(L):
+                q = np.asarray(c['pts'], np.float64).reshape(-1, 2)
+                li_.append(li)
+                net_.append(c['net'])
+                cs_.append(P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0)
+                fl_.append((1 if c['kind'] in ('pad', 'graphic') else 0) | (2 if (c['kind'] == 'pad' and c.get('smd')) else 0))
+                lc_.append(c['lc'])
+                r_.append(c['r'])
+                np_.append(len(q))
+                pts.append(q)
+        L_ = cpu_lib()
+        a = [np.ascontiguousarray(x, t) for x, t in ((li_, np.int32), (net_, np.int32), (cs_, np.int32),
+                                                     (fl_, np.uint8), (lc_, np.float64), (r_, np.float64),
+                                                     (np_, np.int32))]
+        pa = np.ascontiguousarray(np.concatenate(pts).reshape(-1) if pts else np.zeros(2))
+        L_.gr_static_copper(G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
+                            _ptr(sig, i32p), cm.shape[0], _ptr(cm, f64p), _ptr(cmp_, f64p), reach,
+                            R['hole_clearance'], MARGIN, len(li_), _ptr(a[0], i32p), _ptr(a[1], i32p),
+                            _ptr(a[2], i32p), _ptr(a[3], u8p), _ptr(a[4], f64p), _ptr(a[5], f64p), _ptr(a[6], i32p),
+                            _ptr(pa, f64p), _ptr(self.own_trk, i32p), _ptr(self.own_via, i32p))
+        hs = P.holes()
+        npth = np.array([h['kind'] == 'npth' for h in hs], np.uint8)
+        hlc = np.array([h['lc'] for h in hs], np.float64)
+        hr = np.array([h['r'] for h in hs], np.float64)
+        hq = [np.asarray(h['pts'], np.float64).reshape(-1, 2) for h in hs]
+        hn = np.array([len(q) for q in hq], np.int32)
+        hp = np.ascontiguousarray(np.concatenate(hq).reshape(-1) if hq else np.zeros(2))
+        L_.gr_static_holes(G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
+                           reach, R['hole_clearance'], R['hole_to_hole'], MARGIN, len(hs), _ptr(npth, u8p),
+                           _ptr(hlc, f64p), _ptr(hr, f64p), _ptr(hn, i32p), _ptr(hp, f64p), _ptr(self.own_trk, i32p),
+                           _ptr(self.own_via, i32p))
 
     # ------------------------------------------------------------------ planes
     def _plane_sites(self):
@@ -330,8 +384,7 @@ class Model:
                 pour = L in self.pour_layers.get(net, ())
                 bit = (2 << self.rl.index(L)) if pour else 1
                 i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer']))
-                X, Y = G.coords(i0, j0, i1, j1)
-                _, ins, db = geom.poly_region_dist(X, Y, reg)
+                _, ins, db = self.region_dist((i0, j0, i1, j1), reg)
                 ok = ins & (db >= (rt + 0.4 if pour else rv + 0.25))
                 m[j0:j1, i0:i1] |= np.where(ok, bit, 0).astype(np.uint8)
             # rule areas that forbid pour (on any layer: conservative)
@@ -340,8 +393,7 @@ class Model:
                     continue
                 for reg in k['outline']:
                     i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer'], rv + 0.3))
-                    X, Y = G.coords(i0, j0, i1, j1)
-                    d, _, _ = geom.poly_region_dist(X, Y, reg)
+                    d, _, _ = self.region_dist((i0, j0, i1, j1), reg)
                     m[j0:j1, i0:i1] *= (d >= rv + 0.25)
             self.plane_site[net] = m
 
