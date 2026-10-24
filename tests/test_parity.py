@@ -3,6 +3,7 @@
 congestion and history maps (synthetic test state, not a routing result).
 
     GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 tests/test_parity.py problem.json [--pitch 0.05] [--jobs 200]
+        [--backend cuda|hip]      (trogdor: HIP_VISIBLE_DEVICES=1 ... --backend hip)
 
 Checks per job: both find a path or neither; equal cost (relative 1e-4); the GPU path is a valid chain from a source to
 a target whose cost, recomputed in Python from the cost contract, equals the reported cost.
@@ -17,7 +18,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gpuroute.core import CpuCore  # noqa: E402
-from gpuroute.cuda import CudaCore  # noqa: E402
+from gpuroute.gpu import GpuCore  # noqa: E402
 from gpuroute.model import Model  # noqa: E402
 from gpuroute.problem import Problem  # noqa: E402
 from gpuroute.router import Job, Params, Router  # noqa: E402
@@ -95,6 +96,7 @@ def main():
     ap.add_argument('--pitch', type=float, default=0.05)
     ap.add_argument('--jobs', type=int, default=200)
     ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--backend', default='cuda', choices=('cuda', 'hip'))
     ap.add_argument('--skip-net', action='append', default=['GND'])
     ap.add_argument('--pour-net', action='append', default=[], help='net whose routing-layer pour is a plane')
     ap.add_argument('--pref', default='h,v', help="per-layer preferred direction (exercises the direction factors)")
@@ -103,7 +105,8 @@ def main():
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     M = Model(Problem(a.problem), a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
-    gpu = CudaCore()
+    gpu = GpuCore(a.backend)
+    print(f'{a.backend}: {gpu.device}')
     R = Router(M, gpu, Params(pref=a.pref, wrong_way=a.wrong_way, diag_cost=a.diag_cost))
     cpu = CpuCore()
     # random congestion / history (sparse blobs), mirrored to the device

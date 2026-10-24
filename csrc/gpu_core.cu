@@ -1,4 +1,5 @@
-// gpuroute CUDA core (C ABI via ctypes). Same cost model as cpu_core.cpp (see the header comment there).
+// gpuroute GPU core (C ABI via ctypes), one source for CUDA (nvcc) and HIP/ROCm (hipcc) through gpu_runtime.h.
+// Same cost model as cpu_core.cpp (see the header comment there).
 //
 // Batched shortest-path search: every job (one connection search in its ROI) owns a packed state array
 // st[s][y][x] = (float_bits(dist) << 32) | parent, parent = local state index of the predecessor (0xffffffff =
@@ -14,17 +15,17 @@
 #include <cmath>
 #include <vector>
 #include <chrono>
-#include <cuda_runtime.h>
+#include "gpu_runtime.h"
 
 #define NSMAX 8
 #define T 16
 
-#define CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { \
-    fprintf(stderr, "CUDA %s at %s:%d\n", cudaGetErrorString(e), __FILE__, __LINE__); return -100; } } while (0)
+#define CK(x) do { gpuError_t e = (x); if (e != gpuSuccess) { \
+    fprintf(stderr, GPU_BACKEND_NAME " %s at %s:%d\n", gpuGetErrorString(e), __FILE__, __LINE__); return -100; } } while (0)
 
 typedef unsigned long long u64;
 
-struct Job {                       // must match gpuroute/cuda.py
+struct Job {                       // must match gpuroute/gpu.py
     int32_t i0, j0, w, h;          // ROI on the board grid
     int32_t net, ns, tiles_x, tiles_y;
     int64_t own_off[NSMAX];        // element offsets into own_trk / cnt_trk (-1 = plane state)
@@ -76,9 +77,9 @@ static Dev D;
 
 template <class P> static int grow(P*& p, size_t& cap, size_t need) {
     if (need <= cap) return 0;
-    if (p) cudaFree(p);
+    if (p) (void)gpuFree(p);
     size_t n = need + need / 2 + 1024;
-    if (cudaMalloc((void**)&p, n * sizeof(P)) != cudaSuccess) { p = nullptr; cap = 0; return -1; }
+    if (gpuMalloc((void**)&p, n * sizeof(P)) != gpuSuccess) { p = nullptr; cap = 0; return -1; }
     cap = n;
     return 0;
 }
@@ -360,26 +361,45 @@ extern "C" {
 
 int grc_version() { return 1; }
 
+const char* grc_backend() { return GPU_BACKEND_NAME; }
+
+int grc_device_count() {
+    int n = 0;
+    if (gpuGetDeviceCount(&n) != gpuSuccess) return 0;
+    return n;
+}
+
+// select the device (index among the visible ones) before grc_init
+int grc_set_device(int dev) {
+    CK(gpuSetDevice(dev));
+    return 0;
+}
+
 int grc_device_info(char* buf, int n) {
-    cudaDeviceProp p;
-    CK(cudaGetDeviceProperties(&p, 0));
-    snprintf(buf, n, "%s sm_%d%d %zu MB", p.name, p.major, p.minor, p.totalGlobalMem >> 20);
+    gpuDeviceProp_t p;
+    int dev = 0;
+    CK(gpuGetDevice(&dev));
+    CK(gpuGetDeviceProperties(&p, dev));
+    char arch[64];
+    GPU_ARCH_NAME(p, arch, sizeof arch);
+    snprintf(buf, n, "%s %s %zu MB (%s device %d, PCI %02x:%02x)", p.name, arch, (size_t)(p.totalGlobalMem >> 20),
+             GPU_BACKEND_NAME, dev, p.pciBusID, p.pciDeviceID);
     return 0;
 }
 
 int grc_init(int nx, int ny, const int32_t* own_trk, size_t n_trk, const int32_t* own_via, size_t n_via,
              size_t n_hist, const uint8_t* plane, size_t n_plane) {
     D.nx = nx; D.ny = ny; D.n_trk = n_trk; D.n_via = n_via; D.n_hist = n_hist; D.n_plane = n_plane;
-    CK(cudaMalloc(&D.own_trk, n_trk * 4)); CK(cudaMalloc(&D.cnt_trk, n_trk * 4));
-    CK(cudaMalloc(&D.own_via, n_via * 4)); CK(cudaMalloc(&D.cnt_via, n_via * 4));
-    CK(cudaMalloc(&D.hist_trk, n_hist * 4)); CK(cudaMalloc(&D.hist_via, (size_t)nx * ny * 4));
-    CK(cudaMalloc(&D.plane, n_plane ? n_plane : 1));
-    CK(cudaMemcpy(D.own_trk, own_trk, n_trk * 4, cudaMemcpyHostToDevice));
-    CK(cudaMemcpy(D.own_via, own_via, n_via * 4, cudaMemcpyHostToDevice));
-    if (n_plane) CK(cudaMemcpy(D.plane, plane, n_plane, cudaMemcpyHostToDevice));
-    CK(cudaMemset(D.cnt_trk, 0, n_trk * 4)); CK(cudaMemset(D.cnt_via, 0, n_via * 4));
-    CK(cudaMemset(D.hist_trk, 0, n_hist * 4)); CK(cudaMemset(D.hist_via, 0, (size_t)nx * ny * 4));
-    CK(cudaMalloc(&D.nact, 4));
+    CK(gpuMalloc(&D.own_trk, n_trk * 4)); CK(gpuMalloc(&D.cnt_trk, n_trk * 4));
+    CK(gpuMalloc(&D.own_via, n_via * 4)); CK(gpuMalloc(&D.cnt_via, n_via * 4));
+    CK(gpuMalloc(&D.hist_trk, n_hist * 4)); CK(gpuMalloc(&D.hist_via, (size_t)nx * ny * 4));
+    CK(gpuMalloc(&D.plane, n_plane ? n_plane : 1));
+    CK(gpuMemcpy(D.own_trk, own_trk, n_trk * 4, gpuMemcpyHostToDevice));
+    CK(gpuMemcpy(D.own_via, own_via, n_via * 4, gpuMemcpyHostToDevice));
+    if (n_plane) CK(gpuMemcpy(D.plane, plane, n_plane, gpuMemcpyHostToDevice));
+    CK(gpuMemset(D.cnt_trk, 0, n_trk * 4)); CK(gpuMemset(D.cnt_via, 0, n_via * 4));
+    CK(gpuMemset(D.hist_trk, 0, n_hist * 4)); CK(gpuMemset(D.hist_via, 0, (size_t)nx * ny * 4));
+    CK(gpuMalloc(&D.nact, 4));
     return 0;
 }
 
@@ -387,36 +407,36 @@ int grc_init(int nx, int ny, const int32_t* own_trk, size_t n_trk, const int32_t
 int grc_scatter_add(int which, const int64_t* idx, int64_t n, int32_t delta) {
     if (n <= 0) return 0;
     if (grow(D.idx, D.idx_cap, (size_t)n)) return -1;
-    CK(cudaMemcpy(D.idx, idx, n * 8, cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.idx, idx, n * 8, gpuMemcpyHostToDevice));
     k_scatter_add<<<(unsigned)((n + 255) / 256), 256>>>(which == 0 ? D.cnt_trk : D.cnt_via, D.idx, n, delta);
-    CK(cudaGetLastError());
+    CK(gpuGetLastError());
     return 0;
 }
 
 int grc_span_add(int which, int64_t off, int nx, const int32_t* spans, int64_t n, int32_t delta) {
     if (n <= 0) return 0;
     if (grow(D.spans, D.spans_cap, (size_t)n * 3)) return -1;
-    CK(cudaMemcpy(D.spans, spans, n * 12, cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.spans, spans, n * 12, gpuMemcpyHostToDevice));
     k_span_add<<<(unsigned)n, 64>>>(which == 0 ? D.cnt_trk : D.cnt_via, off, nx, D.spans, n, delta);
-    CK(cudaGetLastError());
+    CK(gpuGetLastError());
     return 0;
 }
 
 int grc_upload_hist(const float* hist_trk, const float* hist_via) {
-    CK(cudaMemcpy(D.hist_trk, hist_trk, D.n_hist * 4, cudaMemcpyHostToDevice));
-    CK(cudaMemcpy(D.hist_via, hist_via, (size_t)D.nx * D.ny * 4, cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.hist_trk, hist_trk, D.n_hist * 4, gpuMemcpyHostToDevice));
+    CK(gpuMemcpy(D.hist_via, hist_via, (size_t)D.nx * D.ny * 4, gpuMemcpyHostToDevice));
     return 0;
 }
 
 int grc_upload_counts(const int32_t* cnt_trk, const int32_t* cnt_via) {
-    CK(cudaMemcpy(D.cnt_trk, cnt_trk, D.n_trk * 4, cudaMemcpyHostToDevice));
-    CK(cudaMemcpy(D.cnt_via, cnt_via, D.n_via * 4, cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.cnt_trk, cnt_trk, D.n_trk * 4, gpuMemcpyHostToDevice));
+    CK(gpuMemcpy(D.cnt_via, cnt_via, D.n_via * 4, gpuMemcpyHostToDevice));
     return 0;
 }
 
 int grc_download_counts(int32_t* cnt_trk, int32_t* cnt_via) {
-    CK(cudaMemcpy(cnt_trk, D.cnt_trk, D.n_trk * 4, cudaMemcpyDeviceToHost));
-    CK(cudaMemcpy(cnt_via, D.cnt_via, D.n_via * 4, cudaMemcpyDeviceToHost));
+    CK(gpuMemcpy(cnt_trk, D.cnt_trk, D.n_trk * 4, gpuMemcpyDeviceToHost));
+    CK(gpuMemcpy(cnt_via, D.cnt_via, D.n_via * 4, gpuMemcpyDeviceToHost));
     return 0;
 }
 
@@ -442,41 +462,41 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
     if (vb_total > 0 && grow(D.vb, D.vb_cap, (size_t)vb_total)) return -1;
     if (os_total > 0) {
         if (grow(D.osub, D.osub_cap, (size_t)os_total)) return -1;
-        CK(cudaMemcpy(D.osub, osub, os_total, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.osub, osub, os_total, gpuMemcpyHostToDevice));
     }
-    CK(cudaMemcpy(D.jobs, jobs, njobs * sizeof(Job), cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.jobs, jobs, njobs * sizeof(Job), gpuMemcpyHostToDevice));
     k_fill<<<(unsigned)((st_total + 255) / 256), 256>>>(D.st, (size_t)st_total, INF_PACK);
-    CK(cudaMemset(D.tgt, 0, st_total));
+    CK(gpuMemset(D.tgt, 0, st_total));
     {
         std::vector<uint32_t> kinf(tile_total, KINF);
-        CK(cudaMemcpy(D.tkey, kinf.data(), tile_total * 4, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.tkey, kinf.data(), tile_total * 4, gpuMemcpyHostToDevice));
         std::vector<float> th(njobs, delta);
-        CK(cudaMemcpy(D.thr, th.data(), njobs * 4, cudaMemcpyHostToDevice));
-        CK(cudaMemset(D.jact, 0, njobs * 4));
+        CK(gpuMemcpy(D.thr, th.data(), njobs * 4, gpuMemcpyHostToDevice));
+        CK(gpuMemset(D.jact, 0, njobs * 4));
         std::vector<uint32_t> jm(njobs, KINF);
-        CK(cudaMemcpy(D.jmin, jm.data(), njobs * 4, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.jmin, jm.data(), njobs * 4, gpuMemcpyHostToDevice));
     }
     std::vector<u64> binit(njobs, INF_PACK);
-    CK(cudaMemcpy(D.best, binit.data(), njobs * 8, cudaMemcpyHostToDevice));
-    if (vb_total > 0) CK(cudaMemcpy(D.vb, vblock, vb_total, cudaMemcpyHostToDevice));
+    CK(gpuMemcpy(D.best, binit.data(), njobs * 8, gpuMemcpyHostToDevice));
+    if (vb_total > 0) CK(gpuMemcpy(D.vb, vblock, vb_total, gpuMemcpyHostToDevice));
     int64_t nidx = std::max(nsrc, std::max(ntgt, ninit));
     if (grow(D.idx, D.idx_cap, (size_t)nidx + 1)) return -1;
     if (ntgt) {
-        CK(cudaMemcpy(D.idx, tgt_idx, ntgt * 8, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.idx, tgt_idx, ntgt * 8, gpuMemcpyHostToDevice));
         k_set_u8<<<(unsigned)((ntgt + 255) / 256), 256>>>(D.tgt, D.idx, ntgt);
     }
     if (nsrc) {
         if (grow(D.sjob, D.sjob_cap, (size_t)nsrc)) return -1;
-        CK(cudaMemcpy(D.idx, src_idx, nsrc * 8, cudaMemcpyHostToDevice));
-        CK(cudaMemcpy(D.sjob, src_job, nsrc * 4, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.idx, src_idx, nsrc * 8, gpuMemcpyHostToDevice));
+        CK(gpuMemcpy(D.sjob, src_job, nsrc * 4, gpuMemcpyHostToDevice));
         k_init_src<<<(unsigned)((nsrc + 255) / 256), 256>>>(D.st, D.idx, D.sjob, nsrc, D.tgt, D.jobs, D.best);
     }
     if (ninit) {
-        CK(cudaMemcpy(D.idx, init_tiles, ninit * 8, cudaMemcpyHostToDevice));
+        CK(gpuMemcpy(D.idx, init_tiles, ninit * 8, gpuMemcpyHostToDevice));
         k_set_key0<<<(unsigned)((ninit + 255) / 256), 256>>>(D.tkey, D.idx, ninit);
     }
     if (grow(D.act, D.act_cap, (size_t)2 * tile_total + 2)) return -1;
-    CK(cudaDeviceSynchronize());
+    CK(gpuDeviceSynchronize());
     double t_b = now();
     int64_t sweeps = 0, relax = 0;
     int maxtiles = 0;
@@ -484,11 +504,11 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
     // device-side sweep loop: K (compact, relax) steps per host check; step k counts into counts[k]
     const int K = 8, MAXSTEPS = 1 << 16;
     if (grow(D.counts, D.counts_cap, (size_t)MAXSTEPS)) return -1;
-    CK(cudaMemset(D.counts, 0, MAXSTEPS * 4));
+    CK(gpuMemset(D.counts, 0, MAXSTEPS * 4));
     if (D.rgrid_max == 0) {                 // resident relax blocks on this device (grid-stride beyond that)
         int sms = 0, per = 0;
-        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, 0);
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, k_relax, T * T, 0);
+        { int dv = 0; (void)gpuGetDevice(&dv); (void)gpuDeviceGetAttribute(&sms, gpuDevAttrMultiProcessorCount, dv); }
+        (void)gpuOccupancyMaxActiveBlocksPerMultiprocessor(&per, k_relax, T * T, 0);
         D.rgrid_max = std::max(1, sms * std::max(1, per));
     }
     int rgrid = (int)std::min<int64_t>(tile_total, D.rgrid_max);
@@ -503,23 +523,23 @@ int grc_search_batch(int njobs, const Job* jobs, int64_t st_total, int64_t tile_
                                       D.osub);
             k_thresh<<<(njobs + 127) / 128, 128>>>(njobs, D.thr, D.jact, D.jmin, delta, D.counts + step);
         }
-        CK(cudaGetLastError());
+        CK(gpuGetLastError());
         int32_t na = 0;
-        CK(cudaMemcpy(&na, D.counts + step - 1, 4, cudaMemcpyDeviceToHost));
+        CK(gpuMemcpy(&na, D.counts + step - 1, 4, gpuMemcpyDeviceToHost));
         if (na == 0) break;
     }
     {
         std::vector<int32_t> cnt(step);
-        CK(cudaMemcpy(cnt.data(), D.counts, step * 4, cudaMemcpyDeviceToHost));
+        CK(gpuMemcpy(cnt.data(), D.counts, step * 4, gpuMemcpyDeviceToHost));
         for (int k = 0; k < step; ++k) { if (cnt[k]) ++sweeps; relax += cnt[k]; }
     }
     double t_c = now();
     k_paths<<<(njobs + 63) / 64, 64>>>(D.jobs, njobs, D.st, D.best, D.path, cap, D.plen, D.nx, D.ny);
-    CK(cudaGetLastError());
-    CK(cudaMemcpy(plen_out, D.plen, njobs * 4, cudaMemcpyDeviceToHost));
-    CK(cudaMemcpy(path_out, D.path, (size_t)njobs * cap * 8, cudaMemcpyDeviceToHost));
+    CK(gpuGetLastError());
+    CK(gpuMemcpy(plen_out, D.plen, njobs * 4, gpuMemcpyDeviceToHost));
+    CK(gpuMemcpy(path_out, D.path, (size_t)njobs * cap * 8, gpuMemcpyDeviceToHost));
     std::vector<u64> b(njobs);
-    CK(cudaMemcpy(b.data(), D.best, njobs * 8, cudaMemcpyDeviceToHost));
+    CK(gpuMemcpy(b.data(), D.best, njobs * 8, gpuMemcpyDeviceToHost));
     for (int k = 0; k < njobs; ++k) { uint32_t hi = (uint32_t)(b[k] >> 32); float f; memcpy(&f, &hi, 4); best_out[k] = f; }
     double t_d = now();
     stats[0] = sweeps; stats[1] = relax;
