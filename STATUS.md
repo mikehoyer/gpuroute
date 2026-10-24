@@ -49,6 +49,21 @@ CPU 8 threads ~= 1 thread: Gauss-Seidel gives one search at a time except plane 
    (clearance 0.000); LINE_D pair gap 0.063 mm; isolation 0.30 mm vs 2.0 mm required in 6 places; 0.45 mm vias vs
    the 0.5 mm fab rule (8); PTH annular 0.15 vs 0.25 (24).
 
+## 24 Oct 2026: clean routing (adsb-receiver carrier, DESIGN rev 2)
+New params (defaults keep the old behaviour): `pref` ('-'), `wrong_way` (1.0), `diag_cost` (1.0), `polish` (0),
+`polish_passes` (2), `b45` (0.5), `b90` (1.5), `bexit` (0.5), `polish_margin` (3.0 mm), `pour_penalty` (0.0); CLI
+`--pour-net NAME` (repeatable). Carrier settings (hw/carrier/tools/route_pcb.py): pref=-,v wrong_way=1.3
+diag_cost=1.6 pour_penalty=3.0 --pour-net /+5V via_cost=2.0 b45=0.8 b90=2.0 bexit=0.8 polish=1 polish_passes=3.
+Result on the 24 Oct carrier (different pre-routes, so not comparable 1:1 with the table above): 0 unrouted,
+0 conflicts, KiCad DRC 0 / 0 after route_pcb; ~760 router tracks, ~185 vias, ~1300 mm. Polish takes ~4 min on
+claudette's CPU (one thread, 1.4k searches, ~350 M states): now the wall-time bottleneck.
+Tests: test_parity (direction factors on, pour net on) 0 failures, worst 8e-7; test_capsule, test_export_fp_clearance,
+m0_roundtrip pass.
+Known limits: no bend cost in the GPU negotiation (topology is set without it; the polish only improves one net at
+a time against fixed others); polish is single-threaded CPU; pours are only seen as planes for `--pour-net` nets,
+other signal-layer pours are invisible to the router (it can cut them); KiCad's diff-pair coupling test calls
+segments parallel only within 1 nm, so exact 45-degree geometry can create false 'coupled' pairs far apart.
+
 ## Next
 Move smoothing/stamping/bookkeeping to C++ (Python is ~2/3 of GPU wall time); in-tile directional sweeps on the GPU;
 starved-thermal avoidance (keep spoke corridors of pour-connected pads free); diff pairs (M4); more boards

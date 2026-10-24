@@ -20,6 +20,7 @@ class JobC(C.Structure):
                 ('net', C.c_int32), ('ns', C.c_int32), ('tiles_x', C.c_int32), ('tiles_y', C.c_int32),
                 ('own_off', C.c_int64 * NSMAX), ('cnt_off', C.c_int64 * NSMAX), ('hist_off', C.c_int64 * NSMAX),
                 ('state_layer', C.c_int32 * NSMAX), ('factor', C.c_float * NSMAX),
+                ('dirf', (C.c_float * 3) * NSMAX),
                 ('own_via_off', C.c_int64), ('cnt_via_off', C.c_int64), ('plane_off', C.c_int64),
                 ('vblock_off', C.c_int64), ('st_off', C.c_int64), ('tgt_off', C.c_int64), ('tile_off', C.c_int64),
                 ('pres', C.c_float), ('via_cost', C.c_float), ('wchange', C.c_float), ('g', C.c_float),
@@ -120,6 +121,7 @@ class CudaCore:
         _t0 = _t.perf_counter()
         ns = M.ns
         factor = router.factor()
+        dirf = router.dirf()
         arr = (JobC * len(gpu))()
         srcs, sjob, tgts, inits, vbs, oss = [], [], [], [], [], []
         st_off = tile_off = vb_off = os_off = 0
@@ -153,6 +155,8 @@ class CudaCore:
                     J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1
                     J.state_layer[s] = -1
                 J.factor[s] = factor[s]
+                for c_ in range(3):
+                    J.dirf[s][c_] = dirf[s, c_]
             J.own_via_off = J.cnt_via_off = rcs[0] * N
             J.plane_off = self.plane_idx[j.net] * N if (j.plane and j.net in self.plane_idx) else -1
             if j.vblock is not None:

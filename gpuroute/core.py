@@ -51,10 +51,40 @@ class CpuCore:
         L.gr_span_add.argtypes = [i32p, C.c_int, i32p, C.c_int64, C.c_int32]
         L.gr_search.restype = C.c_int
         L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
-                                i32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
+                                i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
                                 C.c_int, C.c_float, C.c_float, C.c_float, C.c_float,
                                 C.c_int, C.c_int, C.c_int, C.c_int, i32p,
                                 C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p]
+
+        L.gr_search_dir.restype = C.c_int
+        L.gr_search_dir.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
+                                    i32p, f32p, f32p, i32p, i32p, u8p, u8p,
+                                    C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float,
+                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p,
+                                    C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p]
+
+    def search_dir(self, S, net, roi, src, tgt, via_cost, wchange, g, b45, b90, bexit, plane_site=None,
+                   via_block=None, tbox=None, smask=None, tmask=None):
+        """Direction-aware search (polish pass, hard occupancy). Returns (path int64[], cost, expanded)."""
+        src = np.ascontiguousarray(src, np.int64)
+        tgt = np.ascontiguousarray(tgt, np.int64)
+        smask = np.ascontiguousarray(smask, np.uint8) if smask is not None else None
+        tmask = np.ascontiguousarray(tmask, np.uint8) if tmask is not None else None
+        i0, j0, i1, j1 = roi
+        cap = max(4096, 8 * ((i1 - i0) + (j1 - j0)))
+        out = np.zeros(2, np.float64)
+        while True:
+            path = np.empty(cap, np.int64)
+            n = self.lib.gr_search_dir(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
+                                       _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
+                                       _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(plane_site, u8p),
+                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit,
+                                       i0, j0, i1, j1, _ptr(tbox, i32p), len(src), _ptr(src, i64p), _ptr(smask, u8p),
+                                       len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap,
+                                       _ptr(out, f64p))
+            if n >= 0:
+                return path[:n][::-1].copy(), float(out[0]), int(out[1])
+            cap *= 4
 
     def capsule_cells(self, grid, caps):
         caps = np.ascontiguousarray(caps, dtype=np.float64).reshape(-1, 5)
@@ -103,7 +133,7 @@ class CpuCore:
         while True:
             path = np.empty(cap, np.int64)
             n = self.lib.gr_search(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
-                                   _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p),
+                                   _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                    _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(S['hist_via'], f32p),
                                    _ptr(plane_site, u8p), _ptr(via_block, u8p), _ptr(own_sub, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
                                    _ptr(tbox, i32p),

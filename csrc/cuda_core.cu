@@ -32,6 +32,7 @@ struct Job {                       // must match gpuroute/cuda.py
     int64_t hist_off[NSMAX];       // into hist_trk
     int32_t state_layer[NSMAX];
     float factor[NSMAX];
+    float dirf[NSMAX][3];          // per-state direction factor: along x, along y, diagonal (>= 1)
     int64_t own_via_off, cnt_via_off;
     int64_t plane_off;             // into plane_site, -1 = none
     int64_t vblock_off;            // into the per-batch via-block pool (w*h bytes), -1 = none
@@ -218,6 +219,7 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
     __syncthreads();
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const float g = J.g, gd = J.g * 1.41421356f;
+    const int dcls[8] = {0, 0, 1, 1, 2, 2, 2, 2};
     float hcell = 0.f;                     // A* bound: no update can lead to a target cheaper than d + h
     if (J.tbox[0] <= J.tbox[2]) {
         int bi = J.i0 + x, bj = J.j0 + y;
@@ -242,7 +244,7 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
                             u64 nv = S[s][ly + 1 + dj[k]][lx + 1 + di[k]];
                             float nd = pdist(nv);
                             if (nd == INFINITY) continue;
-                            float d = nd + (k < 4 ? g : gd) * c;
+                            float d = nd + (k < 4 ? g : gd) * J.dirf[s][dcls[k]] * c;
                             int nxl = x + di[k], nyl = y + dj[k];
                             uint32_t par = (uint32_t)(s * plane_sz + (int64_t)nyl * w + nxl);
                             u64 cand = pack(d, par);
@@ -259,7 +261,12 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
                     float td = pdist(tv);
                     if (td == INFINITY) continue;
                     float c;
-                    if (sp) { if (!PL[ly][lx]) continue; c = V[ly][lx]; }
+                    if (sp) {
+                        const uint8_t pl = PL[ly][lx];
+                        if ((pl >> (1 + J.state_layer[t])) & 1) c = J.wchange;   // pour on that layer: no via
+                        else if (pl & 1) c = V[ly][lx];                        // inner plane through a via
+                        else continue;
+                    }
                     else if (C[s][ly][lx] == INFINITY) continue;
                     else if (J.state_layer[t] == J.state_layer[s]) c = J.wchange;
                     else c = V[ly][lx];

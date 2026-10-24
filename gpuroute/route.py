@@ -20,6 +20,8 @@ def main():
     ap.add_argument('--pitch', type=float, default=0.05)
     ap.add_argument('--backend', default='cpu')
     ap.add_argument('--skip-net', action='append', default=[])
+    ap.add_argument('--pour-net', action='append', default=[],
+                    help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
     ap.add_argument('--param', action='append', default=[])
     ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (owner rule: <= 8)')
     a = ap.parse_args()
@@ -29,7 +31,7 @@ def main():
         kw[k] = type(getattr(Params, k))(v)
     t0 = time.perf_counter()
     prob = Problem(a.problem)
-    model = Model(prob, a.pitch, skip_nets=a.skip_net)
+    model = Model(prob, a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
     t1 = time.perf_counter()
     if a.backend == 'cpu':
         from .core import CpuCore

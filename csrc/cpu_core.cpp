@@ -2,11 +2,14 @@
 //
 // Cost model shared with the CUDA core (see DESIGN.md "Search contract"):
 //   state = (s, j, i): s = state layer (routing layer x width variant, or the virtual plane layer).
-//   lateral step into (s, x) of length len (mm):  len * factor[s] * (1 + hist[s][x]) * (1 + pres * cnt[s][x]),
+//   lateral step into (s, x) of length len (mm) and step class c (0 along x, 1 along y, 2 diagonal):
+//       len * dirf[s][c] * factor[s] * (1 + hist[s][x]) * (1 + pres * cnt[s][x]),   (dirf >= 1: preferred direction)
 //       legal iff own[s][x] in {-1, net}; no lateral moves on the plane layer.
 //   via at x between states on different routing layers, or into the plane layer:
 //       via_cost * (1 + hist_via[x]) * (1 + pres * cnt_via[x]), legal iff own_via[x] in {-1, net}, the entered
-//       routing state is legal, and (plane layer) plane_site[x].
+//       routing state is legal, and (plane layer) bit 0 of plane_site[x].
+//   into the plane without a via (the net's pour on the current routing layer L counts as its plane): wchange, legal
+//       iff bit 1 + L of plane_site[x]; preferred over the via when both are possible.
 //   width change on the same routing layer: wchange, legal iff the entered state is legal.
 //   via_block (optional) [h][w], ROI-local: extra cells where no via may go (own vias, hole-to-hole).
 //   own_sub (optional) [ns][h][w], ROI-local: 1 where the net's own previous route is counted in cnt (Jacobi
@@ -140,6 +143,8 @@ void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, i
 }
 
 struct Node { float d; int32_t k; };
+// step classes for the per-layer direction factor dirf[3*s + cls]: 0 = along x (horizontal), 1 = along y, 2 = diagonal
+static const int DCLS[8] = {0, 0, 1, 1, 2, 2, 2, 2};
 struct Cmp { bool operator()(const Node& a, const Node& b) const { return a.d > b.d || (a.d == b.d && a.k > b.k); } };
 
 static inline bool legal_own(int32_t o, int net) { return o == -1 || o == net; }
@@ -149,7 +154,7 @@ static inline bool legal_own(int32_t o, int net) { return o == -1 || o == net; }
 // path, -1 = path longer than cap. out[0] = cost, out[1] = expanded states.
 int gr_search(int nx, int ny, int ns,
               const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
-              const int32_t* state_layer, const float* factor,
+              const int32_t* state_layer, const float* factor, const float* dirf,
               const int32_t* own_via, const int32_t* cnt_via, const float* hist_via, const uint8_t* plane_site,
               const uint8_t* via_block, const uint8_t* own_sub, int net, float pres, float via_cost, float wchange, float g,
               int i0, int j0, int i1, int j1, const int32_t* tbox,
@@ -207,7 +212,7 @@ int gr_search(int nx, int ny, int ns,
                 int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
                 if (!legal_own(own[s][ng], net)) continue;
                 int cn = cnt[s][ng] - (own_sub ? own_sub[s * lplane + (int64_t)nj * w + ni] : 0);
-                float c = (k < 4 ? g : g * SQ2) * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cn);
+                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cn);
                 int64_t nl = s * lplane + (int64_t)nj * w + ni;
                 if (d0 + c < dist[nl]) { dist[nl] = d0 + c; par[nl] = (int32_t)l; pq.push({dist[nl] + hfun(nl), (int32_t)nl}); }
             }
@@ -220,8 +225,11 @@ int gr_search(int nx, int ny, int ns,
             if (t == s) continue;
             float c;
             if (state_layer[t] < 0) {                                  // into the plane
-                if (is_plane || !plane_site || !plane_site[gx] || !via_ok) continue;
-                c = vc;
+                if (is_plane || !plane_site) continue;
+                const uint8_t ps = plane_site[gx];
+                if ((ps >> (1 + state_layer[s])) & 1) c = wchange;     // a pour on this layer: the track ends in it
+                else if ((ps & 1) && via_ok) c = vc;                   // an inner plane: through a via
+                else continue;
             } else if (is_plane) {
                 continue;                                              // the plane is a terminal
             } else {
@@ -239,6 +247,144 @@ int gr_search(int nx, int ny, int ns,
     int n = 0;
     for (int64_t l = found; l >= 0; l = par[l]) {
         if (n >= cap) return -1;
+        int s = (int)(l / lplane); int64_t r = l % lplane;
+        int jj = (int)(r / w), ii = (int)(r % w);
+        path[n++] = s * plane + (int64_t)(jj + j0) * nx + (ii + i0);
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Direction-aware search for the polish pass (CPU only; not part of the PathFinder negotiation, so no GPU twin).
+// State = (s, cell, heading d): d = 0..7 the direction of the step that entered the cell (di/dj tables below), 8 =
+// free (a source, or just after a via / at a plane). Hard occupancy: a cell is legal iff own in {-1, net} and
+// cnt == 0 (the net's own stamp has been removed by the caller). Costs:
+//   lateral step k:     len_k * dirf[s][cls k] * factor[s] * (1 + hist[s][x])   (hist = static pour penalty here)
+//                       + bend(d, k): 0 straight, b45 for a 45-degree turn, b90 for 90 degrees, illegal beyond
+//                       + bexit if d == 8 and k is diagonal (leave pads / vias orthogonally)
+//                       + bexit if the entered cell is a target and k is diagonal (enter pads orthogonally)
+//   via / plane:        via_cost (state heading becomes 8); width change: wchange (heading kept)
+// smask[l] (per local state s*lplane + cell, optional): allowed first moves out of a free-heading state there
+// (bit k; sources on the net's own straight track runs only branch off perpendicularly: no acute T-junctions).
+// tmask[l] (optional): headings in which a target state counts as reached (track targets: perpendicular only);
+// heading 8 (arrived by a via) always counts. A* bound = octile distance to the target box (all costs >= length).
+int gr_search_dir(int nx, int ny, int ns,
+                  const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
+                  const int32_t* state_layer, const float* factor, const float* dirf,
+                  const int32_t* own_via, const int32_t* cnt_via, const uint8_t* plane_site,
+                  const uint8_t* via_block, int net, float via_cost, float wchange, float g,
+                  float b45, float b90, float bexit,
+                  int i0, int j0, int i1, int j1, const int32_t* tbox,
+                  int nsrc, const int64_t* src, const uint8_t* src_mask, int ntgt, const int64_t* tgt,
+                  const uint8_t* tgt_mask, int64_t* path, int cap, double* out) {
+    const int w = i1 - i0, h = j1 - j0;
+    const int64_t plane = (int64_t)nx * ny, lplane = (int64_t)w * h;
+    const int64_t nloc = lplane * ns;
+    const int ND = 9;
+    if (nloc * ND >= (int64_t)INT32_MAX) { out[0] = INFINITY; out[1] = 0; return 0; }
+    std::vector<float> dist(nloc * ND, INFINITY);
+    std::vector<int32_t> par(nloc * ND, -1);
+    std::vector<uint8_t> done(nloc * ND, 0);
+    std::vector<uint8_t> flag(nloc, 0);
+    std::vector<uint8_t> smask(nloc, 0xFF), tmask(nloc, 0xFF);
+    auto loc = [&](int64_t gidx, int64_t& l) -> bool {
+        int s = (int)(gidx / plane); int64_t r = gidx % plane;
+        int j = (int)(r / nx), i = (int)(r % nx);
+        if (i < i0 || i >= i1 || j < j0 || j >= j1 || s < 0 || s >= ns) return false;
+        l = s * lplane + (int64_t)(j - j0) * w + (i - i0);
+        return true;
+    };
+    for (int k = 0; k < ntgt; ++k) {
+        int64_t l;
+        if (loc(tgt[k], l)) { flag[l] |= 1; if (tgt_mask) tmask[l] = tgt_mask[k]; }
+    }
+    const bool use_h = tbox && tbox[0] <= tbox[2];
+    auto hfun = [&](int64_t l) -> float {
+        if (!use_h) return 0.f;
+        int64_t r = l % lplane;
+        int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
+        int dx = std::max(0, std::max(tbox[0] - i, i - tbox[2])), dy = std::max(0, std::max(tbox[1] - j, j - tbox[3]));
+        int mn = std::min(dx, dy), mx = std::max(dx, dy);
+        return g * ((float)(mx - mn) + 1.41421356f * (float)mn);
+    };
+    std::priority_queue<Node, std::vector<Node>, Cmp> pq;
+    for (int k = 0; k < nsrc; ++k) {
+        int64_t l;
+        if (!loc(src[k], l)) continue;
+        if (src_mask) smask[l] = src_mask[k];
+        int64_t L = l * ND + 8;
+        if (dist[L] > 0) { dist[L] = 0; pq.push({hfun(l), (int32_t)L}); }
+    }
+    const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+    const int ang[8] = {0, 4, 2, 6, 1, 7, 3, 5};       // heading in units of 45 degrees
+    const float SQ2 = 1.41421356f;
+    int64_t expanded = 0, found = -1;
+    while (!pq.empty()) {
+        Node nd = pq.top(); pq.pop();
+        int64_t L = nd.k;
+        if (done[L]) continue;
+        done[L] = 1;
+        ++expanded;
+        int64_t l = L / ND; int d = (int)(L % ND);
+        int s = (int)(l / lplane); int64_t r = l % lplane;
+        int jj = (int)(r / w), ii = (int)(r % w);
+        bool is_plane = state_layer[s] < 0;
+        if (is_plane && plane_site) { found = L; break; }
+        if ((flag[l] & 1) && (d == 8 || ((tmask[l] >> d) & 1))) { found = L; break; }
+        int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
+        float d0 = dist[L];
+        if (!is_plane) {
+            for (int k = 0; k < 8; ++k) {
+                float bend;
+                if (d == 8) {
+                    if (!((smask[l] >> k) & 1)) continue;
+                    bend = k >= 4 ? bexit : 0.f;
+                } else {
+                    int t = std::abs(ang[d] - ang[k]); t = std::min(t, 8 - t);
+                    if (t >= 3) continue;
+                    bend = t == 0 ? 0.f : (t == 1 ? b45 : b90);
+                }
+                int ni = ii + di[k], nj = jj + dj[k];
+                if (ni < 0 || ni >= w || nj < 0 || nj >= h) continue;
+                int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
+                if (!legal_own(own[s][ng], net) || cnt[s][ng] > 0) continue;
+                int64_t nl = s * lplane + (int64_t)nj * w + ni;
+                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) + bend;
+                if ((flag[nl] & 1) && k >= 4) c += bexit;
+                int64_t NL = nl * ND + k;
+                if (d0 + c < dist[NL]) { dist[NL] = d0 + c; par[NL] = (int32_t)L; pq.push({dist[NL] + hfun(nl), (int32_t)NL}); }
+            }
+        }
+        bool via_ok = legal_own(own_via[gx], net) && cnt_via[gx] == 0 && !(via_block && via_block[(int64_t)jj * w + ii]);
+        for (int t = 0; t < ns; ++t) {
+            if (t == s) continue;
+            float c; int nd2;
+            if (state_layer[t] < 0) {
+                if (is_plane || !plane_site) continue;
+                const uint8_t ps = plane_site[gx];
+                if ((ps >> (1 + state_layer[s])) & 1) c = wchange;     // pour on this layer, no via
+                else if ((ps & 1) && via_ok) c = via_cost;
+                else continue;
+                nd2 = 8;
+            } else if (is_plane) {
+                continue;
+            } else {
+                if (!legal_own(own[t][gx], net) || cnt[t][gx] > 0) continue;
+                if (state_layer[t] == state_layer[s]) { c = wchange; nd2 = d; }
+                else { if (!via_ok) continue; c = via_cost; nd2 = 8; }
+            }
+            int64_t nl = t * lplane + r;
+            int64_t NL = nl * ND + nd2;
+            if (d0 + c < dist[NL]) { dist[NL] = d0 + c; par[NL] = (int32_t)L; pq.push({dist[NL] + hfun(nl), (int32_t)NL}); }
+        }
+    }
+    out[1] = (double)expanded;
+    if (found < 0) { out[0] = INFINITY; return 0; }
+    out[0] = dist[found];
+    int n = 0;
+    for (int64_t L = found; L >= 0; L = par[L]) {
+        if (n >= cap) return -1;
+        int64_t l = L / ND;
         int s = (int)(l / lplane); int64_t r = l % lplane;
         int jj = (int)(r / w), ii = (int)(r % w);
         path[n++] = s * plane + (int64_t)(jj + j0) * nx + (ii + i0);

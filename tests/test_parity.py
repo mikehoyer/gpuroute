@@ -29,6 +29,7 @@ def path_cost(R, job, path):
     N, nx = R.N, M.grid.nx
     rcs = M.net_rcs[job.net]
     fac = R.factor()
+    dirf = R.dirf()
     plane_s = M.nr * M.NV
     ps = M.plane_site.get(job.net) if job.plane else None
     vb = job.vblock
@@ -63,14 +64,20 @@ def path_cost(R, job, path):
                 return None
             L = M.grid.g * (1.0 if (ja == jb or ia == ib) else math.sqrt(2))
             cn = R.cnt_trk[rcs[v], li].reshape(-1)[cb] - (job.osub[sb, jb - j0, ib - i0] if job.osub is not None else 0)
-            tot += L * fac[sb] * (1 + R.hist_trk[li].reshape(-1)[cb]) * (1 + job.pres * cn)
+            tot += L * dirf[sb, 0 if ja == jb else (1 if ia == ib else 2)] * fac[sb] * (1 + R.hist_trk[li].reshape(-1)[cb]) * (1 + job.pres * cn)
         else:
             if ca != cb or sa == plane_s:
                 return None
             if sb == plane_s:
-                if ps is None or not ps.reshape(-1)[cb]:
+                if ps is None:
                     return None
-                c = via_c(cb)
+                bits = int(ps.reshape(-1)[cb])
+                if (bits >> (1 + sa // M.NV)) & 1:          # pour on this layer: no via
+                    c = p.wchange
+                elif bits & 1:
+                    c = via_c(cb)
+                else:
+                    return None
             else:
                 li, v = sb // M.NV, sb % M.NV
                 if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
@@ -89,11 +96,15 @@ def main():
     ap.add_argument('--jobs', type=int, default=200)
     ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--skip-net', action='append', default=['GND'])
+    ap.add_argument('--pour-net', action='append', default=[], help='net whose routing-layer pour is a plane')
+    ap.add_argument('--pref', default='h,v', help="per-layer preferred direction (exercises the direction factors)")
+    ap.add_argument('--wrong-way', type=float, default=1.3)
+    ap.add_argument('--diag-cost', type=float, default=1.1)
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
-    M = Model(Problem(a.problem), a.pitch, skip_nets=a.skip_net)
+    M = Model(Problem(a.problem), a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
     gpu = CudaCore()
-    R = Router(M, gpu, Params())
+    R = Router(M, gpu, Params(pref=a.pref, wrong_way=a.wrong_way, diag_cost=a.diag_cost))
     cpu = CpuCore()
     # random congestion / history (sparse blobs), mirrored to the device
     for arr in (R.cnt_trk, R.cnt_via):

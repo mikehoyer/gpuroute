@@ -93,3 +93,21 @@ claudette: source in ~/gpuroute (home volume nearly full), build + data in /var/
   the parents. Stamps reach the device as span adds, history once per iteration.
 - Output: grid paths -> octilinear polylines (collinear merge), split at same-net junctions (KiCad reports T-junction
   stubs as dangling), vias at layer changes, deduplicated per net.
+
+## Rev 2 (24 Oct 2026): direction costs, polish pass, pour planes, pad clearance matrix
+- Direction factors `dirf[s][c]` (c = along x, along y, diagonal; all >= 1 so the A* bound holds) multiply every
+  lateral step, in both cores (CPU/GPU parity kept). Params `pref` (per routable layer `h` / `v` / `-`), `wrong_way`,
+  `diag_cost`. With `diag_cost` above sqrt 2 (1.6 on the carrier) a diagonal costs more than the L it replaces, so
+  45-degree runs only appear as short transitions.
+- Polish (`polish=1`, CPU only, after clean-up and smoothing): every net is re-routed alone, against the others'
+  copper as hard obstacles, by `gr_search_dir`, a Dijkstra/A* over (state layer, cell, heading). It adds bend costs
+  (`b45`, `b90`, nothing beyond 90 degrees), `bexit` for a diagonal first step out of a pad / via or a diagonal entry
+  into a target, and per-cell masks so T-junctions leave straight track runs only perpendicularly (no acute
+  junctions; no branching at bends). The new route is kept when it is complete, conflict-free and not dearer in the
+  same metric (`polish_metric`); `polish_passes` rounds.
+- Pour planes (`--pour-net NAME`): that net's zones on a routing layer count as its plane. Islands touching the pour
+  are plane-connected; a track ends inside it without a via (plane_site bit 1 + L; bit 0 = via into an inner plane).
+  `pour_penalty` seeds the history map inside those pours (other nets pay to cross them, so the pour stays whole);
+  clean-up resets history to that floor and the polish includes it.
+- Clearance export: two matrices, routed copper vs tracks/vias (`matrix`) and vs pads (`matrix_pad`), so a rule that
+  excludes pads (pair keep-outs from other signals' tracks) no longer keeps the router off fine-pitch pads.

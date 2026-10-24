@@ -15,6 +15,8 @@ class Problem:
         self.nets = {n['id']: n for n in d['nets']}
         self.net_by_name = {n['name']: n for n in d['nets']}
         self.cmat = np.array(d['clearance']['matrix'], dtype=np.float64)
+        # against pads (older problem files: one matrix for everything)
+        self.cmat_pad = np.array(d['clearance'].get('matrix_pad', d['clearance']['matrix']), dtype=np.float64)
         self.rules = d['rules']
 
     def outline_bbox(self):

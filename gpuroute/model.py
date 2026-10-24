@@ -6,7 +6,8 @@ Static legality maps, per routing class rc (= distinct (clearance signature, tra
   own_via[rc]     int32 [ny, nx], same labels for a through via of class rc centred on the cell.
 A track of net A and class rc may have its centreline on cell x of layer L iff own_trk[rc][L][x] in (-1, A); the
 test is exact at grid points: dist(x, obstacle) >= w/2 + clearance + margin, with the clearance from the problem's
-matrix (netclasses + custom rules) or the obstacle pad's local clearance, whichever is larger.
+matrix (netclasses + custom rules; a separate matrix against pads) or the obstacle pad's local clearance, whichever
+is larger.
 
 Islands: connected components of each net's fixed copper (pads, tracks, vias) by geometric overlap on a shared layer
 (any overlap connects, T-junctions included), plus plane nodes: a through item inside a zone of its net on a plane
@@ -88,8 +89,9 @@ def seg_seg(a0, a1, b0, b1):
 
 
 class Model:
-    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print):
+    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print, pour_nets=()):
         self.prob, self.g, self.log = prob, pitch, log
+        self.pour_names = set(pour_nets)              # nets whose copper pours on routing layers count as planes
         x0, y0, x1, y1 = prob.outline_bbox()
         self.grid = Grid.around(x0, y0, x1, y1, pitch, pad=0.0)
         G = self.grid
@@ -136,11 +138,15 @@ class Model:
             by_net[it['net']].append(i)
         plane_layers = {l['name'] for l in P.layers if l['type'] == 'plane'}
         self.planes = defaultdict(list)       # net -> [(layer, zone outline region)]
+        self.pour_layers = defaultdict(set)    # net -> routing layers on which it has a pour treated as a plane
         for z in P.d['zones']:
             for L in z['layers']:
-                if L in plane_layers and z['net'] > 0:
+                pour = z['net'] > 0 and L in self.rl and P.nets[z['net']]['name'] in self.pour_names
+                if (L in plane_layers or pour) and z['net'] > 0:
                     for reg in z['outline']:
                         self.planes[z['net']].append((L, reg))
+                    if pour:
+                        self.pour_layers[z['net']].add(L)
         uf = UF()
         for net, idx in by_net.items():
             # same physical item on several layers
@@ -164,7 +170,7 @@ class Model:
             # plane membership: an item on a plane layer inside that net's zone there
             for i in idx:
                 it = items[i]
-                if it['layer'] in plane_layers:
+                if it['layer'] in plane_layers or it['layer'] in self.pour_layers.get(net, ()):
                     for (L, reg) in self.planes.get(net, []):
                         if L == it['layer']:
                             x, y = it['pos']
@@ -235,9 +241,9 @@ class Model:
         nrc = len(self.rcs)
         self.own_trk = np.full((nrc, self.nr, G.ny, G.nx), -1, dtype=np.int32)
         self.own_via = np.full((nrc, G.ny, G.nx), -1, dtype=np.int32)
-        cm = P.cmat
+        cm, cm_pad = P.cmat, P.cmat_pad
         sig = [k[0] for k in self.rcs]
-        maxc = float(cm.max())
+        maxc = float(max(cm.max(), cm_pad.max()))
         lc_max = max([p['local_clearance'] for p in P.d['pads']] + [0.0])
         reach = max(max(self.rc_via_r(r), self.rc_track_r(r)) for r in range(nrc)) + max(maxc, lc_max,
                                                                                             R['hole_clearance'],
@@ -256,8 +262,9 @@ class Model:
                 sl, X, Y = window(c['pts'], c['r'])
                 d = geom.prim_dist(X, Y, c['pts'], c['r'])
                 csig = P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0
+                cmx = cm_pad if c['kind'] in ('pad', 'graphic') else cm
                 for rc in range(nrc):
-                    cl = max(float(cm[sig[rc], csig]), c['lc'])
+                    cl = max(float(cmx[sig[rc], csig]), c['lc'])
                     if li is not None:
                         merge_owner(self.own_trk[rc, li][sl], d < self.rc_track_r(rc) + cl + MARGIN, c['net'])
                     rv = self.rc_via_r(rc)
@@ -308,20 +315,26 @@ class Model:
 
     # ------------------------------------------------------------------ planes
     def _plane_sites(self):
-        """plane_site[net] uint8 [ny, nx]: a via of that net centred here lands well inside its plane zone."""
+        """plane_site[net] uint8 [ny, nx] bit mask: bit 0 = a via of that net centred here lands well inside its plane
+        zone (inner plane layers); bit 1 + li = a track of that net on routing layer li may end here, well inside its
+        pour on that layer (a pour treated as a plane: no via)."""
         P, G = self.prob, self.grid
         self.plane_site = {}
         for net, regs in self.planes.items():
             if net not in self.route_nets:
                 continue
             rv = self.rc_via_r(self.net_rcs[net][0])
-            m = np.zeros((G.ny, G.nx), bool)
+            rt = max(self.rc_track_r(r) for r in self.net_rcs[net])
+            m = np.zeros((G.ny, G.nx), np.uint8)
             for (L, reg) in regs:
+                pour = L in self.pour_layers.get(net, ())
+                bit = (2 << self.rl.index(L)) if pour else 1
                 i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer']))
                 X, Y = G.coords(i0, j0, i1, j1)
                 _, ins, db = geom.poly_region_dist(X, Y, reg)
-                m[j0:j1, i0:i1] |= ins & (db >= rv + 0.25)
-            # rule areas that forbid pour on the plane layers
+                ok = ins & (db >= (rt + 0.4 if pour else rv + 0.25))
+                m[j0:j1, i0:i1] |= np.where(ok, bit, 0).astype(np.uint8)
+            # rule areas that forbid pour (on any layer: conservative)
             for k in P.d['keepouts']:
                 if not k['no_pour']:
                     continue
@@ -329,8 +342,8 @@ class Model:
                     i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer'], rv + 0.3))
                     X, Y = G.coords(i0, j0, i1, j1)
                     d, _, _ = geom.poly_region_dist(X, Y, reg)
-                    m[j0:j1, i0:i1] &= d >= rv + 0.25
-            self.plane_site[net] = m.astype(np.uint8)
+                    m[j0:j1, i0:i1] *= (d >= rv + 0.25)
+            self.plane_site[net] = m
 
     # ------------------------------------------------------------------ attach cells
     def _attach(self):

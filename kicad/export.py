@@ -178,21 +178,29 @@ def main():
 
     sigs = sorted({sig(n) for n in nets})
     min_clear = max(rules_pro.get('min_clearance', 0.0), 0.0)
-    mat = []
+    # two matrices: routed copper (track / via) against tracks and vias, and against pads - a rule that excludes pads
+    # (e.g. a pair keep-out from other signals' tracks) must not keep the router off the fine-pitch pads next to it
+    mat, mat_pad = [], []
     for sa in sigs:
-        row = []
+        row, row_p = [], []
         for sb in sigs:
-            c = max(classes.get(sa[0], classes['Default'])['clearance'],
-                    classes.get(sb[0], classes['Default'])['clearance'], min_clear)
+            c0 = max(classes.get(sa[0], classes['Default'])['clearance'],
+                     classes.get(sb[0], classes['Default'])['clearance'], min_clear)
+            c, cp = c0, c0
             for ta in ('Track', 'Via'):
                 for tb in ('Pad', 'Track', 'Via'):
                     A = dict(NetClass=sa[0], NetName=sa[1] or '<other>', Type=ta)
                     B = dict(NetClass=sb[0], NetName=sb[1] or '<other>', Type=tb)
                     m = dru.matching_min(rules, 'clearance', A, B)
                     if m is not None:
-                        c = max(c, m)
+                        if tb == 'Pad':
+                            cp = max(cp, m)
+                        else:
+                            c = max(c, m)
             row.append(round(c, 6))
+            row_p.append(round(cp, 6))
         mat.append(row)
+        mat_pad.append(row_p)
     sig_index = {s: i for i, s in enumerate(sigs)}
 
     def glob_min(ctype, default):
@@ -315,7 +323,7 @@ def main():
         layers=layers, outline=outline,
         rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
                    min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
-        clearance=dict(signatures=[list(s) for s in sigs], matrix=mat,
+        clearance=dict(signatures=[list(s) for s in sigs], matrix=mat, matrix_pad=mat_pad,
                        note='clearance[i][j] (mm) between copper of nets with signature i and j; '
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
