@@ -238,7 +238,7 @@ class Cleaner:
                 break
         R.routes[net] = [np.array(p, np.int64) for p in paths]
         R.stamp(net, +1)
-        if R.conflicts(net) or not R.pour_ok():
+        if R.conflicts_near(net) or not R.pour_ok():
             R.stamp(net, -1)
             R.routes[net] = old
             R.stamp(net, +1)
