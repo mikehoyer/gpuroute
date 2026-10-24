@@ -252,7 +252,9 @@ def main():
                 hole=hole_shape(p), plated=attr == pcbnew.PAD_ATTRIB_PTH,
                 kind={pcbnew.PAD_ATTRIB_PTH: 'pth', pcbnew.PAD_ATTRIB_SMD: 'smd', pcbnew.PAD_ATTRIB_CONN: 'conn',
                       pcbnew.PAD_ATTRIB_NPTH: 'npth'}[attr],
-                local_clearance=round(mm(p.GetLocalClearance()), 6)))
+                # the pad's own override, else its footprint's (KiCad 7 resolves it this way; GetLocalClearance() is the
+                # pad's field alone and returned 0 for a footprint-level clearance, so tracks were routed at netclass)
+                local_clearance=round(mm(p.GetLocalClearanceOverrides(None)), 6)))
 
     # ---------------- tracks / vias ----------------
     tracks, vias = [], []
