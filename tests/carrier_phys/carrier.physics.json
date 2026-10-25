@@ -1,0 +1,205 @@
+{
+ "notes": "Physics annotations for adsb-receiver hw/carrier, written for gpuroute's physics branch (24 Oct 2026). Currents and dissipations are ESTIMATES derived from hw/carrier/README.md (power budget: CM5 14.6 W at 5 V = 2.9 A; LT8304 limit ~3 A out; Class 4 PD 0.6 A avg per bridge; U3 limit 1.56-1.91 A; R31 snubber ~0.5 W) and SIM_REPORT.md; part losses are engineering estimates, not measurements. Rise times of PPS / SYNC are assumed (5 ns).",
+ "defaults": {
+  "ambient_c": 50.0,
+  "max_dt_c": 10.0,
+  "current_derate": 1.2
+ },
+ "nets": {
+  "/+5V": {
+   "kind": "power",
+   "current_a": 2.9,
+   "voltage_v": 5.0,
+   "ir": {
+    "source": [
+     "R20.2"
+    ],
+    "sinks": {
+     "U2": 2.5,
+     "U3.1": 0.4
+    }
+   }
+  },
+  "/+5V_PD": {
+   "kind": "power",
+   "current_a": 2.9,
+   "voltage_v": 5.0,
+   "ir": {
+    "source": [
+     "D5.1"
+    ],
+    "sinks": {
+     "R20.1": 2.9
+    }
+   }
+  },
+  "/SEC_D": {
+   "kind": "switch",
+   "current_a": 2.9,
+   "voltage_v": 21.0
+  },
+  "/BENCH_5V": {
+   "kind": "power",
+   "current_a": 3.0,
+   "voltage_v": 5.0
+  },
+  "/VBUS_RTL": {
+   "kind": "power",
+   "current_a": 1.0,
+   "voltage_v": 5.0,
+   "ir": {
+    "source": [
+     "U3.6"
+    ],
+    "sinks": {
+     "J4": 1.0
+    }
+   }
+  },
+  "/+3V3": {
+   "kind": "power",
+   "current_a": 0.3,
+   "voltage_v": 3.3
+  },
+  "/+3V3_GPS": {
+   "kind": "power",
+   "current_a": 0.1,
+   "voltage_v": 3.3
+  },
+  "/VIN+": {
+   "kind": "power",
+   "current_a": 0.6,
+   "voltage_v": 57.0
+  },
+  "/VIN-": {
+   "kind": "power",
+   "current_a": 0.6,
+   "voltage_v": 57.0
+  },
+  "/RTN": {
+   "kind": "power",
+   "current_a": 0.6,
+   "voltage_v": 57.0
+  },
+  "/POE*": {
+   "kind": "power",
+   "current_a": 0.6,
+   "voltage_v": 57.0
+  },
+  "/CT_*": {
+   "kind": "power",
+   "current_a": 0.6,
+   "voltage_v": 57.0
+  },
+  "/SW": {
+   "kind": "switch",
+   "current_a": 1.0,
+   "voltage_v": 103.0
+  },
+  "/PD_CLAMP": {
+   "kind": "switch",
+   "current_a": 0.5,
+   "voltage_v": 103.0
+  },
+  "/PD_SNB": {
+   "kind": "switch",
+   "current_a": 0.2,
+   "voltage_v": 103.0
+  },
+  "/ANT_FEED": {
+   "kind": "rf",
+   "current_a": 0.05
+  },
+  "/ANT_SW": {
+   "kind": "power",
+   "current_a": 0.05
+  },
+  "/PPS": {
+   "kind": "fast",
+   "rise_ns": 5.0
+  },
+  "/SYNC_IN": {
+   "kind": "fast",
+   "rise_ns": 5.0
+  },
+  "/SYNC_18": {
+   "kind": "fast",
+   "rise_ns": 5.0
+  },
+  "/GPS_RF": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  }
+ },
+ "parts": {
+  "U9": {
+   "power_w": 0.8,
+   "ep": "9",
+   "tj_max_c": 150,
+   "note": "LT8304 switch + bias, estimate"
+  },
+  "T2": {
+   "power_w": 1.0,
+   "note": "flyback transformer copper + core loss ~1 W, estimate; half assumed to leave through its body (to_board 0.5)",
+   "to_board": 0.5
+  },
+  "D5": {
+   "power_w": 1.3,
+   "ep": "1",
+   "tj_max_c": 150,
+   "note": "SBR8U60P5 2.9 A x ~0.45 V"
+  },
+  "BR1": {
+   "power_w": 1.0,
+   "tj_max_c": 150,
+   "note": "one bridge active, 0.6 A x 2 diodes"
+  },
+  "R31": {
+   "power_w": 0.5,
+   "note": "snubber, README"
+  },
+  "U8": {
+   "power_w": 0.2,
+   "ep": "9",
+   "tj_max_c": 125,
+   "note": "TPS2378 hot-swap FET 0.6 A^2 x ~0.5 ohm"
+  },
+  "R20": {
+   "power_w": 0.1,
+   "note": "10 mohm shunt at 2.9 A"
+  },
+  "U3": {
+   "power_w": 0.1,
+   "tj_max_c": 125
+  }
+ },
+ "loops": [
+  {
+   "name": "flyback primary (C28 -> T2 -> U9 SW -> RTN)",
+   "pads": [
+    "C28.1",
+    "T2.5",
+    "T2.3",
+    "U9.5",
+    "U9.4",
+    "C28.2"
+   ],
+   "cap": "C28",
+   "switch": "U9"
+  },
+  {
+   "name": "flyback secondary (T2 -> D5 -> C44 -> GND)",
+   "pads": [
+    "T2.6",
+    "D5.2",
+    "D5.1",
+    "C44.1",
+    "C44.2",
+    "T2.9"
+   ],
+   "cap": "C44",
+   "switch": "D5"
+  }
+ ]
+}

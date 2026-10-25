@@ -82,6 +82,7 @@ def main():
         from . import physroute
         st = {}
         if r.p.current_vias:
+            st['phys_via_arrays'] = physroute.expand_via_arrays(prob_d, sol)['expanded']
             c = physroute.add_current_vias(prob_d, sol)
             st.update(phys_current_vias=c['added'], phys_current_short=len(c['short']))
         if r.p.return_vias:

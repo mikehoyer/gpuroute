@@ -18,8 +18,8 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HW = os.path.expanduser('~/projects/adsb-receiver/hw')
-DEFAULT = [f'ant-fe={HW}/ant-fe/ant-fe.kicad_pcb', f'gps-ant={HW}/gps-ant/gps-ant.kicad_pcb',
-           f'fe-lna={HW}/fe-lna/fe-lna.kicad_pcb']
+SIDE = os.path.join(REPO, 'tests', 'boards')
+DEFAULT = [f'{b}={HW}/{b}/{b}.kicad_pcb:{SIDE}/{b}.physics.json' for b in ('ant-fe', 'gps-ant', 'fe-lna')]
 
 
 def main():

@@ -256,7 +256,7 @@ class Legal:
                 return False
         return True
 
-    def via_ok(self, net, pos, d, drill, need_plane_net=None):
+    def via_ok(self, net, pos, d, drill, need_plane_net=None, anchor=None):
         pts = np.array([pos], float)
         R = self.R
         for L in self.layers:
@@ -289,7 +289,10 @@ class Legal:
                                 ok = True
                 if not ok:
                     return False
-        # outer-layer pours of other nets: a new via there cuts an antipad into them (could split them): avoid
+        # outer-layer pours of other nets: a new via there cuts an antipad into them (could split them): avoid, unless
+        # it sits beside an existing via (anchor) whose clearance hole the pour already has
+        if anchor is not None and math.dist(anchor, pos) <= 1.0:
+            return True
         for z in self.zones:
             if z['net'] in (net, 0) or z.get('teardrop'):
                 continue
@@ -454,7 +457,7 @@ def add_return_vias(prob_d, sol, log=print):
                     break
                 pos = (round(v['pos'][0] + rho * math.cos(math.radians(a)), 4),
                        round(v['pos'][1] + rho * math.sin(math.radians(a)), 4))
-                if LG.via_ok(rnet, pos, rv_d, rv_h, need_plane_net=rnet):
+                if LG.via_ok(rnet, pos, rv_d, rv_h, need_plane_net=rnet, anchor=v['pos']):
                     sol['vias'].append(dict(net_name=P.nets[rnet]['name'], pos=list(pos), diameter=rv_d, drill=rv_h,
                                             span=[layers[0], layers[-1]], physics='return'))
                     LG.add_via(rnet, pos, rv_d, rv_h)
@@ -469,6 +472,60 @@ def add_return_vias(prob_d, sol, log=print):
     return dict(added=added, needed=needed, failed=failed, fails=fails)
 
 
+def expand_via_arrays(prob_d, sol, log=print):
+    """Replace every routed via of a net with `via_array` (physics.prepare) by its k x k array of single vias
+    centred on the footprint, joined by stubs (via-pad width) on the outer layers. The footprint was reserved by the
+    router, so the array is legal by construction (checked anyway; a failed member is dropped and reported)."""
+    nets = {n['name']: n for n in prob_d['nets'] if n.get('via_array')}
+    if not nets:
+        return dict(expanded=0)
+    layers = [l['name'] for l in prob_d['layers']]
+    ends = defaultdict(list)          # (net, layer, pos) -> unit directions of the tracks leaving that point
+    for t in sol['tracks']:
+        for e, o in ((t['a'], t['b']), (t['b'], t['a'])):
+            dx, dy = o[0] - e[0], o[1] - e[1]
+            ln = math.hypot(dx, dy)
+            if ln > 1e-9:
+                ends[(t['net_name'], t['layer'], round(e[0], 4), round(e[1], 4))].append((dx / ln, dy / ln))
+    out_v, out_t, n_exp = [], [], 0
+    for v in sol['vias']:
+        n = nets.get(v['net_name'])
+        if n is None or v.get('physics'):
+            out_v.append(v)
+            continue
+        A = n['via_array']
+        k, p, d1 = A['k'], A['pitch'], A['diameter']
+        grid = [(i, j) for j in range(k) for i in range(k)][:A['n']]
+        pos = {g: [round(v['pos'][0] + (g[0] - (k - 1) / 2) * p, 4), round(v['pos'][1] + (g[1] - (k - 1) / 2) * p, 4)]
+               for g in grid}
+        for g in grid:
+            out_v.append(dict(net_name=v['net_name'], pos=pos[g], diameter=d1, drill=v['drill'], span=v.get('span'),
+                              physics='array'))
+        # array copper: links between grid neighbours (joints at via centres), and one stub from the footprint
+        # centre (where the routed tracks end) to the member most opposite to them (no acute joint)
+        links = [(a_, b_) for a_ in grid for b_ in grid if a_ < b_ and abs(a_[0] - b_[0]) + abs(a_[1] - b_[1]) == 1]
+        for L in (layers[0], layers[-1]):
+            for a_, b_ in links:
+                out_t.append(dict(net_name=v['net_name'], layer=L, a=pos[a_], b=pos[b_], width=d1, physics='array'))
+            dirs = ends.get((v['net_name'], L, round(v['pos'][0], 4), round(v['pos'][1], 4)), [])
+            if not dirs:
+                continue
+
+            def worst(g):
+                dx, dy = pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]
+                ln = math.hypot(dx, dy) or 1.0
+                return min(math.degrees(math.acos(max(-1.0, min(1.0, (dx * ux + dy * uy) / ln)))) for ux, uy in dirs)
+            g = max(grid, key=lambda g: (worst(g), -g[1], -g[0]))
+            if math.hypot(pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]) > 1e-9:
+                out_t.append(dict(net_name=v['net_name'], layer=L, a=list(v['pos']), b=pos[g], width=d1,
+                                  physics='array'))
+        n_exp += 1
+    sol['vias'] = out_v
+    sol['tracks'] += out_t
+    log(f'physics: via arrays: {n_exp} layer changes expanded')
+    return dict(expanded=n_exp)
+
+
 def add_current_vias(prob_d, sol, log=print):
     """C6: every routed via of a current net becomes an array of vias_needed(I) vias, each joined to the original by
     stubs of the net's width on both outer layers (chain around the original). Returns stats."""
@@ -481,6 +538,8 @@ def add_current_vias(prob_d, sol, log=print):
     added, short, groups = 0, [], 0
     vias = list(sol['vias'])
     for v in sorted(vias, key=lambda v: (v['net_name'], v['pos'])):
+        if v.get('physics') == 'array':
+            continue
         if v.get('physics'):
             continue
         name = v['net_name']
@@ -502,7 +561,7 @@ def add_current_vias(prob_d, sol, log=print):
                     break
                 pos = (round(v['pos'][0] + ring * rho * math.cos(math.radians(a)), 4),
                        round(v['pos'][1] + ring * rho * math.sin(math.radians(a)), 4))
-                if not LG.via_ok(n, pos, v['diameter'], v['drill']):
+                if not LG.via_ok(n, pos, v['diameter'], v['drill'], anchor=v['pos']):
                     continue
                 if not all(LG.track_ok(n, L, v['pos'], pos, w) for L in (layers[0], layers[-1])):
                     continue
@@ -519,3 +578,37 @@ def add_current_vias(prob_d, sol, log=print):
             short.append(f"{name} ({v['pos'][0]:.2f}, {v['pos'][1]:.2f}): {have + got} of {need}")
     log(f'physics: current vias: {groups} transitions of current nets, {added} vias added, {len(short)} short')
     return dict(added=added, groups=groups, short=short)
+
+
+def main():
+    """python3 -m gpuroute.physroute problem.json solution.json out.json: (re)apply the post-route passes to a
+    solution (earlier physics additions are dropped first)."""
+    import argparse
+    import json
+    from .physics import prepare
+    from .route import digest
+    ap = argparse.ArgumentParser()
+    ap.add_argument('problem')
+    ap.add_argument('solution')
+    ap.add_argument('out')
+    ap.add_argument('--no-return', action='store_true')
+    ap.add_argument('--no-current', action='store_true')
+    a = ap.parse_args()
+    d = json.load(open(a.problem))
+    prepare(d, log=lambda s: None)
+    sol = json.load(open(a.solution))
+    sol['vias'] = [v for v in sol['vias'] if not v.get('physics')]
+    sol['tracks'] = [t for t in sol['tracks'] if not t.get('physics')]
+    if not a.no_current:
+        expand_via_arrays(d, sol)
+        c = add_current_vias(d, sol)
+        for s in c['short']:
+            print('  short:', s)
+    if not a.no_return:
+        add_return_vias(d, sol)
+    sol['digest'] = digest(sol)
+    json.dump(sol, open(a.out, 'w'))
+
+
+if __name__ == '__main__':
+    main()

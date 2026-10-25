@@ -75,7 +75,7 @@ def board():
     side = dict(nets={'/PWR': dict(kind='power', current_a=2.0, voltage_v=5.0,
                                    ir=dict(source=['P1'], sinks={'P2': 2.0})),
                       '/CLK': dict(kind='fast', rise_ns=1.0)},
-                parts={'P2': dict(power_w=0.5)}, defaults=dict(ambient_c=25.0, current_derate=1.0))
+                parts={'P2': dict(power_w=0.5)}, defaults=dict(ambient_c=25.0, current_derate=1.0, xtalk_edge_w=2.0))
     d['physics'] = physics.merge(d, side)
     return d
 

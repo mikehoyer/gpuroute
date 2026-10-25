@@ -41,7 +41,10 @@ DEFAULTS = dict(
     ref_void_cost=30.0,     # ... over no reference plane
     sw_keep_w=3.0,          # S9: sensitive copper >= 3W of the switch-node width (HP p.70-71)
     sw_cost=6.0,
-    xtalk_edge_w=2.0,       # S4: single-ended fast nets, edge gap >= 2W to other signals (CI p.31; SI p.16)
+    xtalk_edge_w=0.0,       # S4: single-ended fast nets, hard edge gap >= x W to other signals (CI p.31; SI p.16: 2W);
+                            # opt-in: as a hard rule over the whole board it stopped the carrier's negotiation
+                            # converging (PPS through the DF40 field); the sign-off checks 2W either way
+    xtalk_check_w=2.0,      # sign-off: parallel-run check distance for fast single-ended nets (2W edge gap)
     pair_keep_mm=0.76,      # S4: pairs to any other signal (HS p.34, p.89)
     pair_keep_cost=3.0,     # router: soft cost inside pair_keep_mm of fixed pair / RF copper
     return_via_gap=0.5,     # S7: GND via pad edge within 0.5 mm (VIA p.51)
@@ -257,7 +260,18 @@ def prepare(prob_d, log=print):
                        f"(I {ph.current(n['name']):.2f} A design, dT {ph.dt(n['name']):.0f} C)")
             n['track_width'] = round(w, 6)
         n['phys_kind'] = ph.kind(n['name'])
-        n['neck_ok'] = True
+        # C6: a layer change of a current net is an array of nv vias; the router places it as one via whose pad is
+        # the array's footprint (k x k at pitch p), so the space is reserved during negotiation; the post-route pass
+        # (physroute.expand_via_arrays) puts the real vias in
+        nv = ph.vias_needed(n['name'], n['via_drill']) if ph.current(n['name']) > 0 else 1
+        if nv > 1 and ph.defaults.get('via_arrays', True):
+            k = math.ceil(math.sqrt(nv) - 1e-9)
+            pitch = round(max(2 * n['via_drill'], n['via_drill'] + prob_d['rules']['hole_to_hole'] + 0.01), 4)
+            d1 = n['via_diameter']
+            fp = 2 * (pitch * (k - 1) / math.sqrt(2) + d1 / 2)
+            n.update(via_array=dict(n=nv, k=k, pitch=pitch, diameter=d1), via_diameter=round(fp, 4))
+            rep.append(f"via array {n['name']}: {nv} x {n['via_drill']} mm vias ({k} x {k} at {pitch} mm), "
+                       f"footprint {fp:.2f} mm")
     # S4 crosstalk: fast single-ended nets keep an edge gap of xtalk_edge_w * W to other signal copper (routed copper
     # matrix only; the pad matrix keeps fine-pitch pins reachable). A fast net gets its own clearance signature.
     D = ph.defaults

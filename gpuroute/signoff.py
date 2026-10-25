@@ -603,6 +603,9 @@ def check_si(B, R, log):
             continue
         void, thin, total, worst = 0.0, 0.0, 0.0, 1e9
         det = []
+        # the plane's clearance hole around the net's own vias / plated holes is not a void under the trace
+        own_holes = [(v['pos'], v['d'] / 2 + 0.4) for v in B.vias if v['net'] == n]
+        own_holes += [(tuple(p_['pos']), p_['hole']['r'] + 0.6) for p_ in B.d['pads'] if p_['net'] == n and p_['hole']]
         for t in segs:
             refs = ph.ref_planes(t['layer'])
             if not refs:
@@ -619,6 +622,8 @@ def check_si(B, R, log):
                 x = t['a'][0] + u * (t['b'][0] - t['a'][0])
                 y = t['a'][1] + u * (t['b'][1] - t['a'][1])
                 i, j = int(round((x - Rr.x0) / h)), int(round((y - Rr.y0) / h))
+                if any(math.dist(q, (x, y)) < rr for q, rr in own_holes):
+                    continue
                 best = 0.0
                 for g in per.keys():
                     mg = margins.get((L, g))
@@ -628,6 +633,8 @@ def check_si(B, R, log):
                 total += seg_part
                 if best <= 0:
                     void += seg_part
+                    if len(det) < 40:
+                        det.append(f"{t['layer']} ({x:.2f}, {y:.2f}) over no plane on {L}")
                 elif best < need:
                     thin += seg_part
                 worst = min(worst, best)
@@ -721,6 +728,8 @@ def check_si(B, R, log):
                 vf = ref_void.get(n, 0.0)
                 if vf > 0.05:
                     st = 'FAIL'
+                if ln < 2.0 and st != 'PASS':
+                    st = 'INFO'      # short inter-part piece: a discontinuity, not a line (SWRA640 4.10, rf skill 2)
                 R.add('si', 'impedance (2-D field solve, as built)', st,
                       f'{z:.1f} ohm ({L} w {w:.3f}{", gap %.3f" % g if g else " microstrip"}, {ln:.1f} mm)'
                       + (f'; {100 * vf:.0f} % of the line has no reference plane (value assumes one)' if vf > 0.05
@@ -733,6 +742,40 @@ def check_si(B, R, log):
                 continue
             done_pairs.add(key)
             check_pair(B, R, n, pn, a, mask, max(ref_void.get(n, 0.0), ref_void.get(pn, 0.0)))
+    # ---- S10 / S3: bends sharper than 135 degrees on controlled nets; vias in RF lines
+    for n in nets:
+        if kinds[n] not in CONTROLLED:
+            continue
+        segs = [t for t in B.tracks if t['net'] == n]
+        if not segs:
+            continue
+        ends = defaultdict(list)
+        for t in segs:
+            for e, o in ((t['a'], t['b']), (t['b'], t['a'])):
+                ends[(t['layer'], round(e[0], 3), round(e[1], 3))].append(o)
+        sharp = []
+        pads_n = [p for p in B.pads if p['net'] == n]
+        for (L, x, y), others in ends.items():
+            if len(others) != 2:
+                continue
+            if any(p['layer'] == L and float(geom.prim_dist(np.array(x), np.array(y), p['pts'], p['r'])) <= 0
+                   for p in pads_n):
+                continue
+            (ax, ay), (bx, by) = others
+            u = (ax - x, ay - y)
+            v = (bx - x, by - y)
+            lu, lv = math.hypot(*u), math.hypot(*v)
+            if lu < 1e-6 or lv < 1e-6:
+                continue
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, (u[0] * v[0] + u[1] * v[1]) / (lu * lv)))))
+            if ang < 135 - 0.5:
+                sharp.append(f'{L} ({x:.2f}, {y:.2f}): {ang:.0f} deg')
+        R.add('si', 'bends on controlled nets (>= 135 deg)', 'WARN' if sharp else 'PASS', f'{len(sharp)} sharper',
+              '0', B.net_name[n], 'S10 rf-pcb-layout 3; SI p.33; HS p.88', sharp)
+        if kinds[n] == 'rf':
+            nv = sum(1 for v in B.vias if v['net'] == n)
+            R.add('si', 'vias in the RF line', 'WARN' if nv else 'PASS', nv, '0 (several in parallel if forced)',
+                  B.net_name[n], 'S10 rf-pcb-layout 4; MCHP 3.6')
     # ---- S4 crosstalk / S9 switch node / edge
     check_spacing_si(B, R, kinds)
 
@@ -817,6 +860,8 @@ def check_pair(B, R, n, pn, a, mask, vf=0.0):
         z = fieldsolve.impedance(H, ph.t_cu.get(L, 0.035), w, er, mask['t'], mask['er'], s=max(s, 0.02))['zdiff']
         err = abs(z - a['zdiff']) / a['zdiff']
         st = 'FAIL' if err > 0.15 or vf > 0.05 else ('WARN' if err > 0.10 else 'PASS')
+        if ln_ < 2.0 and st != 'PASS':
+            st = 'INFO'
         R.add('si', 'pair impedance (2-D field solve, as built)', st,
               f'{z:.1f} ohm ({L} w {w:.3f} s {s:.3f}, {ln_:.1f} mm)'
               + (f'; {100 * vf:.0f} % of the pair has no reference plane (value assumes one)' if vf > 0.05 else ''), f"{a['zdiff']:.0f} ohm +-10 %", name,
@@ -841,7 +886,7 @@ def check_spacing_si(B, R, kinds):
             kt = kinds.get(t['net'], 'none')
             if kt not in ('fast', 'diff', 'rf'):
                 continue
-            keep = D['pair_keep_mm'] if kt in ('diff', 'rf') else D['xtalk_edge_w'] * t['w']
+            keep = D['pair_keep_mm'] if kt in ('diff', 'rf') else D['xtalk_check_w'] * t['w']
             for s in bk.near(geom.bbox([t['a'], t['b']], t['w'] / 2)):
                 if s['net'] == t['net'] or kinds.get(s['net']) in ('ground', 'none'):
                     continue
