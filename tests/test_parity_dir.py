@@ -22,7 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gpuroute.core import CpuCore, target_box  # noqa: E402
 from gpuroute.gpu import GpuCore, run_jobs_dir  # noqa: E402
 from gpuroute.model import Model  # noqa: E402
-from gpuroute.problem import Problem  # noqa: E402
+from gpuroute.problem import Problem
+from gpuroute.physics import load_prepared  # noqa: E402
 from gpuroute.router import ANG, STEP_K, Job, Params, Router  # noqa: E402
 
 
@@ -101,7 +102,7 @@ def dir_cost(R, j, path):
                     return 'turn > 90'
                 bend = (0.0, p.b45, p.b90)[t]
             c = g * (1.0 if k < 4 else math.sqrt(2)) * dirf[sb, 0 if k < 2 else (1 if k < 4 else 2)] * fac[sb] * \
-                (1 + R.hist_trk[sb // M.NV].reshape(-1)[cb]) * soft(sb, cb) + bend
+                (1 + R.hist_layer(j.net, sb).reshape(-1)[cb]) * soft(sb, cb) + bend
             if b in tset and k >= 4:
                 c += p.bexit
             tot += c
@@ -152,7 +153,7 @@ def main():
     ap.add_argument('--plane-prob', type=float, default=0.5, help='share of plane nets tested as fan-outs')
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
-    M = Model(Problem(a.problem), a.pitch, pour_nets=a.pour_net)
+    M = Model(Problem(load_prepared(a.problem, log=lambda s: None)), a.pitch, pour_nets=a.pour_net)
     gpu = GpuCore(a.backend)
     print(f'{a.backend}: {gpu.device}')
     R = Router(M, gpu, Params(pref='-,v', wrong_way=1.3, diag_cost=1.6, b45=0.8, b90=2.0, bexit=0.8, via_cost=2.0,
@@ -166,7 +167,7 @@ def main():
     import ctypes
     i32 = ctypes.POINTER(ctypes.c_int32)
     gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(i32), R.cnt_via.ctypes.data_as(i32))
-    gpu.on_hist()
+    R.hist_changed()
     jobs = []
     for net in M.route_nets:
         att = M.attach[net]

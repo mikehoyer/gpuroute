@@ -18,6 +18,7 @@ import sys
 import pcbnew
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dru  # noqa: E402
 
 NM = 1e-6
@@ -140,7 +141,7 @@ def netclass_for(name, classes, patterns, assignments):
     return 'Default'
 
 
-def build_problem(board, pcb_path, pro_path, dru_path):
+def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None):
     """The problem dict of a loaded board. Deterministic: the same board content gives the same dict whatever the
     order of the board's item lists (KiCad keeps them in UUID order, and UUIDs are random on every regeneration)
     and whatever PYTHONHASHSEED is. Every list is sorted by a stable key; nothing iterates a hash-ordered set."""
@@ -282,7 +283,10 @@ def build_problem(board, pcb_path, pro_path, dru_path):
                       pcbnew.PAD_ATTRIB_NPTH: 'npth'}[attr],
                 # the pad's own override, else its footprint's (KiCad 7 resolves it this way; GetLocalClearance() is the
                 # pad's field alone and returned 0 for a footprint-level clearance, so tracks were routed at netclass)
-                local_clearance=round(mm(p.GetLocalClearanceOverrides(None)), 6)))
+                local_clearance=round(mm(p.GetLocalClearanceOverrides(None)), 6),
+                # resolved solder-mask expansion per side (pad, footprint or board setting; physics sign-off M7)
+                mask_margin=round(mm(p.GetSolderMaskExpansion()), 6),
+                fp_value=fp.GetValue()))
 
     # ---------------- tracks / vias ----------------
     tracks, vias = [], []
@@ -322,6 +326,12 @@ def build_problem(board, pcb_path, pro_path, dru_path):
                               spoke_width=mm(z.GetThermalReliefSpokeWidth()),
                               thermal=z.GetPadConnection() == pcbnew.ZONE_CONNECTION_THERMAL,
                               outline=poly_set(z.Outline())))
+            if z.IsTeardropArea():
+                zones[-1]['teardrop'] = True
+            if with_fill:
+                # as-built copper of the zone (the board's fill as saved / refilled by the caller), per layer
+                zones[-1]['fill'] = {lname[int(l)]: poly_set(z.GetFilledPolysList(l)) for l in cu
+                                     if z.GetLayerSet().Contains(l) and z.HasFilledPolysForLayer(l)}
 
     # ---------------- other copper (graphics, text) as fixed netless obstacles ----------------
     graphics = []
@@ -349,7 +359,7 @@ def build_problem(board, pcb_path, pro_path, dru_path):
     zones.sort(key=lambda z: (z['net'], z['priority'], z['layers'], jkey(z)))
     keepouts.sort(key=lambda k: (k['name'], k['layers'], jkey(k)))
     graphics.sort(key=lambda g: (g['layer'], g['net'], jkey(g)))
-    return dict(
+    prob = dict(
         format='gpuroute-problem', version=1, source=os.path.abspath(pcb_path), units='mm',
         layers=layers, outline=outline,
         rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
@@ -359,6 +369,71 @@ def build_problem(board, pcb_path, pro_path, dru_path):
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
         graphics=graphics)
+    if physics_path is not None:
+        # per-net physics (docs/physics-aware-routing.md 2.1): inferred < sidecar; stack-up from the board file
+        from gpuroute import physics as phys
+        side = json.load(open(physics_path)) if physics_path and os.path.exists(physics_path) else None
+        st = read_stackup(pcb_path, [l['name'] for l in layers])
+        prob['physics'] = phys.merge(prob, side, st)
+        prob['physics']['sidecar'] = os.path.abspath(physics_path) if side else None
+    return prob
+
+
+def read_stackup(pcb_path, cu_names):
+    """The board's (stackup ...) block (KiCad 7's BOARD_STACKUP is not usable from Python): copper thicknesses,
+    dielectric heights and er, mask; None when the board has no stack-up."""
+    import re
+    try:
+        txt = open(pcb_path).read()
+    except OSError:
+        return None
+    k = txt.find('(stackup')
+    if k < 0:
+        return None
+    depth, e = 0, k
+    while e < len(txt):
+        if txt[e] == '(':
+            depth += 1
+        elif txt[e] == ')':
+            depth -= 1
+            if depth == 0:
+                break
+        e += 1
+    blk = txt[k:e]
+    rows = re.findall(r'\(layer "([^"]+)" \(type "([^"]+)"\)([^\n]*)', blk)
+
+    def num(rest, key):
+        m = re.search(r'\(' + key + r' ([-0-9.eE]+)\)', rest)
+        return float(m.group(1)) if m else None
+    layers, diel, mask = [], [], None
+    prev_cu, pend = None, []
+    for name, typ, rest in rows:
+        if typ == 'copper':
+            layers.append(dict(name=name, t_cu=num(rest, 'thickness') or 0.035))
+            for d in pend:
+                d['below'] = name
+            diel += pend
+            pend = []
+            prev_cu = name
+        elif typ in ('prepreg', 'core'):
+            pend.append(dict(above=prev_cu, below=None, h=num(rest, 'thickness') or 0.2, er=num(rest, 'epsilon_r') or 4.5,
+                             kind=typ))
+        elif 'Solder Mask' in typ and mask is None:
+            mask = dict(t=num(rest, 'thickness') or 0.015, er=num(rest, 'epsilon_r') or 3.8)
+    if [l['name'] for l in layers] != list(cu_names):
+        return None
+    # several dielectric sub-layers between two coppers: one equivalent (sum h, h-weighted er; CI p.17)
+    merged = []
+    for d in diel:
+        if merged and merged[-1]['above'] == d['above'] and merged[-1]['below'] == d['below']:
+            m = merged[-1]
+            m['er'] = (m['er'] * m['h'] + d['er'] * d['h']) / (m['h'] + d['h'])
+            m['h'] += d['h']
+        else:
+            merged.append(dict(above=d['above'], below=d['below'], h=d['h'], er=d['er']))
+    bt = sum(l['t_cu'] for l in layers) + sum(d['h'] for d in merged)
+    return dict(source='kicad stackup', board_t=round(bt, 4), plating_um=20.0, layers=layers, dielectrics=merged,
+                mask=mask or dict(t=0.015, er=3.8))
 
 
 def write_problem(prob, path):
@@ -372,9 +447,21 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--pro')
     ap.add_argument('--dru')
+    ap.add_argument('--physics', nargs='?', const='', default=None,
+                    help='add the physics section (docs/physics-aware-routing.md); optional sidecar path, default '
+                         '<board>.physics.json when it exists')
+    ap.add_argument('--fill', action='store_true', help='export the zones\' filled copper (as-built sign-off)')
+    ap.add_argument('--refill', action='store_true', help='refill the zones before exporting the fill')
     a = ap.parse_args()
     base = os.path.splitext(a.pcb)[0]
-    prob = build_problem(pcbnew.LoadBoard(a.pcb), a.pcb, a.pro or base + '.kicad_pro', a.dru or base + '.kicad_dru')
+    board = pcbnew.LoadBoard(a.pcb)
+    if a.refill:
+        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+    side = None
+    if a.physics is not None:
+        side = a.physics or base + '.physics.json'
+    prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', a.dru or base + '.kicad_dru',
+                         with_fill=a.fill or a.refill, physics_path=side)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
     print(f"{a.out}: {len(prob['layers'])} layers, {len(prob['nets'])} nets, {len(prob['pads'])} pads, "

@@ -87,6 +87,11 @@ class Params:
     via_near_mm = 0.0
     via_far_cost = 6.0
     via_near_route = 0       # ... and the negotiation / clean-up searches price far vias the same way (topology)
+    # physics (docs/physics-aware-routing.md): with a problem `physics` section, per-net cost profiles (reference
+    # plane margin, switch-node / pair keep-away, neck limits) are added to the history term; 0 = ignore them
+    physics = 1
+    return_vias = 1          # physics: GND return via beside every reference-changing signal via (route.py, S7)
+    current_vias = 1         # physics: via arrays sized for the current at every layer change of a current net (C6)
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -116,7 +121,16 @@ class Router:
         nrc = len(M.rcs)
         self.cnt_trk = np.zeros((nrc, M.nr, G.ny, G.nx), np.int32)
         self.cnt_via = np.zeros((nrc, G.ny, G.nx), np.int32)
-        self.hist_trk = np.zeros((M.nr, G.ny, G.nx), np.float32)
+        # history per (cost profile, routing layer): profile 0 is the plain history (hist_trk is a view of it); the
+        # physics profiles p >= 1 hold hist_trk + their static extra cost (sync_hist), see physroute.build_profiles
+        self.phys = None
+        if self.p.physics and model.prob.d.get('physics'):
+            from .physroute import build_profiles
+            self.phys = build_profiles(self, log)
+        nprof = 1 + (len(self.phys['extra']) if self.phys else 0)
+        self._hist_buf = np.zeros((nprof, M.nr, G.ny, G.nx), np.float32)
+        self.hist_trk = self._hist_buf[0]
+        self.net_prof = self.phys['net_prof'] if self.phys else {}
         self.hist_via = np.zeros((G.ny, G.nx), np.float32)
         self.routes = defaultdict(list)       # net -> list of paths (int64 state indices)
         self.stamps = {}                      # net -> list of (array, kind, rc, li, flat idx)
@@ -142,6 +156,7 @@ class Router:
                 self.net_bbox[net] = (int(ii.min()), int(jj.min()), int(ii.max()), int(jj.max()))
         self.base_hist = self.pour_base()
         self.hist_trk[:] = self.base_hist
+        self.sync_hist()
         self.polishing = False
         self._ver = {}                        # net -> stamp version (caches keyed on a net's current routes)
         self._fmask = {}
@@ -160,7 +175,7 @@ class Router:
             li, v = s // M.NV, s % M.NV
             own.append(M.own_trk[rcs[v], li])
             cnt.append(self.cnt_trk[rcs[v], li])
-            hist.append(self.hist_trk[li])
+            hist.append(self.hist_layer(net, s))
         own.append(None)
         cnt.append(None)
         hist.append(None)
@@ -171,6 +186,46 @@ class Router:
                  keep=(own, cnt, hist))
         self._S[net] = S
         return S
+
+    def prof(self, net, v):
+        """Cost profile of a net's width variant v (0 = none)."""
+        pr = self.net_prof.get(net)
+        return pr[v] if pr else 0
+
+    def hist_layer(self, net, s):
+        """History (+ the net's physics extra) array of state layer s, [ny, nx] float32."""
+        M = self.m
+        return self._hist_buf[self.prof(net, s % M.NV), s // M.NV]
+
+    def sync_hist(self):
+        """Profiles >= 1 = plain history + their static extra cost (after every history change)."""
+        if len(self._hist_buf) > 1:
+            np.add(self._hist_buf[0][None], self.phys['extra'], out=self._hist_buf[1:])
+
+    def hist_changed(self, core=None):
+        self.sync_hist()
+        core = core or self.core
+        if hasattr(core, 'on_hist'):
+            core.on_hist()
+
+    def phys_extra_cost(self, net):
+        """Physics extra cost (mm equivalent, at zero history) of the net's current routes."""
+        if not self.phys or net not in self.net_prof:
+            return 0.0
+        M, N, nx, g = self.m, self.N, self.m.grid.nx, self.m.grid.g
+        tot = 0.0
+        for path in self.routes[net]:
+            s_arr, c_arr = path // N, path % N
+            for a in range(len(path) - 1):
+                sa, sb = int(s_arr[a]), int(s_arr[a + 1])
+                if sa != sb or sb >= M.nr * M.NV:
+                    continue
+                pf = self.prof(net, sb % M.NV)
+                if pf:
+                    ca, cb = int(c_arr[a]), int(c_arr[a + 1])
+                    diag = (ca % nx != cb % nx) and (ca // nx != cb // nx)
+                    tot += g * (1.41421356 if diag else 1.0) * float(self.phys['extra'][pf - 1, sb // M.NV].reshape(-1)[cb])
+        return tot
 
     def factor(self):
         M = self.m
@@ -708,8 +763,7 @@ class Router:
             self.stamp(net, +1)
         self.hist_trk[:] = self.base_hist
         self.hist_via[:] = 0
-        if hasattr(self.core, 'on_hist'):
-            self.core.on_hist()
+        self.hist_changed()
 
     def load_solution(self, sol):
         """Grid routes from a solution dict (one path per track segment, a two-state path per via), stamped. For
@@ -792,8 +846,7 @@ class Router:
                     for net in cutters:
                         self.pour_history(net)
                     self.spoke_history(p.pour_cut_hist, pads=pads)
-                    if hasattr(self.core, 'on_hist'):
-                        self.core.on_hist()
+                    self.hist_changed()
                     todo = [n for n in nets if n in cutters | starvers]
                     continue
             if not bad:
@@ -804,8 +857,7 @@ class Router:
                         self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
                     else:
                         self.hist_via.reshape(-1)[c[1]] += p.hist_inc
-            if hasattr(self.core, 'on_hist'):
-                self.core.on_hist()
+            self.hist_changed()
             pres = min(pres * p.pres_mult, p.pres_max)
             todo = [n for n in nets if n in bad]
             # M8 rip-up and retry: the same few nets stuck in conflict at full pressure -> rip up them and the nets
@@ -884,7 +936,8 @@ class Router:
     def route_cost(self, net):
         """Track length + vias * via_cost of the net's current routes (mm)."""
         segs, vias = self.net_geometry(net)
-        return sum(np.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs) + len(vias) * self.p.via_cost
+        return sum(np.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs) + len(vias) * self.p.via_cost \
+            + self.phys_extra_cost(net)
 
     def pour_base(self):
         """[nr, ny, nx] float32: pour_penalty inside the pours that count as planes (other nets' tracks there split
@@ -906,8 +959,7 @@ class Router:
     def cleanup(self, nets):
         self.hist_trk[:] = self.base_hist
         self.hist_via[:] = 0
-        if hasattr(self.core, 'on_hist'):
-            self.core.on_hist()
+        self.hist_changed()
         better = 0
         for net in nets:
             old_routes, old_unr = list(self.routes[net]), self.unrouted.get(net)
@@ -1553,12 +1605,10 @@ class Router:
             hist_save = self.hist_trk.copy()
             for (pn, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in self._pour_reg:
                 self.hist_trk[li, j0:j1, i0:i1] += ins * np.float32(self.p.pour_repair_cost)
-            if hasattr(self.core, 'on_hist'):
-                self.core.on_hist()
+            self.hist_changed()
             self.route_batch([net], self.p.cleanup_pres)
             self.hist_trk[:] = hist_save
-            if hasattr(self.core, 'on_hist'):
-                self.core.on_hist()
+            self.hist_changed()
             new = self.pour_islands()
             moved = {}
             if not self.unrouted.get(net) and any(a < b for a, b in zip(new, cur)) and self.conflicts_near(net):
@@ -1611,15 +1661,13 @@ class Router:
                         self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
                     else:
                         self.hist_via.reshape(-1)[c[1]] += p.hist_inc
-            if hasattr(self.core, 'on_hist'):
-                self.core.on_hist()
+            self.hist_changed()
             for o in bad:
                 if o not in moved:
                     moved[o] = (list(self.routes[o]), self.unrouted.get(o))
                 self.route_batch([o], p.pres_max)
         self.hist_trk[:], self.hist_via[:] = hist_t, hist_v
-        if hasattr(self.core, 'on_hist'):
-            self.core.on_hist()
+        self.hist_changed()
         return moved
 
     def revert(self, moved):
@@ -1998,7 +2046,7 @@ class Router:
                     di_, dj_ = cb % nx - ca % nx, cb // nx - ca // nx
                     k = STEP_K[(di_, dj_)]
                     tot += g * (1.0 if k < 4 else 1.41421356) * dirf[sb, 0 if dj_ == 0 else (1 if di_ == 0 else 2)] * fac[sb] \
-                        * (1.0 + float(self.hist_trk[sb // M.NV].reshape(-1)[cb]))
+                        * (1.0 + float(self.hist_layer(net, sb).reshape(-1)[cb]))
                     if head is None:
                         tot += p.bexit if k >= 4 else 0.0
                     else:
@@ -2027,8 +2075,7 @@ class Router:
         if self.p.pour_guard and self.p.spoke_penalty > 0:
             hist_save = self.hist_trk.copy()
             self.spoke_history(self.p.spoke_penalty)
-            if hasattr(base, 'on_hist'):
-                base.on_hist()
+            self.hist_changed(base)
         c0 = c1 = 0.0
         better = 0
         try:
@@ -2069,8 +2116,7 @@ class Router:
             self.polishing = False
             if hist_save is not None:
                 self.hist_trk[:] = hist_save
-                if hasattr(base, 'on_hist'):
-                    base.on_hist()
+                self.hist_changed(base)
         return c0, c1, better
 
     # ------------------------------------------------------------------ smoothing
