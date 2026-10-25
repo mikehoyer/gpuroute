@@ -469,3 +469,15 @@ nothing; pricing it needs a heading-carrying via state in both direction-aware k
   (GPUROUTE_DEVICES=auto|1|0,1; GPU 0 only with no openEMS / fe_sim / fea_gpu process, use < 20 %, >= 6 GiB VRAM
   free), keeps the best score with ties by run index. A repath timing had leaked into solution.json stats
   (repath_seconds): now repath_time_s, moved to the timing sidecar like every *_s.
+- Real carrier regenerated 25 Oct with all of it (UART J6, GPS V_BCKP supercap, PPS buffer U10, W 44.4, compact
+  MDI bus; route_pcb: repath, bus_space, via_pad_gap 0.25 + DRU 'fab: via to SMD pad' + via_pad_check gate,
+  decap_first, two GPUs, DRC-checked candidate choice, stitch-via pour-split repair, canonical final fill):
+  board sha256 d8937a8d..., DRC 0 / 0 / 0, 0 vias under 0.25 mm from any SMD pad (was 169 vias, 138 of them at
+  their own net's pad), identical bytes with GPUROUTE_DEVICES=auto (GPU 1 + 0) and =1.
+
+| carrier, kept run (route_pcb) | segments | vias | router length | right angles | jogs (tiny) | acute | stairs (segments) | via-pad < 0.25 | sign-off FAIL / WARN |
+|---|---|---|---|---|---|---|---|---|---|
+| before (66db577a, 25 Oct 05:34) | 1029 | 206 | 1461.5 mm | 144 | 203 (174) | 17 | 19 (258) | 169 | 8 / 49 |
+| after (d8937a8d; board 3 mm wider, +7 parts, compact MDI) | 910 | 215 | 1610.8 mm | 3 | 32 (8) | 21 | 7 (49) | 0 | 4 / 45 |
+Length is not comparable 1:1 (new parts and nets, wider board). gpuroute wall for the 3 best-of-N runs: 1105 s on
+GPU 1 alone, 666 s on GPU 1 + 0 (1.66 x); whole route_pcb 19.3 -> 12.0 min.
