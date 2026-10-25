@@ -282,7 +282,7 @@
     "pad": 0.6
    },
    "unit": "mm",
-   "conflict": "Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in profile jlc_bga, which needs the owner's approval."
+   "conflict": "Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in opt-in profile jlc_bga (owner approved 2026-10-25)."
   },
   {
    "id": "FO-VIA-2",
@@ -372,7 +372,7 @@
     "floor": 0.18
    },
    "unit": "mm",
-   "conflict": "JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; profile jlc_bga uses 0.10 inside BGA fields and is marked as needing owner approval."
+   "conflict": "JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; opt-in profile jlc_bga uses 0.10 inside BGA fields (owner approved 2026-10-25)."
   },
   {
    "id": "FO-CLR-2",
@@ -780,7 +780,7 @@
   },
   "jlc_bga": {
    "title": "JLC 4-layer, BGA via classes (NOT the owner default: smaller vias and 0.10 via-to-land in BGA fields)",
-   "approval": "needs owner approval (FO-VIA-1, FO-CLR-1)",
+   "approval": "owner approved 2026-10-25 (opt-in profile; FO-VIA-1, FO-CLR-1)",
    "bga_via_land": 0.1,
    "vias": [
     {
@@ -810,7 +810,7 @@
   },
   "jlc_vip": {
    "title": "JLC 4-layer with POFV via-in-pad (IPC-4761 Type VII, paid on 4-layer)",
-   "approval": "needs owner approval (paid option; FO-VIA-4/5)",
+   "approval": "owner approved 2026-10-25 (opt-in, paid option; FO-VIA-4/5)",
    "bga_via_land": 0.1,
    "vias": [
     {

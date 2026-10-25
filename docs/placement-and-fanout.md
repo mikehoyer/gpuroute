@@ -345,8 +345,8 @@ Fab profiles (`profiles` in fanout.json):
 | profile | vias (drill / pad) | via-in-pad | via to BGA land | approval |
 |---|---|---|---|---|
 | `jlc_std` (default) | 0.3 / 0.6 | no | 0.25 (0.18 floor) | owner's standing decisions |
-| `jlc_bga` | 0.3 / 0.6, 0.25 / 0.45 (JLC no surcharge), 0.2 / 0.4 (surcharge) | no | 0.10 (JLC 4-layer BGA guide) | **needs the owner's approval** (relaxes FO-VIA-1 and FO-CLR-1) |
-| `jlc_vip` | as jlc_bga | POFV Type VII: 0.15/0.25, 0.2/0.3, 0.2/0.35, 0.25/0.4, 0.3/0.45 | 0.10 | **needs the owner's approval** (paid option on 4 layers) |
+| `jlc_bga` | 0.3 / 0.6, 0.25 / 0.45 (JLC no surcharge), 0.2 / 0.4 (surcharge) | no | 0.10 (JLC 4-layer BGA guide) | **opt-in, owner approved 2026-10-25** (relaxes FO-VIA-1 and FO-CLR-1) |
+| `jlc_vip` | as jlc_bga | POFV Type VII: 0.15/0.25, 0.2/0.3, 0.2/0.35, 0.25/0.4, 0.3/0.45 | 0.10 | **opt-in, owner approved 2026-10-25** (paid option on 4 layers) |
 
 What each profile can fan out (geometry, synthetic tests, `tests/test_fanout.py`):
 
@@ -411,11 +411,11 @@ The table lists every rule whose JSON records a conflict (generated). The main o
 | PL-FID-3 | Not in the owner list. Added as WARN; on a railed panel the rail fiducials govern. |
 | PL-FID-4 | JLC / PCBWay include exactly 0.5 mm. Resolved: owner (< 0.5) is FAIL, = 0.5 is INFO. |
 | PL-DECAP-1 | No guide gives a number; "millimetres, not centimetres" (EMI p.54) and UG483 p.24 (1/40 wavelength of the mounted resonance) set the scale. 3 / 6 mm are [unsourced] thresholds inside that bound. |
-| FO-VIA-1 | Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in profile jlc_bga, which needs the owner's approval. |
+| FO-VIA-1 | Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in opt-in profile jlc_bga (owner approved 2026-10-25). |
 | FO-VIA-4 | ALT-BGA p.3 says via-in-pad should always be preferred for density and inductance despite the cost; owner: dog-bone unless Type VII is ordered. Resolved: owner (profile jlc_std has no via-in-pad; jlc_vip enables it). |
 | FO-VIA-7 | Dog-bones at 0.8-1.0 mm pitch sit 0.13-0.28 mm from the lands; owner tents every via (SKILL 5.5). Resolved: the fanout report lists dog-bone vias closer than this so the fab note can call them filled (VII) or let JLC expand the mask; the geometry rule stays FO-CLR-1. |
 | FO-VIA-8 | SKILL conflict table: "dog-bone pitch >= 0.5 mm" (HDI p.57-58). Vendors: a through-via dog-bone at 0.5 mm is impossible (AN10778, Altium, AdvancedPCB). Resolved by geometry: the generator only places what passes every clearance, so at 0.5 mm it reports failure unless via-in-pad (jlc_vip) is allowed. |
-| FO-CLR-1 | JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; profile jlc_bga uses 0.10 inside BGA fields and is marked as needing owner approval. |
+| FO-CLR-1 | JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; opt-in profile jlc_bga uses 0.10 inside BGA fields (owner approved 2026-10-25). |
 | FO-CLR-2 | UG483 p.24 Fig 2-1 prefers vias butted against the cap pads (no trace). Resolved: owner never allows an open via in an SMD pad (SKILL 5.5), so the stringer with a mask dam is kept. |
 | FO-CLR-4 | JLC: via hole-to-hole 0.20 but PTH (component) hole-to-hole 0.45. Resolved: the board rule (0.25) for vias; the placement checker applies 0.45 between component PTH holes. |
 | FO-NECK-1 | JLC accepts 3 mil (0.076) in BGA fan-outs, 0.09 preferred (JLC-CAP BGA; JLC-BGA); vendors use 0.08-0.10 between balls at 0.5-0.8 mm (UG1099 Table 3 p.14; AN10778). Resolved: owner floor 0.127; consequence: no trace between 0.5 mm balls (FO-BGA-4). |

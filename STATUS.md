@@ -300,7 +300,7 @@ exposed pad), plans each pin (plane via, signal via from the crossing-minimising
 places locked necks + vias with exact legality, renders each part, writes the copper into problem.json (and with
 `--solution` as a solution for `kicad/import_solution.py --also`); `fanout prune` drops unused escapes after routing.
 Fab profiles: `jlc_std` (owner: 0.3/0.6 only, 0.25/0.18 via to SMD pad, no via-in-pad), `jlc_bga` (0.25/0.45 and
-0.2/0.4 vias, 0.10 to BGA lands: needs the owner's approval), `jlc_vip` (POFV Type VII: needs approval, paid on 4 L).
+0.2/0.4 vias, 0.10 to BGA lands), `jlc_vip` (POFV Type VII, paid on 4 L): both opt-in, owner approved 2026-10-25.
 | case (synthetic unless noted) | jlc_std | jlc_bga | jlc_vip |
 |---|---|---|---|
 | BGA 0.8 mm 6x6, 0.40 lands | 0 of 20 via pins (owner rules: no 0.6 via fits) | 20 / 20 dog-bones, quadrant away from the centre | same |
