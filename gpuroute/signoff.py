@@ -178,7 +178,7 @@ class Report:
     def markdown(self, title, meta):
         s = [f'# {title}', '', *meta, '',
              '| group | check | scope | value | limit | status | source |', '|---|---|---|---|---|---|---|']
-        for r in sorted(self.rows, key=lambda r: (('current', 'si', 'thermal', 'dfm').index(r['group']),
+        for r in sorted(self.rows, key=lambda r: (('current', 'si', 'thermal', 'dfm', 'placement').index(r['group']),
                                                   ORDER[r['status']], r['check'], r['scope'])):
             s.append(f"| {r['group']} | {r['check']} | {r['scope']} | {r['value']} | {r['limit']} | **{r['status']}** "
                      f"| {r['source']} |")
@@ -1373,7 +1373,7 @@ def check_dfm(B, R, log):
 
 # ====================================================================== main
 def run(prob_d, sol=None, groups=('current', 'si', 'thermal', 'dfm'), backend='auto', ir_pitch=0.05,
-        th_pitch=0.25, log=print):
+        th_pitch=0.25, log=print, placement_sidecar=None):
     B = Board(prob_d, sol)
     R = Report()
     t = {}
@@ -1387,6 +1387,15 @@ def run(prob_d, sol=None, groups=('current', 'si', 'thermal', 'dfm'), backend='a
             check_thermal(B, R, th_pitch, backend, log)
         elif g == 'dfm':
             check_dfm(B, R, log)
+        elif g == 'placement':
+            # placement / DFA checks (gpuroute/placecheck.py, rules PL-* in gpuroute/rules/placement.json); needs the
+            # problem's footprints section (kicad/export.py --footprints)
+            from .placecheck import check_placement
+            if 'footprints' in prob_d:
+                check_placement(prob_d, R, placement_sidecar, log)
+            else:
+                R.add('placement', 'placement checks', 'INFO', 'skipped', '', 'board',
+                      'no footprints section (kicad/export.py --footprints)')
         t[g] = round(time.perf_counter() - t0, 1)
         log(f'signoff {g}: {t[g]} s')
     return B, R, t
@@ -1399,7 +1408,9 @@ def main():
     ap.add_argument('--md')
     ap.add_argument('--json')
     ap.add_argument('--backend', default='auto')
-    ap.add_argument('--only', default='current,si,thermal,dfm')
+    ap.add_argument('--only', default=None, help='groups (default current,si,thermal,dfm and placement when the '
+                    'problem has a footprints section)')
+    ap.add_argument('--placement-sidecar', help='placement sidecar (gpuroute/placecheck.py)')
     ap.add_argument('--ir-pitch', type=float, default=0.05)
     ap.add_argument('--th-pitch', type=float, default=0.25)
     ap.add_argument('--title', default=None)
@@ -1410,8 +1421,10 @@ def main():
         prob['physics'] = merge(prob)
         print('note: problem has no physics section; inferred only (no currents, no part power)', file=sys.stderr)
     sol = json.load(open(a.solution)) if a.solution else None
-    B, R, t = run(prob, sol, a.only.split(','), a.backend, a.ir_pitch, a.th_pitch,
-                  log=lambda s: print(s, file=sys.stderr))
+    only = a.only or ('current,si,thermal,dfm' + (',placement' if 'footprints' in prob else ''))
+    pside = json.load(open(a.placement_sidecar)) if a.placement_sidecar else None
+    B, R, t = run(prob, sol, only.split(','), a.backend, a.ir_pitch, a.th_pitch,
+                  log=lambda s: print(s, file=sys.stderr), placement_sidecar=pside)
     meta = [f"Source: {prob.get('source')}" + (f' + {a.solution}' if a.solution else ''),
             f"Stack-up: {B.ph.stackup.get('source')}; fills: {'as built' if B.has_fill else 'none (outline model)'}; "
             f"sidecar: {prob['physics'].get('sidecar')}",

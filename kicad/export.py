@@ -141,7 +141,34 @@ def netclass_for(name, classes, patterns, assignments):
     return 'Default'
 
 
-def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None):
+def export_footprints(board):
+    """Footprint records for placement (docs/placement-and-fanout.md 3.1): reference, value, library id, position,
+    rotation, side, attributes, courtyard polygons (board frame), pad counts, 3D model names. Sorted by reference."""
+    out = []
+    for fp in board.GetFootprints():
+        fp.BuildCourtyardCaches()
+        side = 'B' if fp.IsFlipped() else 'F'
+        cy = fp.GetCourtyard(pcbnew.B_CrtYd if fp.IsFlipped() else pcbnew.F_CrtYd)
+        court = poly_set(cy) if cy.OutlineCount() else []
+        bb = fp.GetBoundingBox(False, False)
+        at = fp.GetAttributes()
+        pads = list(fp.Pads())
+        out.append(dict(
+            ref=fp.GetReference(), value=fp.GetValue(), lib=fp.GetFPID().GetUniStringLibId(), pos=xy(fp.GetPosition()),
+            rot=round(fp.GetOrientationDegrees() % 360.0, 4), side=side, locked=bool(fp.IsLocked()),
+            smd=bool(at & pcbnew.FP_SMD), tht=bool(at & pcbnew.FP_THROUGH_HOLE),
+            board_only=bool(at & pcbnew.FP_BOARD_ONLY), no_pos=bool(at & pcbnew.FP_EXCLUDE_FROM_POS_FILES),
+            no_bom=bool(at & pcbnew.FP_EXCLUDE_FROM_BOM), courtyard=court,
+            bbox=[round(mm(bb.GetLeft()), 6), round(mm(bb.GetTop()), 6), round(mm(bb.GetRight()), 6),
+                  round(mm(bb.GetBottom()), 6)],
+            n_pads=len(pads), n_pth=sum(p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH for p in pads),
+            n_npth=sum(p.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH for p in pads),
+            models=sorted(os.path.basename(m.m_Filename) for m in fp.Models())))
+    out.sort(key=lambda f: (f['ref'], f['pos'], jkey(f)))
+    return out
+
+
+def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None, footprints=False):
     """The problem dict of a loaded board. Deterministic: the same board content gives the same dict whatever the
     order of the board's item lists (KiCad keeps them in UUID order, and UUIDs are random on every regeneration)
     and whatever PYTHONHASHSEED is. Every list is sorted by a stable key; nothing iterates a hash-ordered set."""
@@ -369,6 +396,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
         graphics=graphics)
+    if footprints:
+        prob['footprints'] = export_footprints(board)
     if physics_path is not None:
         # per-net physics (docs/physics-aware-routing.md 2.1): inferred < sidecar; stack-up from the board file
         from gpuroute import physics as phys
@@ -452,6 +481,8 @@ def main():
                          '<board>.physics.json when it exists')
     ap.add_argument('--fill', action='store_true', help='export the zones\' filled copper (as-built sign-off)')
     ap.add_argument('--refill', action='store_true', help='refill the zones before exporting the fill')
+    ap.add_argument('--footprints', action='store_true',
+                    help='add the footprints section (placement checker / placer, docs/placement-and-fanout.md)')
     a = ap.parse_args()
     base = os.path.splitext(a.pcb)[0]
     board = pcbnew.LoadBoard(a.pcb)
@@ -461,7 +492,7 @@ def main():
     if a.physics is not None:
         side = a.physics or base + '.physics.json'
     prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', a.dru or base + '.kicad_dru',
-                         with_fill=a.fill or a.refill, physics_path=side)
+                         with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
     print(f"{a.out}: {len(prob['layers'])} layers, {len(prob['nets'])} nets, {len(prob['pads'])} pads, "

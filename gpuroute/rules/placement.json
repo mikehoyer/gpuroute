@@ -1,0 +1,1053 @@
+{
+ "format": "gpuroute-rules",
+ "area": "placement",
+ "version": 1,
+ "sources": {
+  "OWNER": {
+   "title": "Owner standing decisions, pcb-design-guides skill section 0 (24 Oct 2026)",
+   "file": "~/.claude/skills/pcb-design-guides/SKILL.md",
+   "url": ""
+  },
+  "SKILL": {
+   "title": "pcb-design-guides skill (Sierra Circuits guides distilled; page keys CT, DFA, DFM, VIA, HP, KC, ... as in the skill)",
+   "file": "~/.claude/skills/pcb-design-guides/SKILL.md + references/",
+   "url": ""
+  },
+  "RFSKILL": {
+   "title": "rf-pcb-layout skill",
+   "file": "~/.claude/skills/rf-pcb-layout/SKILL.md",
+   "url": ""
+  },
+  "ALT-BGA": {
+   "title": "Altium, C. Keller, BGA Fanout Routing (owner-supplied, 4 pp.)",
+   "file": "refs/owner_BGA_Fanout-Routing_EN.pdf",
+   "url": ""
+  },
+  "ALT-MATCH": {
+   "title": "Altium (Z. Peterson), How to Match PCB Via Types to BGA Pitch",
+   "file": "refs/altium_res_how-match-pcb-types-bga-pitch.html",
+   "url": "https://resources.altium.com/p/how-match-pcb-types-bga-pitch"
+  },
+  "ALT-BGADES": {
+   "title": "Altium (C. Yap), How to Successfully Design With a BGA",
+   "file": "refs/altium_res_how-to-successfully-design-a-bga.html",
+   "url": "https://resources.altium.com/p/how-to-successfully-design-a-bga"
+  },
+  "ALT-FANSTRAT": {
+   "title": "Altium, Utilizing Fanout Strategies to Maximize PCB Real Estate",
+   "file": "refs/altium_res_utilizing-fanout-strategies-to-maximize-pcb-real-estate.html",
+   "url": "https://resources.altium.com/p/utilizing-fanout-strategies-to-maximize-pcb-real-estate"
+  },
+  "ALT-2SIDE": {
+   "title": "Altium (Z. Peterson), Best Design Practices for Double-Sided PCB Reflow Soldering with SMD Parts",
+   "file": "refs/altium_res_best-design-practices-double-sided-pcb-soldering-smd-parts.html",
+   "url": "https://resources.altium.com/p/best-design-practices-double-sided-pcb-soldering-smd-parts"
+  },
+  "ALT-DFA": {
+   "title": "Altium / Sierra, DFA Guidelines for an Efficient PCB Design",
+   "file": "refs/altium_res_dfa-guidelines-efficient-pcb-design.html",
+   "url": "https://resources.altium.com/p/dfa-guidelines-efficient-pcb-design"
+  },
+  "ALT-DECAP": {
+   "title": "Altium, When Does Decoupling Capacitor Location Matter on a PCB?",
+   "file": "refs/altium_res_when-does-decoupling-capacitor-location-matter-pcb.html",
+   "url": "https://resources.altium.com/p/when-does-decoupling-capacitor-location-matter-pcb"
+  },
+  "ALT-DECAPVIA": {
+   "title": "Altium, Decoupling Capacitor Connections: Traces or Vias?",
+   "file": "refs/altium_res_decoupling-capacitor-connections-traces-or-vias.html",
+   "url": "https://resources.altium.com/p/decoupling-capacitor-connections-traces-or-vias"
+  },
+  "AD-PLACE": {
+   "title": "Altium Designer documentation, Placement Rule Types",
+   "file": "refs/altium_doc_placement_rule_types.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/placement"
+  },
+  "AD-ROUTE": {
+   "title": "Altium Designer documentation, Routing Rule Types (Fanout Control, Neck-Down)",
+   "file": "refs/altium_doc_routing_rule_types.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing"
+  },
+  "AD-IROUTE": {
+   "title": "Altium Designer documentation, Interactive Routing: Fanout and Escape Routes",
+   "file": "refs/altium_doc_interactive_routing.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/routing/interactive"
+  },
+  "IPC-7351B": {
+   "title": "IPC-7351B table of contents and sample pages (free)",
+   "file": "refs/ipc_toc_IPC-7351B.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-7351B.pdf"
+  },
+  "IPC-7095E": {
+   "title": "IPC-7095E table of contents (free)",
+   "file": "refs/ipc_toc_IPC-7095E.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-7095E_toc.pdf"
+  },
+  "IPC-4761": {
+   "title": "IPC-4761 table of contents and sample (free)",
+   "file": "refs/ipc_toc_IPC-4761.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-4761.pdf"
+  },
+  "IPC-2221B": {
+   "title": "IPC-2221B table of contents (free)",
+   "file": "refs/ipc_toc_IPC-2221B.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-2221B.pdf"
+  },
+  "PCBSYNC": {
+   "title": "pcbsync, IPC-7351 guide (secondary, quotes IPC-7351B)",
+   "file": "refs/ipc_secondary_pcbsync_7351.html",
+   "url": "https://pcbsync.com/?p=35832"
+  },
+  "PCBLIB": {
+   "title": "PCB Libraries forum topic 3372, Placement Courtyard Excess (T. Hausherr, secondary)",
+   "file": "refs/ipc_secondary_pcblibraries_forum_3372.html",
+   "url": "https://www.pcblibraries.com/forum/topic3372.html"
+  },
+  "JLC-CAP": {
+   "title": "JLCPCB PCB Capabilities",
+   "file": "refs/jlc_pcb_capabilities.html",
+   "url": "https://jlcpcb.com/capabilities/pcb-capabilities"
+  },
+  "JLC-ASSY": {
+   "title": "JLCPCB PCB Assembly Capabilities",
+   "file": "refs/jlc_assembly_capabilities.html",
+   "url": "https://jlcpcb.com/capabilities/pcb-assembly-capabilities"
+  },
+  "JLC-BGA": {
+   "title": "JLCPCB BGA Design Guidelines (updated 9 Sep 2026)",
+   "file": "refs/jlc_help_bga_design_guidelines.html",
+   "url": "https://jlcpcb.com/help/article/bga-design-guidelines---pcb-layout-recommendations-for-bga-packages"
+  },
+  "JLC-POFV": {
+   "title": "JLCPCB blog, Free Via-in-Pad on 6-20 Layer PCBs with POFV",
+   "file": "refs/jlc_blog_free_via_in_pad_pofv.html",
+   "url": "https://jlcpcb.com/blog/Free-Via-in-Pad-on-6-20-Layer-PCBs-with-POFV"
+  },
+  "JLC-COVER": {
+   "title": "JLCPCB help, Via Covering in PCBs",
+   "file": "refs/jlc_help_via_covering.html",
+   "url": "https://jlcpcb.com/help/article/pcb-via-covering"
+  },
+  "JLC-ESC": {
+   "title": "JLCPCB blog, Effective BGA Escape Routing Strategies",
+   "file": "refs/jlc_blog_escape_routing.html",
+   "url": "https://jlcpcb.com/blog/effective-escape-routing-strategies"
+  },
+  "JLC-FID": {
+   "title": "JLCPCB blog, What Are Fiducial Marks?",
+   "file": "refs/jlc_blog_fiducial_marks.html",
+   "url": "https://jlcpcb.com/blog/fiducial-marks"
+  },
+  "JLC-TERMS": {
+   "title": "JLCPCB, Terms and Conditions of JLCPCB Assembly Service",
+   "file": "refs/jlc_help_assembly_terms.html",
+   "url": "https://jlcpcb.com/help/article/61-Terms-and-Conditions-of-JLCPCB-Assembly-Service"
+  },
+  "PCBW-BGA": {
+   "title": "PCBWay, PCB BGA",
+   "file": "refs/pcbway_pcb_bga.html",
+   "url": "https://www.pcbway.com/pcb_prototype/PCB_BGA.html"
+  },
+  "PCBW-PANEL": {
+   "title": "PCBWay, PCB Panelization, Breakaway Rails, Fiducial Marks, Tooling Holes",
+   "file": "refs/pcbway_pcb_panelization__breakaway_rails__fiducial_marks_.html",
+   "url": "https://www.pcbway.com/helpcenter/design_instruction/PCB_Panelization__Breakaway_Rails__Fiducial_Marks__Tooling_Holes.html"
+  },
+  "PCBW-REMIND": {
+   "title": "PCBWay, Assembly Special Remind",
+   "file": "refs/pcbway_assembly-special-remind.html",
+   "url": "https://www.pcbway.com/assembly-special-remind.html"
+  },
+  "ADVPCB": {
+   "title": "Advanced Circuits (AdvancedPCB), Tech Talk: Highly Reliable Via-In-Pad Design (Feb 2013)",
+   "file": "refs/advcirc_techtalk_via_in_pad_2013.pdf",
+   "url": "https://www.advancedpcb.com/"
+  },
+  "WURTH": {
+   "title": "Wuerth WEdirekt, Design Guide 03/25 for PCBs from the online shop",
+   "file": "refs/wurth_wedirekt_basic_design_guide_0325_en.pdf",
+   "url": "https://www.wedirekt.com/web/cms/content/_files//pdf1/basic_design-guide_110325_en_web.pdf"
+  },
+  "SC-BLOG": {
+   "title": "Sierra Circuits blog, How to breakout a .5mm BGA",
+   "file": "refs/sierra_blog_how_to_breakout_a_5mm_bga.html",
+   "url": "https://www.protoexpress.com/blog/how-to-breakout-a-5mm-bga/"
+  },
+  "VSE": {
+   "title": "VSE, Wave Soldering Placement Guidelines (assembler)",
+   "file": "refs/misc_vse_wave_soldering_placement.html",
+   "url": "https://www.vse.com/blog/wave-soldering-placement-guidelines/"
+  },
+  "UG1099": {
+   "title": "AMD UG1099 v2.0, Recommended Design Rules and Strategies for BGA Devices",
+   "file": "refs/amd_ug1099_bga_design_rules.pdf",
+   "url": "https://docs.amd.com/r/en-US/ug1099-bga-device-design-rules"
+  },
+  "UG483": {
+   "title": "AMD UG483 v1.14, 7 Series FPGAs PCB Design Guide",
+   "file": "refs/amd_ug483_7series_pcb.pdf",
+   "url": "https://docs.amd.com/"
+  },
+  "UG583": {
+   "title": "AMD UG583 v1.29, UltraScale Architecture PCB Design",
+   "file": "refs/amd_ug583_ultrascale_pcb.pdf",
+   "url": "https://docs.amd.com/r/en-US/ug583-ultrascale-pcb-design"
+  },
+  "AN114": {
+   "title": "Altera/Intel AN 114 (683481), Board Design Guidelines for Programmable Device Packages",
+   "file": "refs/intel_an114_683481.pdf",
+   "url": "https://docs.altera.com/r/docs/683481/current"
+  },
+  "AN10778": {
+   "title": "NXP AN10778 Rev 2, PCB layout guidelines for NXP MCUs in BGA packages",
+   "file": "refs/nxp_an10778.pdf",
+   "url": "https://www.nxp.com/docs/en/application-note/AN10778.pdf"
+  },
+  "AN1902": {
+   "title": "NXP AN1902 Rev 9, Assembly guidelines for QFN and SON packages",
+   "file": "refs/nxp_an1902.pdf",
+   "url": "https://www.nxp.com/docs/en/application-note/AN1902.pdf"
+  },
+  "SPRU811": {
+   "title": "TI SPRU811A, Flip Chip Ball Grid Array Package Reference Guide",
+   "file": "refs/ti_spru811_fcbga.pdf",
+   "url": "https://www.ti.com/lit/pdf/spru811"
+  },
+  "SPRABB3": {
+   "title": "TI SPRABB3, PCB Design Guidelines for 0.5mm Package-on-Package Applications Processor, Part I",
+   "file": "refs/ti_sprabb3_nfbga.pdf",
+   "url": "https://www.ti.com/lit/pdf/sprabb3"
+  },
+  "SPRAAV1": {
+   "title": "TI SPRAAV1C, PCB Design Guidelines for 0.4mm Package-On-Package (PoP) Packages, Part I",
+   "file": "refs/ti_spraav1_pop.pdf",
+   "url": "https://www.ti.com/lit/pdf/spraav1"
+  },
+  "SLUA271": {
+   "title": "TI SLUA271C, QFN and SON PCB Attachment",
+   "file": "refs/ti_slua271_qfn_son.pdf",
+   "url": "https://www.ti.com/lit/pdf/slua271"
+  },
+  "SSYZ015": {
+   "title": "TI SSYZ015B, MicroStar BGA Packaging Reference Guide",
+   "file": "refs/ti_ssyz015_microstar_bga.pdf",
+   "url": "https://www.ti.com/lit/pdf/ssyz015"
+  },
+  "TN02024": {
+   "title": "Lattice FPGA-TN-02024 v4.1, PCB Layout Recommendations for BGA Packages",
+   "file": "refs/lattice_tn02024_bga.pdf",
+   "url": ""
+  },
+  "DF40": {
+   "title": "Hirose DF40 Series catalog (1 May 2020)",
+   "file": "refs/hirose_df40_series_catalog.pdf",
+   "url": "https://datasheet.lcsc.com/datasheet/pdf/64263735f593df7939d34534ad34b7d6.pdf"
+  },
+  "CM4": {
+   "title": "Raspberry Pi Compute Module 4 datasheet",
+   "file": "refs/rpi_cm4_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm4/cm4-datasheet.pdf"
+  },
+  "CM5": {
+   "title": "Raspberry Pi Compute Module 5 datasheet",
+   "file": "refs/rpi_cm5_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf"
+  },
+  "CM4IO": {
+   "title": "Raspberry Pi CM4IO board datasheet",
+   "file": "refs/rpi_cm4io_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm4io/cm4io-datasheet.pdf"
+  }
+ },
+ "rules": [
+  {
+   "id": "PL-SIDE-1",
+   "group": "side",
+   "rule": "Prefer a single-sided SMT build (one reflow); every flip costs assembly time",
+   "applies": "any board",
+   "source": "SKILL 10.2 (DFA p.10); JLC-ASSY (Economic PCBA is single-sided only)",
+   "tag": "cited",
+   "key": "place.side.prefer_single",
+   "value": null,
+   "check": "side_single"
+  },
+  {
+   "id": "PL-SIDE-2",
+   "group": "side",
+   "rule": "Small passives (chip <= 1206) and small discretes (SOD / SOT-23 class) may go on the bottom of a double-sided board",
+   "applies": "double-sided boards",
+   "source": "ALT-2SIDE Overlapping BGAs (caps behind BGAs); TN02024 p.28; SPRABB3 p.24 Fig 34; SKILL 10.2",
+   "tag": "cited",
+   "key": "place.side.bottom_ok_classes",
+   "value": [
+    "chip_small",
+    "discrete_small"
+   ],
+   "check": "side_class"
+  },
+  {
+   "id": "PL-SIDE-3",
+   "group": "side",
+   "rule": "Top only: through-hole, hand-soldered, reflow-sensitive, connectors, heat-sinked parts, and parts taller than the bottom height limit",
+   "applies": "double-sided boards",
+   "source": "SKILL 8.8 (HP p.42-45: heavy and tall parts on top); ALT-2SIDE (heavy parts hand / selective soldered); VSE (no tall SMD on the wave side); AD-PLACE Permitted Layers",
+   "tag": "cited",
+   "key": "place.side.top_only",
+   "value": [
+    "tht",
+    "hand_solder",
+    "reflow_sensitive",
+    "connector",
+    "heatsink"
+   ],
+   "check": "side_class"
+  },
+  {
+   "id": "PL-SIDE-4",
+   "group": "side",
+   "rule": "Bottom-side part height limit (parts hang through the second reflow; probe / fixture clearance)",
+   "applies": "bottom-side parts",
+   "source": "derived from SKILL 10.6 (test-point shadow L = 0.29 H + 0.7 mm) and DFT p.11; no source states a bottom reflow height",
+   "tag": "unsourced",
+   "key": "place.side.bottom_max_h",
+   "value": 4.0,
+   "unit": "mm"
+  },
+  {
+   "id": "PL-SIDE-5",
+   "group": "side",
+   "rule": "Nothing heavy on the side that sees the second reflow upside down (the first-pass side, normally the bottom): mass / total pad contact area <= 30 g/in2 (0.0465 g/mm2) warn, 200 g/in2 (0.31 g/mm2) fail",
+   "applies": "bottom-side parts of a double-sided reflow board",
+   "source": "SPRU811 p.37 and SSYZ015 p.20 (200 g/in2, verified); 30 g/in2 Pb-free from Liu / Geiger / Shangguan, Component Candidacy of Second Side Reflow (secondary, not verified)",
+   "tag": "cited",
+   "key": "place.side.mass_per_area",
+   "value": {
+    "warn_g_per_mm2": 0.0465,
+    "fail_g_per_mm2": 0.31
+   },
+   "unit": "g/mm2",
+   "conflict": "Two values: TI 200 g/in2 (verified text), the reflow literature 30 g/in2 for Pb-free (secondary only). Resolved: 30 = WARN, 200 = FAIL.",
+   "check": "side_mass"
+  },
+  {
+   "id": "PL-SIDE-6",
+   "group": "side",
+   "rule": "Interpretation of \"second reflow side\": the side reflowed first (bottom) goes through the second reflow hanging upside down; the heavy parts go on the side reflowed last (top)",
+   "applies": "double-sided reflow",
+   "source": "ALT-2SIDE Offset BGAs (light parts reflowed first, heavy BGA alone on the second pass)",
+   "tag": "cited",
+   "key": "place.side.first_pass",
+   "value": "B"
+  },
+  {
+   "id": "PL-SIDE-7",
+   "group": "side",
+   "rule": "Never a BGA directly opposite another BGA; no leadless parts (BGA / QFN / LGA) mirrored top and bottom at the same XY (X-ray, rework, reliability)",
+   "applies": "double-sided boards",
+   "source": "SKILL 10.2 (DFA p.27); SPRABB3 17 p.13; SPRAAV1 12 p.9",
+   "tag": "cited",
+   "check": "side_mirror"
+  },
+  {
+   "id": "PL-SIDE-8",
+   "group": "side",
+   "rule": "Under a top-side BGA only small passives (decoupling caps, chip <= 0603) on the bottom, lands >= 0.33 mm apart, no open vias between them",
+   "applies": "bottom parts inside a top BGA courtyard",
+   "source": "SPRU811 p.37; SSYZ015 p.20; ALT-2SIDE; SPRABB3 p.24",
+   "tag": "cited",
+   "key": "place.side.under_bga",
+   "value": {
+    "classes": [
+     "chip_small"
+    ],
+    "max_chip": "0603",
+    "land_gap": 0.33
+   },
+   "unit": "mm",
+   "check": "side_under"
+  },
+  {
+   "id": "PL-SIDE-9",
+   "group": "side",
+   "rule": "Under a top-side heat-sinked or hot part: no bottom parts inside its courtyard unless declared (heat sink back-plate / clip, hot spot)",
+   "applies": "bottom parts under heat-sinked / hot top parts",
+   "source": "SKILL 8.8; HP p.53-56 (heatsink mounting); IPC-7095E 6.7.5 (title only)",
+   "tag": "cited",
+   "check": "side_under"
+  },
+  {
+   "id": "PL-SIDE-10",
+   "group": "side",
+   "rule": "Any bottom-side SMD part needs JLC Standard PCBA (rails and fiducials mandatory); Economic PCBA is single-sided only",
+   "applies": "JLC-assembled boards",
+   "source": "JLC-ASSY; JLC-TERMS item 5",
+   "tag": "cited",
+   "check": "side_single"
+  },
+  {
+   "id": "PL-SPACE-1",
+   "group": "space",
+   "rule": "Courtyards never overlap on the same side",
+   "applies": "all parts",
+   "source": "SKILL 10.1 (DFA p.19-20, p.30); IPC-7351B 3.4.1 (title); AD-PLACE Component Clearance",
+   "tag": "owner",
+   "key": "place.space.courtyard_overlap",
+   "value": 0.0,
+   "unit": "mm",
+   "check": "space_overlap"
+  },
+  {
+   "id": "PL-SPACE-2",
+   "group": "space",
+   "rule": "Courtyard excess around the part: 0.25 mm (0.15 below 0603); connectors, crystals, cans 0.5 mm + mating space; BGA 1.0 mm",
+   "applies": "part spacing (courtyard to courtyard when the library courtyard is tighter)",
+   "source": "SKILL 10.1 (DFA p.30, p.47); PCBSYNC and PCBLIB (IPC-7351B nominal 0.25, least 0.10, most 0.50)",
+   "tag": "owner",
+   "key": "place.space.courtyard",
+   "value": {
+    "default": 0.25,
+    "small": 0.15,
+    "conn": 0.5,
+    "bga": 1.0
+   },
+   "unit": "mm",
+   "conflict": "IPC-7351B density levels A 0.50 / B 0.25 / C 0.10 (secondary); BGA 1.0 only secondary. Resolved: owner values = level B.",
+   "check": "space_excess"
+  },
+  {
+   "id": "PL-SPACE-3",
+   "group": "space",
+   "rule": "Chip-to-chip minimum spacing (DFA p.48-49 table, pad end to pad end, side by side): 0402-0402 0.30 / 0.46 / 0.25 mm (A / B / C); larger parts per the table",
+   "applies": "chip pairs on one side (A column, larger part decides)",
+   "source": "SKILL 10.1, dfa_dft 3.4 (DFA p.48-49)",
+   "tag": "owner",
+   "key": "place.space.chip_a",
+   "value": {
+    "0201": 0.25,
+    "0402": 0.3,
+    "0603": 0.38,
+    "0805": 0.51,
+    "1206": 0.64
+   },
+   "unit": "mm",
+   "check": "space_chip"
+  },
+  {
+   "id": "PL-SPACE-4",
+   "group": "space",
+   "rule": "Land to land of adjacent parts >= 0.508 mm; SMD body gap >= height of the taller part for rework (45 degree access)",
+   "applies": "adjacent SMD parts (WARN)",
+   "source": "SPRU811 p.37",
+   "tag": "cited",
+   "key": "place.space.rework",
+   "value": {
+    "land": 0.508,
+    "height_factor": 1.0
+   },
+   "unit": "mm",
+   "conflict": "Conflicts with dense 0402 packing (DFA 0.30) and the owner's 0.25 courtyards. Resolved: WARN only (rework access), the owner's courtyard rule is the FAIL.",
+   "check": "space_rework"
+  },
+  {
+   "id": "PL-SPACE-5",
+   "group": "space",
+   "rule": "PTH component hole to hole >= 0.45 mm (JLC pad hole-to-hole); vias 0.25",
+   "applies": "component PTH holes",
+   "source": "JLC-CAP Drilling (pad hole-to-hole 0.45, via 0.20); SKILL 2 (0.25)",
+   "tag": "cited",
+   "key": "place.space.pth_h2h",
+   "value": 0.45,
+   "unit": "mm",
+   "check": "space_holes"
+  },
+  {
+   "id": "PL-SPACE-6",
+   "group": "space",
+   "rule": "SMT pad edge to hole wall >= 0.20 mm; pad edge to annular ring >= 0.18; hand soldering 1.27-2.54 mm",
+   "applies": "SMD pads near THT / NPTH holes",
+   "source": "SKILL 10.3 (DFA p.30, p.50); ALT-DFA Part-to-hole spacing",
+   "tag": "owner",
+   "key": "place.space.pad_hole",
+   "value": {
+    "hole": 0.2,
+    "ring": 0.18,
+    "hand": 1.27
+   },
+   "unit": "mm",
+   "check": "space_holes"
+  },
+  {
+   "id": "PL-SPACE-7",
+   "group": "space",
+   "rule": "Routing channel between parts: width from the routing demand across it, tracks x (w + s) + s, minimum one track",
+   "applies": "placer legalisation",
+   "source": "derived (channel capacity = (gap - s) / (w + s), AN114 Table 11 p.19 generalised); demand from the global routing pass",
+   "tag": "derived",
+   "key": "place.space.channel",
+   "value": null,
+   "unit": "mm"
+  },
+  {
+   "id": "PL-SPACE-8",
+   "group": "space",
+   "rule": "Small parts not right beside large ones in the hot-gas shadow; tall parts not in front of short ones",
+   "applies": "placement review (INFO)",
+   "source": "SKILL dfa_dft 3.8 (DFA p.45), 9.1 (DFT p.6)",
+   "tag": "cited"
+  },
+  {
+   "id": "PL-SPACE-9",
+   "group": "space",
+   "rule": "BGA rework clearance ~2 mm; ICT hold-down 5.08 mm around BGAs and between adjacent BGAs",
+   "applies": "BGAs (INFO; ICT only if a fixture is planned)",
+   "source": "SKILL dfa_dft 10.5 (DFT p.22); IPC-7095E 6.1.2 (title only; ~2 mm secondary)",
+   "tag": "cited",
+   "key": "place.space.bga_rework",
+   "value": {
+    "rework": 2.0,
+    "ict": 5.08
+   },
+   "unit": "mm",
+   "check": "space_bga"
+  },
+  {
+   "id": "PL-EDGE-1",
+   "group": "edge",
+   "rule": "Part to board edge: large parts 3.18 mm, small parts 0.64 mm, hand-fitted parts 0.25 mm; more on the secondary side; less only with rails (owner: rails only when ordering JLC PCBA)",
+   "applies": "courtyard to outline",
+   "source": "SKILL 10.3 (DFA p.29-30, p.50); ALT-DFA Part-to-edge spacing; OWNER 0.6",
+   "tag": "owner",
+   "key": "place.edge.part",
+   "value": {
+    "large": 3.18,
+    "small": 0.64,
+    "hand": 0.25
+   },
+   "unit": "mm",
+   "check": "edge"
+  },
+  {
+   "id": "PL-EDGE-2",
+   "group": "edge",
+   "rule": "JLC assembly: component body >= 2.5 mm from the board edge, else edge rails (>= 5 mm, snippet only)",
+   "applies": "JLC-assembled boards without rails (WARN)",
+   "source": "JLC-TERMS item 3; JLC-ASSY (rails necessary for Standard PCBA)",
+   "tag": "cited",
+   "key": "place.edge.jlc_body",
+   "value": 2.5,
+   "unit": "mm",
+   "conflict": "PCBWay: rails if copper < 3.5 mm from the edge (PCBW-REMIND 3). Owner: rails only for JLC PCBA. Resolved: WARN when no rails are declared.",
+   "check": "edge"
+  },
+  {
+   "id": "PL-EDGE-3",
+   "group": "edge",
+   "rule": "\"Large part\" = courtyard area >= 25 mm2 or height >= 3 mm",
+   "applies": "edge rule classification",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "place.edge.large",
+   "value": {
+    "area": 25.0,
+    "height": 3.0
+   },
+   "unit": "mm2 / mm"
+  },
+  {
+   "id": "PL-EDGE-4",
+   "group": "edge",
+   "rule": "Edge-launch and panel connectors that overhang the edge are exempt (by design)",
+   "applies": "connectors whose courtyard crosses the outline",
+   "source": "SKILL 2 (edge-launch exception)",
+   "tag": "owner",
+   "check": "edge"
+  },
+  {
+   "id": "PL-FID-1",
+   "group": "fid",
+   "rule": "Three global fiducials per populated side, near the edges, non-collinear and not symmetric (2 minimum)",
+   "applies": "every populated side of an assembled board",
+   "source": "SKILL 10.4 (DFA p.51; FAN p.56-57; DFT p.16); JLC-FID; PCBW-PANEL fiducials 1-10; SPRU811 p.36",
+   "tag": "owner",
+   "key": "place.fid.global",
+   "value": 3,
+   "check": "fid"
+  },
+  {
+   "id": "PL-FID-2",
+   "group": "fid",
+   "rule": "Fiducial: 1.0 mm bare copper dot, copper / mask keep-out 3 mm, no silk",
+   "applies": "fiducials",
+   "source": "SKILL 10.4 (DFA p.51); JLC-FID (mask opening >= 2x dot); PCBW-PANEL (clear radius >= 2R, 3R better)",
+   "tag": "owner",
+   "key": "place.fid.geom",
+   "value": {
+    "dot": 1.0,
+    "keepout": 3.0
+   },
+   "unit": "mm",
+   "conflict": "FAN p.56 says 2 mm keep-out, DFA 3 mm; JLC 2x dot. Resolved: owner 3 mm.",
+   "check": "fid"
+  },
+  {
+   "id": "PL-FID-3",
+   "group": "fid",
+   "rule": "Fiducial (with its clearance) >= 3.35 mm from the board edge (JLC); PCBWay >= 5 mm",
+   "applies": "fiducials on the board (rails carry their own)",
+   "source": "JLC-FID; PCBW-PANEL",
+   "tag": "cited",
+   "key": "place.fid.edge",
+   "value": {
+    "jlc": 3.35,
+    "pcbway": 5.0
+   },
+   "unit": "mm",
+   "conflict": "Not in the owner list. Added as WARN; on a railed panel the rail fiducials govern.",
+   "check": "fid"
+  },
+  {
+   "id": "PL-FID-4",
+   "group": "fid",
+   "rule": "Two local fiducials, diagonally across each fine-pitch part (pitch < 0.5 mm owner; <= 0.5 mm JLC / PCBWay)",
+   "applies": "fine-pitch parts",
+   "source": "SKILL 10.4 (DFA p.51); JLC-FID",
+   "tag": "owner",
+   "key": "place.fid.local_pitch",
+   "value": 0.5,
+   "unit": "mm",
+   "conflict": "JLC / PCBWay include exactly 0.5 mm. Resolved: owner (< 0.5) is FAIL, = 0.5 is INFO.",
+   "check": "fid"
+  },
+  {
+   "id": "PL-FID-5",
+   "group": "fid",
+   "rule": "Every part within 101.6 mm of a fiducial",
+   "applies": "large boards",
+   "source": "SPRU811 p.36",
+   "tag": "cited",
+   "key": "place.fid.reach",
+   "value": 101.6,
+   "unit": "mm",
+   "check": "fid"
+  },
+  {
+   "id": "PL-TOOL-1",
+   "group": "tool",
+   "rule": "Tooling holes (only when a test fixture is planned): 2 NPTH 2.7 mm +- 0.05 on the long diagonal, 3 mm keep-out; JLC high-precision routing wants 3 holes >= 1.5 mm; PCBWay ~2 mm",
+   "applies": "fixture-tested boards (INFO)",
+   "source": "SKILL 10.7 (DFT p.18); JLC-CAP Outline 4; PCBW-PANEL Tooling holes",
+   "tag": "owner",
+   "key": "place.tool.holes",
+   "value": {
+    "d": 2.7,
+    "keepout": 3.0
+   },
+   "unit": "mm",
+   "check": "tool"
+  },
+  {
+   "id": "PL-ORIENT-1",
+   "group": "orient",
+   "rule": "One orientation per row of like parts; polarised parts all one way; at most two orientations per part family per side",
+   "applies": "like parts (same footprint) on one side",
+   "source": "SKILL 10.2 (DFA p.27-28); ALT-DFA Component orientation; SPRU811 p.37",
+   "tag": "owner",
+   "key": "place.orient.max_per_family",
+   "value": 2,
+   "check": "orient"
+  },
+  {
+   "id": "PL-ORIENT-2",
+   "group": "orient",
+   "rule": "Rotations in 90 degree steps only (pick-and-place, AOI, silk)",
+   "applies": "all parts",
+   "source": "SKILL 9.7 (refdes 0 / 90); DFA p.36 (conveyor alignment)",
+   "tag": "owner",
+   "key": "place.orient.step",
+   "value": 90.0,
+   "unit": "deg",
+   "check": "orient"
+  },
+  {
+   "id": "PL-ORIENT-3",
+   "group": "orient",
+   "rule": "Wave-soldered side: two-terminal SMDs with the body axis perpendicular to the board travel, multi-pin SMT ICs parallel, no small parts in the shadow of large ones",
+   "applies": "only when a wave side is declared",
+   "source": "VSE; SKILL dfa_dft 2.5 (DFA p.10, p.25)",
+   "tag": "cited",
+   "check": "orient"
+  },
+  {
+   "id": "PL-ORIENT-4",
+   "group": "orient",
+   "rule": "Orient parts along the conveyor; keep BGA / large QFN / QFP off the board centre (bow and twist)",
+   "applies": "large leadless parts (INFO)",
+   "source": "SKILL dfa_dft 4.2-4.3 (DFA p.27, p.36)",
+   "tag": "cited",
+   "check": "orient"
+  },
+  {
+   "id": "PL-DECAP-1",
+   "group": "decap",
+   "rule": "Each IC power pin gets its smallest decoupling cap nearest, millimetres away (not centimetres): cap pad to pin <= 3 mm FAIL beyond 6 mm",
+   "applies": "caps between an IC power pin net and GND",
+   "source": "SKILL 8.6 (KC p.71-72; SI p.30); emi 27 (EMI p.54); ALT-DECAP (directly at the pin pair); SPRABB3 11 p.9 (as close as possible to the ball)",
+   "tag": "cited",
+   "key": "place.decap.dist",
+   "value": {
+    "warn": 3.0,
+    "fail": 6.0
+   },
+   "unit": "mm",
+   "conflict": "No guide gives a number; \"millimetres, not centimetres\" (EMI p.54) and UG483 p.24 (1/40 wavelength of the mounted resonance) set the scale. 3 / 6 mm are [unsourced] thresholds inside that bound.",
+   "check": "decap"
+  },
+  {
+   "id": "PL-DECAP-2",
+   "group": "decap",
+   "rule": "Smallest value nearest the pin, larger values farther out (concentric rings)",
+   "applies": "pins with several caps",
+   "source": "SKILL 8.6 (KC p.71-72); UG483 p.36; SKILL conflict table (RF p.30 wording resolved: smallest at the pin)",
+   "tag": "owner",
+   "check": "decap"
+  },
+  {
+   "id": "PL-DECAP-3",
+   "group": "decap",
+   "rule": "The cap sits between its GND via and the IC pin; the via at the cap pad, own via per cap (fanout FO-PAS-1 / FO-PAS-2)",
+   "applies": "decoupling caps (fanout places the via)",
+   "source": "SKILL 8.6; emi 27 (EMI p.54 figure); UG483 p.24, p.30",
+   "tag": "owner"
+  },
+  {
+   "id": "PL-DECAP-4",
+   "group": "decap",
+   "rule": "A cap may serve up to 3 balls when close; a cap behind a BGA on the bottom (via-in-pad or short dog-bone) is the reference practice",
+   "applies": "BGA power balls",
+   "source": "SPRABB3 11 p.9, p.24 Fig 34; ALT-2SIDE; TN02024 p.28",
+   "tag": "cited",
+   "value": 3
+  },
+  {
+   "id": "PL-THERM-1",
+   "group": "therm",
+   "rule": "Spread power parts (no clusters); temperature-sensitive parts away from heat",
+   "applies": "parts with power (physics sidecar) and sensitive parts",
+   "source": "SKILL power_conn 5.8 (HP p.44, p.56, p.84); SKILL T5",
+   "tag": "cited",
+   "check": "therm"
+  },
+  {
+   "id": "PL-THERM-2",
+   "group": "therm",
+   "rule": "Mutual heating: the hot neighbours together must add less than half the part's own temperature rise; a sensitive part must see < 10 C from any hot part. Rise from a plate model: dT(r) = P / (2 pi k t) K0(r / lambda), lambda = sqrt(k t / h), copper of the stack-up, h = 2 x 12 W/m2K",
+   "applies": "parts >= place.therm.hot_w (WARN)",
+   "source": "derived (fin / plate spreading solution; no guide gives a distance, only \"spread power parts\", SKILL power_conn 5.8 HP p.44, p.56); thresholds unsourced",
+   "tag": "unsourced",
+   "key": "place.therm.mutual",
+   "value": {
+    "mutual_frac": 0.5,
+    "sensitive_dt": 10.0
+   },
+   "unit": "- / C",
+   "check": "therm"
+  },
+  {
+   "id": "PL-THERM-3",
+   "group": "therm",
+   "rule": "Hot part = dissipation into the board >= 0.5 W (same threshold as the router's hot-part term)",
+   "applies": "thermal checks",
+   "source": "docs/physics-aware-routing.md T1 (hot_min_w)",
+   "tag": "derived",
+   "key": "place.therm.hot_w",
+   "value": 0.5,
+   "unit": "W"
+  },
+  {
+   "id": "PL-THERM-4",
+   "group": "therm",
+   "rule": "Bottom-side SMD body gap >= height of the tallest neighbour (rework) also serves convection; heat-sinked parts top only",
+   "applies": "see PL-SPACE-4, PL-SIDE-3",
+   "source": "SPRU811 p.37",
+   "tag": "cited"
+  },
+  {
+   "id": "PL-GROUP-1",
+   "group": "group",
+   "rule": "Floorplan by function, signal flow one way; place the largest BGA / main IC first and build around it",
+   "applies": "placer order, checker INFO",
+   "source": "SKILL 6.1 (HS p.77-80, p.85); ALT-BGA design (G1)",
+   "tag": "cited",
+   "check": "group"
+  },
+  {
+   "id": "PL-GROUP-2",
+   "group": "group",
+   "rule": "Support parts (passives sharing a non-plane net with exactly one IC) within this distance of that IC's courtyard",
+   "applies": "resistors, caps, ferrites tied to one IC (WARN)",
+   "source": "SKILL 6.1 (HS p.77-80); DFA p.25 (bypass caps close)",
+   "tag": "unsourced",
+   "key": "place.group.support_dist",
+   "value": 5.0,
+   "unit": "mm",
+   "check": "group"
+  },
+  {
+   "id": "PL-GROUP-3",
+   "group": "group",
+   "rule": "Devices that talk through a connector within 20 mm of it; no unrelated traces between them; surge / ESD parts at the connector",
+   "applies": "interface ICs and their connector",
+   "source": "SKILL 6.8 (CON p.23-24; HS p.84)",
+   "tag": "cited",
+   "key": "place.group.connector_dist",
+   "value": 20.0,
+   "unit": "mm",
+   "check": "group"
+  },
+  {
+   "id": "PL-GROUP-4",
+   "group": "group",
+   "rule": "Signal flow: groups listed in the sidecar flow order appear in that order along the flow axis",
+   "applies": "boards with a declared flow",
+   "source": "SKILL 6.1 (HS p.77-80, p.85)",
+   "tag": "cited",
+   "check": "group"
+  },
+  {
+   "id": "PL-KEEP-1",
+   "group": "keep",
+   "rule": "No part inside a rule area that forbids footprints; no part in a declared height zone above its limit (e.g. under a module, under a heat sink)",
+   "applies": "rule areas, sidecar zones",
+   "source": "AD-PLACE Room Definition (Outside) and Height; SKILL 12 (KiCad rule areas)",
+   "tag": "cited",
+   "check": "keep"
+  },
+  {
+   "id": "PL-KEEP-2",
+   "group": "keep",
+   "rule": "CM4 / CM5 carrier: with the 1.5 mm stack (DF40C-100DS / Amphenol 10164227-1001) there is 0 mm under the module: no top-side carrier parts in the module outline; 3.0 / 4.0 mm stacks leave 1.5 / 2.5 mm",
+   "applies": "CM4 / CM5 module outline (40 x 55 mm, M2.5 at 3.5 mm)",
+   "source": "CM4 3.1 p.14; CM5 4.1.1 p.17",
+   "tag": "cited",
+   "key": "place.keep.cm_stack",
+   "value": {
+    "1.5": 0.0,
+    "3.0": 1.5,
+    "4.0": 2.5
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "PL-KEEP-3",
+   "group": "keep",
+   "rule": "CM4 / CM5 antenna: >= 10 mm clear around it, no metal or ground under it (cut-out >= 6.5 x 11 mm, ideally 8 x 15)",
+   "applies": "carriers using the module antenna",
+   "source": "CM4 p.14; CM5 4.1.2 p.18; CM4IO p.5",
+   "tag": "cited",
+   "value": {
+    "clear": 10.0
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "PL-KEEP-4",
+   "group": "keep",
+   "rule": "Mounting holes: no parts within the screw head / washer keep-out (head diameter + 0.75 mm, IPC-2221B uncoated hardware)",
+   "applies": "mounting holes",
+   "source": "SKILL 2 (IPC-2221B hardware clearance), owner carrier note",
+   "tag": "owner",
+   "unit": "mm",
+   "check": "keep"
+  },
+  {
+   "id": "PL-KEEP-5",
+   "group": "keep",
+   "rule": "Printed antennas: no copper or metal parts in the near-field keep-out on any layer",
+   "applies": "antenna keep-outs",
+   "source": "RFSKILL 10 (SCRF p.5, p.34)",
+   "tag": "cited",
+   "check": "keep"
+  },
+  {
+   "id": "PL-PLACER-1",
+   "group": "placer",
+   "rule": "Global-routing demand map (RUDY + probabilistic L-route) on a 0.5 mm grid, per routable layer pair; congestion = demand / capacity",
+   "applies": "congestion-aware placer",
+   "source": "derived (RUDY: Spindler / Johannes, DATE 2007; capacity from the board track pitch)",
+   "tag": "derived",
+   "key": "place.placer.bin",
+   "value": {
+    "bin": 0.5
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "PL-PLACER-2",
+   "group": "placer",
+   "rule": "Channel sizing: grow each movable part's courtyard by half the tracks over capacity in the bins around it, n x (w + s) / 2 per side, at most this much",
+   "applies": "legalisation",
+   "source": "derived (cell inflation as in routability-driven placement; capacity per PL-SPACE-7)",
+   "tag": "derived",
+   "key": "place.placer.max_channel",
+   "value": 1.0,
+   "unit": "mm"
+  },
+  {
+   "id": "PL-PLACER-3",
+   "group": "placer",
+   "rule": "Global placement: clique net model (weight 1 / (k - 1), nets of 2..40 pins, plane nets skipped), weak pull to the start position",
+   "applies": "quadratic placement",
+   "source": "implementation (standard quadratic placement)",
+   "tag": "unsourced",
+   "key": "place.placer.anchor",
+   "value": 0.05,
+   "unit": "1/mm2"
+  },
+  {
+   "id": "PL-PLACER-4",
+   "group": "placer",
+   "rule": "Legalisation grid",
+   "applies": "legalisation",
+   "source": "implementation (the router grid)",
+   "tag": "unsourced",
+   "key": "place.placer.grid",
+   "value": 0.05,
+   "unit": "mm"
+  }
+ ],
+ "profiles": {
+  "classes": {
+   "_comment": "footprint NAME regex (the part after the library colon) -> class / typical height (mm) / typical mass (g). Heights and masses are ESTIMATES [unsourced] used only when the sidecar has no value; the report marks them.",
+   "rules": [
+    [
+     "MountingHole|Fiducial|TestPoint|NetTie",
+     "mechanical",
+     0.0,
+     0.0
+    ],
+    [
+     "^(C|R|L)_(01005|0201)_",
+     "chip_small",
+     0.3,
+     0.0005
+    ],
+    [
+     "^C_0402_",
+     "chip_small",
+     0.5,
+     0.001
+    ],
+    [
+     "^(R|L)_0402_",
+     "chip_small",
+     0.35,
+     0.001
+    ],
+    [
+     "^(C|R|L|LED)_0603_",
+     "chip_small",
+     0.8,
+     0.005
+    ],
+    [
+     "^(C|R|L|LED)_0805_",
+     "chip_small",
+     1.0,
+     0.01
+    ],
+    [
+     "^(C|R|L)_(1206|1210)_",
+     "chip_small",
+     1.3,
+     0.03
+    ],
+    [
+     "^(C|R)_(1808|1812|2010|2220|2512)_",
+     "chip_large",
+     2.0,
+     0.08
+    ],
+    [
+     "^R_.*WSLP|Vishay_WSL",
+     "chip_small",
+     0.6,
+     0.02
+    ],
+    [
+     "SOD-123|SOD-323|SOD-523|SOT-23|SOT-323|SOT-363|SC-70|DCK|TSLP",
+     "discrete_small",
+     1.1,
+     0.01
+    ],
+    [
+     "D_SMA|D_SMB|D_SMC|Littelfuse_SMC|PowerDI|SOT-223|TO-252|TO-263|DPAK|CD-MBL",
+     "discrete_power",
+     2.5,
+     0.25
+    ],
+    [
+     "CP_Elec|Panasonic_FN|Capacitor_THT",
+     "reflow_sensitive",
+     10.0,
+     1.5
+    ],
+    [
+     "Crystal|Oscillator",
+     "crystal",
+     1.0,
+     0.05
+    ],
+    [
+     "BGA",
+     "bga",
+     1.5,
+     0.5
+    ],
+    [
+     "QFN|DFN|SON|LGA|ublox_MAX",
+     "leadless",
+     0.9,
+     0.05
+    ],
+    [
+     "QFP|SOIC|SSOP|TSSOP|MSOP|VSSOP|SO-|S8E|DDA",
+     "ic",
+     1.6,
+     0.2
+    ],
+    [
+     "USB|RJ45|PinHeader|PinSocket|Amphenol|Hirose|Molex|U\\.FL|SMA|M12|Raspberry|Connector",
+     "connector",
+     5.0,
+     2.0
+    ],
+    [
+     "Transformer|Wurth_749|Wurth_750|EP13",
+     "magnetic",
+     8.0,
+     3.0
+    ],
+    [
+     "Laird|Shield|_Can",
+     "can",
+     3.0,
+     1.0
+    ],
+    [
+     "",
+     "other",
+     2.0,
+     0.5
+    ]
+   ]
+  },
+  "board_defaults": {
+   "double_sided": null,
+   "assembler": "jlc",
+   "rails": false,
+   "wave_side": null,
+   "conveyor_axis": "x",
+   "fixture": false
+  }
+ }
+}
