@@ -401,3 +401,54 @@ board was NOT regenerated (not clearly better, below). No router code changed.
   single-layer pre-route vias removed after routing; the C15 / C16 +3V3 via (no T-stub); nRPIBOOT square into J3.1.
 - Next: the hops are a pin-order problem. A schematic pin swap (PPS / SYNC on pins west of 46 / 48, or the 0402
   group moved out from under the pairs) would make the planned bus converge; needs the owner.
+
+## 25 Oct 2026: branch `repath` (route quality: staircases, via-to-pad wicking, wiggles / bus pitch)
+Owner reviews of the 25 Oct carrier (board sha 66db577a): "This trace could have been done to eliminate the weird
+staircase trace on the bottom" (/+3V3_GPS at U6 / C24: F.Cu drop to a via 0.05 mm from U6.5, B.Cu stub, 45-degree jog
+to C24.1); a via "too close to the pad and will suck in solder" (164 router / route_pcb vias with copper < 0.25 mm from
+an SMD pad, many at 0.01-0.03); "a lot of unnecessary wiggles. They should also be evenly spaced" (top under the CM4).
+- Root cause of the staircases: the negotiation search has no bend cost, so every monotone grid path between two
+  cells of equal length is a tie; with diag_cost 1.6 a diagonal bundle comes out as Manhattan staircases, which the
+  smoothing turns into diagonal / orthogonal micro-stairs (destair only looked at orthogonal pairs). The polish
+  (bend costs) re-routes one net at a time against the others as hard copper: inside a bundle every net is boxed in
+  by its neighbours' staircases, so nothing straightens (/USB_PWR_EN kept 129 bends = 238 mm-equivalent of bend cost
+  on 46 mm of track; history 0, physics fields not involved). Measured on the carrier: stairs 49 windows after
+  smoothing, 38 after the polish, 19 (258 segments) after clean-up.
+- `repath=1` (gpuroute/repath.py): defect windows (>= 3 consecutive segments < 1.5 mm with a turn reversal; same-layer
+  runs < 3 mm between two layer changes) merged into boxes; per box a negotiated polish: every net's pieces inside
+  the box are cut out (copper outside never moves) and re-routed point to point with the bend-cost search in
+  PathFinder rounds (soft occupancy among the group, other nets x21 counts = hard, present cost x1.8 per round up to
+  50, history on a disc of one pitch round each shared cell because the count maps are not symmetric, nets that keep
+  being cut join the group, a non-converging box is retried 1 / 2.5 mm larger, pour splits / starved thermals get
+  history and another round). Kept only if conflict-free, guards hold and defects drop within a 2 % metric slack.
+  Tried first and dropped: whole-net group re-routes in fixed orders (later nets unroutable, 90 of 100 orders), box
+  sub-routes in sequence (same), whole-net negotiation (converges but moves nets far outside the box and starves
+  thermals elsewhere).
+- `via_pad_gap` (default = rule FO-CLR-2, raised 0.127 -> 0.25 mm: mask expansion 0.05 + dam 0.10 + registration
+  0.05 + margin; own net included; deliberate via-in-pad = via centre inside the pad, exempt): model via maps
+  (gpuroute/viapad.py block_mask), physroute.Legal (return / current vias), fanout (BGA fields keep the opt-in
+  bga_via_land), sign-off DFM row 'via-to-pad wicking'. Also `via_edge_clearance` from the custom rules (carrier:
+  'vias to edge' 0.4; before, a return via could sit at 0.35).
+- clean-up: destair also catches diagonal / orthogonal alternation and only accepts edits that remove bends (else it
+  cycled with the chamfer edit: 9000 edits, 190 s); jog and stair limits = max(param, 2 x the net's pitch).
+  `bus_space=1` (optimize.space_buses): pieces of >= 3 nets side by side (overlap >= 3 mm, gap <= 1 mm) shifted
+  sideways (corners slide along the neighbour pieces, so nested corners stay nested) to one pitch = max neighbour
+  (w + clearance) + grid margin. On the carrier it evens 2 of 7 candidate buses (the others are pinned by pads or
+  blocked); the repath's bundles already come out at minimum pitch.
+- Metrics: gpuroute/busmetrics.py (buses, pitch spread / std, wiggles < 2 x pitch) in the sign-off (si 'bus pitch
+  uniformity', 'wiggles in buses'); tools/route_quality.py (stairs, z-jogs, short hops, detours with an obstacle-free
+  L / Z / 45-degree alternative, via-pad, buses).
+- Tests (tools/run_tests.sh, all pass): test_repath (synthetic: 3-net staircase bundle 199 -> 0 defect segments and
+  3-4 segments per net; via gap in model / Legal / sign-off; bus spacing 0.5 / 1.0 -> 0.35 / 0.35; metrics),
+  test_owner_case (real carrier fixture tests/carrier25: polish + repath + clean-up + buses from the smoothing
+  checkpoint; stairs <= 60 segments, tiny jogs <= 30, right angles <= 20, no router via under the gap, /+3V3_GPS
+  vias clear), test_optimize (+ diagonal micro-stair, lateral shift); parity / parity_dir / determinism unchanged.
+
+| carrier 25 Oct stage 2 (tests/carrier25 problem), hist 3.0, HIP | segments | vias | length | right angles | tiny jogs | stairs (segments) | router vias < 0.25 mm from an SMD pad | buses uneven / max pitch spread | route |
+|---|---|---|---|---|---|---|---|---|---|
+| master (route_pcb settings) | 1029 | 206 | 1461.5 mm | 144 | 174 | 19 (258) | 115 | 5 / 0.83 mm | 103 s |
+| repath + via gap + buses | 838 | 192 | 1514.4 mm | 3 | 10 | 3 (18) | 0 | 4 / 0.55 mm | 252 s |
+Length +3.6 %: vias now sit >= 0.55 mm (centre) off their pads and a few bundles take one 45-degree diagonal
+instead of hugging. Known limit: a via that must leave a pad column (U6.5 on the carrier) can come out as a hairpin
+(F.Cu past the pad, via, B.Cu back 0.7 mm): the search resets the heading at a via, so a reversal through a via costs
+nothing; pricing it needs a heading-carrying via state in both direction-aware kernels.

@@ -297,7 +297,8 @@ def extra_metrics(P, win=None):
     def pitch_of(net, w):
         si = O.sig[net]
         return w + float(O.mat[si, si])
-    summ, bs, wg = busmetrics.summary(tr, pitch_of)
+    pairs = frozenset(n['id'] for n in P['nets'] if n.get('matched'))
+    summ, bs, wg = busmetrics.summary(tr, pitch_of, skip=pairs)
     return dict(viapad=vp_list, bus=summ, buses=bs, wiggles=wg)
 
 

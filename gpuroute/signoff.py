@@ -792,11 +792,13 @@ def check_buses(B, R):
     def pitch_of(net, w):
         c = P.nets[net]['cclass'] if net in P.nets else 0
         return w + float(P.cmat[c, c])
-    summ, bs, wg = busmetrics.summary(tr, pitch_of)
+    pairs = frozenset(n['id'] for n in B.d['nets'] if n.get('matched'))
+    summ, bs, wg = busmetrics.summary(tr, pitch_of, skip=pairs)
     uneven = [b for b in bs if len(b['members']) >= 3 and b['spread'] > 0.051]
-    det = [f"{b['layer']} {b['dir']} deg, {len(b['members'])} tracks over {b['extent']:.1f} mm: pitches "
-           f"{', '.join(f'{p:.2f}' for p in b['pitches'])}" for b in sorted(uneven, key=lambda b: -b['spread'])]
-    R.add('si', 'bus pitch uniformity (spread of neighbour pitches, >= 3 tracks)', 'WARN' if uneven else 'PASS',
+    det = [f"{b['layer']} {b['dir']} deg, {len(b['members'])} tracks over {b['extent']:.1f} mm: edge gaps "
+           f"{', '.join(f'{p:.2f}' for p in b['gaps'])}" for b in sorted(uneven, key=lambda b: -b['spread'])]
+    R.add('si', 'bus spacing uniformity (spread of neighbour edge gaps, >= 3 tracks, pairs excluded)',
+          'WARN' if uneven else 'PASS',
           f"{len(uneven)} of {summ['buses']} buses uneven; max spread {summ['spread_max']:.2f} mm, mean std "
           f"{summ['std_mean']:.3f} mm", '<= 0.05 mm (one grid step)', 'routed + fixed tracks',
           'S11 owner review 25 Oct 2026; SI p.16 (constant spacing in parallel runs)', det)

@@ -524,8 +524,17 @@ def space_buses(router, nets, overlap_mm=3.0, gap_mm=1.0, min_piece_mm=1.0, max_
                 _, a_, b_ = run
                 cells = [c % N for c in p[a_:b_ + 1]]
                 pin = C.pinned(net, [np.asarray(x) for x in R.routes[net]])
-                new = C.shift(cells, q, d)
-                if new is None or (new[0], new[-1]) != (cells[0], cells[-1]):
+                new = None
+                sg = 1 if d > 0 else -1
+                for dd in (d, d - sg, d + sg):       # diagonal pieces: corners land on the grid for every other step
+                    if dd == 0:
+                        continue
+                    new = C.shift(cells, q, dd)
+                    if new is not None and (new[0], new[-1]) == (cells[0], cells[-1]):
+                        d = dd
+                        break
+                    new = None
+                if new is None:
                     C.why['bus shift impossible'] += 1
                     continue
                 if any((li, c) in pin for c in set(cells) - set(new)):

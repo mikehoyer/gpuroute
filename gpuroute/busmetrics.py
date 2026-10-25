@@ -3,7 +3,7 @@
 Buses: groups of track segments of different nets on one layer that run in the same direction (0 / 45 / 90 / 135
 degrees) side by side, overlapping along that direction by >= min_overlap mm, with an edge gap <= max_gap mm between
 neighbours (connected components of that relation). Per bus: member count, centre-line offsets across the bus, the
-neighbour pitches (centre to centre) and their spread (max - min) and standard deviation.
+neighbour pitches (centre to centre), the edge gaps, and the gaps' spread (max - min) and standard deviation.
 
 Wiggles: lateral offsets in a net's run: two parallel pieces of one net joined by short pieces (a Z / S jog) whose
 lateral offset is below 2 x the net's pitch (track width + clearance): the run could have been straight. Counted
@@ -31,11 +31,14 @@ def seg_dir(a, b, tol=1e-3):
     return None, L
 
 
-def buses(tracks, min_overlap=3.0, max_gap=1.0, min_len=1.0):
+def buses(tracks, min_overlap=3.0, max_gap=1.0, min_len=1.0, skip=frozenset()):
     """tracks: [dict(net, layer, a, b, w)] -> list of dict(layer, dir, members=[(net, offset, w, track idx)],
-    pitches=[...], spread, std, extent)."""
+    pitches=[...] (centre to centre), gaps=[...] (edge to edge), spread / std (of the gaps), extent). skip: nets left
+    out (length-matched pairs keep their own pair geometry: their intra-pair gap is not a bus pitch)."""
     by = defaultdict(list)
     for i, t in enumerate(tracks):
+        if t['net'] in skip:
+            continue
         k, L = seg_dir(t['a'], t['b'])
         if k is None or L < min_len:
             continue
@@ -81,9 +84,11 @@ def buses(tracks, min_overlap=3.0, max_gap=1.0, min_len=1.0):
                     best[it[5]] = it
             mem = sorted(best.values(), key=lambda it: it[3])
             pitches = [round(b[3] - a[3], 4) for a, b in zip(mem, mem[1:])]
+            # evenness is judged on the edge gaps (tracks of different widths sit at different centre pitches)
+            gaps = [round(b[3] - a[3] - (a[4] + b[4]) / 2, 4) for a, b in zip(mem, mem[1:])]
             out.append(dict(layer=layer, dir=k * 45, members=[(it[5], round(it[3], 4), it[4], it[0]) for it in mem],
-                            pitches=pitches, spread=round(max(pitches) - min(pitches), 4) if pitches else 0.0,
-                            std=round(float(np.std(pitches)), 4) if pitches else 0.0,
+                            pitches=pitches, gaps=gaps, spread=round(max(gaps) - min(gaps), 4) if gaps else 0.0,
+                            std=round(float(np.std(gaps)), 4) if gaps else 0.0,
                             extent=round(max(it[2] for it in c) - min(it[1] for it in c), 3)))
     return out
 
@@ -134,6 +139,7 @@ def wiggles(tracks, pitch_of, bus_idx=frozenset(), long_mm=0.5):
 
 
 def summary(tracks, pitch_of, **kw):
+    """-> (dict of counts, buses, wiggles); uneven = a bus of >= 3 tracks whose edge gaps differ by > 0.05 mm."""
     bs = buses(tracks, **kw)
     idx = {m[3] for b in bs for m in b['members']}
     wg = wiggles(tracks, pitch_of, frozenset(idx))
