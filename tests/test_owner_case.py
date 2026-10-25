@@ -6,7 +6,8 @@ From the checkpoint after smoothing (what master's polish started from), run rou
 25 Oct passes (repath, bus spacing, via_pad_gap) and require: complete and conflict-free; no router via closer than
 the gap to an SMD pad; staircase segments on the whole board <= 60 (master's final route of this checkpoint: 247 in
 19 staircases); tiny jogs <= 30 (master: 174); 90-degree bends <= 20 (master: 144); every /+3V3_GPS via >= the gap
-from U6 / C24.
+from U6 / C24; the /+3V3_GPS supply reaches U6.5 only through C24.1 (one path touches U6.5's pad: supply -> cap ->
+pin, the owner's 'L' instead of the drop to a via beside U6.5).
 
     python3 tests/test_owner_case.py [--backend hip|cpu]       (HIP ~5 min on the 7900 XTX)
 """
@@ -25,7 +26,8 @@ ARGS = ('--param max_iter=200 --param hist_inc=3.0 --param pref=-,v --param wron
         '--param pour_penalty=3.0 --pour-net /+5V --pour-net /+5V_PD --param via_cost=4.0 --param b45=0.8 '
         '--param b90=2.0 --param bexit=0.8 --param polish=1 --param polish_passes=3 --param polish_via_cost=10 '
         '--param polish_wchange=1.0 --param clean=1 --param chamfer_mm=0.5 --param stair_mm=0.15 '
-        '--param via_near_mm=0.8 --param via_far_cost=6 --param repath=1 --param bus_space=1 --param via_pad_gap=0.25')
+        '--param via_near_mm=0.8 --param via_far_cost=6 --param repath=1 --param bus_space=1 --param via_pad_gap=0.25 '
+        '--param decap_first=1')
 
 
 def main():
@@ -53,7 +55,18 @@ def main():
     gps = [dict(pos=v['pos'], diameter=v['diameter'], layers=['F.Cu', 'B.Cu']) for v in sol['vias']
            if v['net_name'] == '/+3V3_GPS']
     gps_bad = [x for x in viapad.violations(P, gps) if not x[3]]
+    # tracks of /+3V3_GPS that touch U6.5's pad copper
+    from gpuroute import geom
+    import numpy as np
+    u65 = next(p for p in P['pads'] if p['ref'] == 'U6' and p['num'] == '5')
+    sh = u65['shape'] or u65['shapes']['B.Cu']
+    ends = [t for t in sol['tracks'] if t['net_name'] == '/+3V3_GPS' and t['layer'] == 'B.Cu' and any(
+        geom.prim_dist(np.array([q[0]]), np.array([q[1]]), np.asarray(sh['pts']), sh['r'])[0] <= 1e-6
+        for q in (t['a'], t['b']))]
+    outside = [t for t in ends if not all(geom.prim_dist(np.array([q[0]]), np.array([q[1]]), np.asarray(sh['pts']),
+                                                         sh['r'])[0] <= 1e-6 for q in (t['a'], t['b']))]
     checks = [('complete', not sol['unrouted']), ('conflict-free', not sol['conflicts']),
+              (f'/+3V3_GPS tracks leaving U6.5: {len(outside)} (only the link to C24.1)', len(outside) == 1),
               (f'router vias under the pad gap: {len(router_vp)}', not router_vp),
               (f'staircase segments {stair_segs} <= 60', stair_segs <= 60),
               (f"tiny jogs {st['tiny_jogs']} <= 30", st['tiny_jogs'] <= 30),

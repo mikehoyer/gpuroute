@@ -10,6 +10,7 @@ Dynamic count maps: cnt_trk[rc][L][x] = number of routed nets whose copper is cl
 clearance), i.e. that a track of class rc centred at x on layer L would violate; cnt_via[rc][x] likewise for a via.
 Stamps are unions per net, so a net's own route contributes exactly 1 on its own cells and conflict = cnt - 1.
 """
+import math
 import time
 from collections import defaultdict
 
@@ -105,6 +106,8 @@ class Params:
     repath_hist_halo = 0.3   # ... on a disc of this radius round each conflict cell
     repath_pres_max = 50.0   # ... cap (x 21 on the other nets' copper, which counts 20 extra: below pres_max)
     bus_space = 0
+    decap_first = 0          # 25 Oct: join each IC power pin to its nearest cap first; the net then joins at the cap
+    decap_mm = 3.0           # ... cap pad within this distance (centre to centre) of the IC pin
     via_far_cost = 6.0
     via_near_route = 0       # ... and the negotiation / clean-up searches price far vias the same way (topology)
     # physics (docs/physics-aware-routing.md): with a problem `physics` section, per-net cost profiles (reference
@@ -467,15 +470,78 @@ class Router:
             return self.prog_plane(net, pres)
         return self.prog_tree(net, pres)
 
+    def decap_pairs(self, net):
+        """[(IC pin island, cap island)] of the net for decap_first: a two-pad capacitor (ref C...) whose pad on this
+        net lies within decap_mm (centre to centre) of an IC pin (ref U..., >= 3 pads) of the same net, nearest cap
+        per pin, each cap once. Cached per net."""
+        if not hasattr(self, '_decap'):
+            self._decap = {}
+        if net in self._decap:
+            return self._decap[net]
+        M, P = self.m, self.m.prob
+        npads = defaultdict(int)
+        for p in P.d['pads']:
+            npads[p['ref']] += 1
+        isl = M.net_islands[net]
+        pos = {}
+        for k, s_ in enumerate(isl):
+            for it in s_['items']:
+                item = M.items[it]
+                if item['kind'] == 'pad':
+                    pos.setdefault(k, []).append((item['ref'], item['pos']))
+        caps, ics = [], []
+        for k, lst in pos.items():
+            refs = {r.split('.')[0] for r, _ in lst}
+            if len(isl[k]['items']) and all(r[:1] == 'C' and r[1:2].isdigit() and npads[r] == 2 for r in refs) \
+                    and len(refs) == 1:
+                caps.append((k, lst[0][1]))
+            elif any(r[:1] == 'U' and npads[r] >= 3 for r in refs) and not any(r[:1] == 'C' for r in refs):
+                ics.append((k, [q for r, q in lst if r.split('.')[0][:1] == 'U']))
+        cand = []
+        for k, qs in ics:
+            for c, cq in caps:
+                d = min(math.hypot(q[0] - cq[0], q[1] - cq[1]) for q in qs)
+                if d <= self.p.decap_mm:
+                    cand.append((d, k, c))
+        out, used_i, used_c = [], set(), set()
+        for d, k, c in sorted(cand):
+            if k in used_i or c in used_c:
+                continue
+            used_i.add(k)
+            used_c.add(c)
+            out.append((k, c))
+        self._decap[net] = out
+        return out
+
+    def _tree_connect(self, net, src, tgt, tboxes, vias, rois, pres, pm):
+        """One tree-growth search (generator: yields the job(s), returns the path, empty if none)."""
+        pol = self.polishing
+        path = np.zeros(0, np.int64)
+        for roi in rois:
+            vb = self.vblock(roi, self.via_block_cells(net, vias))
+            if (pol and getattr(self, '_near_pass', False)) or (not pol and self.p.via_near_route):
+                vb = self.near_vblock(net, roi, vb)
+            job = Job(net, roi, src, tgt, False, vb, pres)
+            job.tboxes = tboxes
+            if pol:
+                self.pol_job_masks(job, pm)
+            jobs = yield [job]
+            path = self.pol_finish(jobs[0]) if pol else jobs[0].path
+            if not len(path) and pol and self.p.pad_axis:
+                job = Job(net, roi, src, tgt, False, vb, pres)       # pad entry blocked: unrestricted
+                job.tboxes = tboxes
+                self.pol_job_masks(job, pm, pad=False)
+                jobs = yield [job]
+                path = jobs[0].path
+            if len(path):
+                break
+        return path
+
     def prog_tree(self, net, pres):
         M = self.m
         isl, att = M.net_islands[net], M.attach[net]
         unrouted = []
         order = sorted(range(len(isl)), key=lambda k: -len(att[k]))
-        start = order[0]
-        tree = list(att[start].tolist())
-        remaining = set(range(len(isl))) - {start}
-        vias = []
         allc = np.concatenate([att[k] for k in range(len(isl)) if len(att[k])] or [np.zeros(1, np.int64)])
         bbox_roi = self.roi(allc, self.p.roi_margin)
         pol = self.polishing
@@ -483,34 +549,56 @@ class Router:
             pm = dict(self.fixed_masks(net))
             rois = (self.roi(np.concatenate([allc, self._polish_old.get(net, allc)]), self.p.polish_margin),)
         else:
+            pm = None
             rois = (bbox_roi, self.full_roi())
+        vias = []
+        # 25 Oct (owner, the /+3V3_GPS trace at U6 / C24): decoupling first. Each IC power pin with a cap beside it is
+        # joined to that cap on its own, and the rest of the net then joins at the cap (or beyond), never at the pin
+        # or on the pin-cap link: supply -> cap -> pin, the order every decoupling guide asks for (pcb-design-guides
+        # 8.6), and the route a careful human draws (the supply comes to the cap, not past it to the pin).
+        comp = list(range(len(isl)))
+        excl = set()                 # islands / cells that are no source or target for the other joins
+        excl_cells = set()
+        if self.p.decap_first:
+            for (ki, kc) in self.decap_pairs(net):
+                if not len(att[ki]) or not len(att[kc]):
+                    continue
+                tb = np.array([self.cell_box(att[kc])], np.int32)
+                path = yield from self._tree_connect(net, np.asarray(att[ki], np.int64), np.asarray(att[kc], np.int64),
+                                                     tb, vias, rois, pres, pm)
+                if not len(path):
+                    continue
+                self.routes[net].append(path)
+                vias += self.path_geometry(net, path)[1]
+                for k in self.touched_islands(net, path, set(range(len(isl))) - {ki}) | {kc}:
+                    a, b = comp[ki], comp[k]
+                    comp = [a if x == b else x for x in comp]
+                excl.add(ki)
+                excl_cells.update(self.tree_cells(net, path))
+                if pol:
+                    pm = self.net_masks(net)
+        members = defaultdict(list)
+        for k, c in enumerate(comp):
+            members[c].append(k)
+
+        def cells_of(c):
+            out = []
+            for k in members[c]:
+                if k not in excl:
+                    out += att[k].tolist()
+            return out
+        start = order[0]
+        tree = [x for x in cells_of(comp[start]) if x not in excl_cells]
+        remaining = {k for k in range(len(isl)) if comp[k] != comp[start]}
         while remaining:
-            tg = [k for k in remaining if len(att[k])]
+            tg = [k for k in remaining if len(att[k]) and k not in excl]
             if not tg or not tree:
                 unrouted += sorted(remaining)
                 break
             tgt = np.concatenate([att[k] for k in tg])
             src = np.array(tree, np.int64)
-            path = None
             tboxes = np.array([self.cell_box(att[k]) for k in tg], np.int32)
-            for roi in rois:
-                vb = self.vblock(roi, self.via_block_cells(net, vias))
-                if (pol and getattr(self, '_near_pass', False)) or (not pol and self.p.via_near_route):
-                    vb = self.near_vblock(net, roi, vb)
-                job = Job(net, roi, src, tgt, False, vb, pres)
-                job.tboxes = tboxes
-                if pol:
-                    self.pol_job_masks(job, pm)
-                jobs = yield [job]
-                path = self.pol_finish(jobs[0]) if pol else jobs[0].path
-                if not len(path) and pol and self.p.pad_axis:
-                    job = Job(net, roi, src, tgt, False, vb, pres)       # pad entry blocked: unrestricted
-                    job.tboxes = tboxes
-                    self.pol_job_masks(job, pm, pad=False)
-                    jobs = yield [job]
-                    path = jobs[0].path
-                if len(path):
-                    break
+            path = yield from self._tree_connect(net, src, tgt, tboxes, vias, rois, pres, pm)
             if len(path) == 0:
                 unrouted += sorted(remaining)
                 break
@@ -519,9 +607,10 @@ class Router:
             hit = self.touched_islands(net, path, remaining)
             if not hit:
                 raise RuntimeError(f'path for net {net} reached no island')
-            for k in hit:
-                remaining.discard(k)
-                tree += att[k].tolist()
+            for c in {comp[k] for k in hit}:
+                for k in members[c]:
+                    remaining.discard(k)
+                tree += [x for x in cells_of(c) if x not in excl_cells]
             tree += self.tree_cells(net, path)
             if pol:
                 pm = self.net_masks(net)

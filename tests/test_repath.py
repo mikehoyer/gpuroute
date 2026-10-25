@@ -9,6 +9,8 @@
    the sign-off's 'via-to-pad wicking' check fails a hand-placed via at 0.02 mm and passes at 0.3 mm.
 3. bus spacing: three parallel nets at uneven pitch (0.5 / 1.0 mm) are re-spaced to one pitch.
 4. busmetrics: buses and wiggles are found in a hand-made track list.
+5. decap_first: a supply pad far west of an IC pin with its cap just east of the pin: the supply joins at the cap,
+   the pin only through its cap link (without decap_first the supply route ends at the pin).
 
     python3 tests/test_repath.py
 """
@@ -185,8 +187,32 @@ def test_busmetrics():
     return ok
 
 
+def test_decap_first():
+    B = Board(14.0, 8.0)
+    B.pad('U1', 1, '/P', 6.0, 4.0, 0.6, 0.4)
+    B.pad('U1', 2, '/X1', 6.0, 3.0, 0.6, 0.4)
+    B.pad('U1', 3, '/X2', 6.0, 5.0, 0.6, 0.4)
+    B.pad('C1', 1, '/P', 7.6, 4.0, 0.5, 0.5)
+    B.pad('C1', 2, '/GND', 8.6, 4.0, 0.5, 0.5)
+    B.pad('J1', 1, '/P', 1.5, 4.0, 0.8, 0.8)
+    d = B.problem()
+    out = []
+    for flag in (0, 1):
+        M, R = make_router(copy.deepcopy(d), polish=1, decap_first=flag)
+        R.run()
+        net = M.prob.net_by_name['/P']['id']
+        isl = M.net_islands[net]
+        ku = next(k for k, s in enumerate(isl) if 'U1.1' in s['refs'])
+        cu = set((M.attach[net][ku] % R.N).tolist())
+        touching = sum(1 for p in R.routes[net] if cu & set((np.asarray(p) % R.N).tolist()))
+        out.append((touching, bool(R.unrouted.get(net))))
+    ok = out[1] == (1, False)
+    print(f'decap_first: paths touching U1.1 without / with: {out}:', 'PASS' if ok else 'FAIL')
+    return ok
+
+
 def main():
-    res = [test_busmetrics(), test_via_pad_gap(), test_bus_spacing(), test_repath()]
+    res = [test_busmetrics(), test_via_pad_gap(), test_bus_spacing(), test_repath(), test_decap_first()]
     print('test_repath:', 'PASS' if all(res) else f'{res.count(False)} FAIL')
     return 0 if all(res) else 1
 

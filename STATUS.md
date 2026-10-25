@@ -448,6 +448,12 @@ an SMD pad, many at 0.01-0.03); "a lot of unnecessary wiggles. They should also 
 |---|---|---|---|---|---|---|---|---|---|
 | master (route_pcb settings) | 1029 | 206 | 1461.5 mm | 144 | 174 | 19 (258) | 115 | 5 / 0.83 mm | 103 s |
 | repath + via gap + buses | 838 | 192 | 1514.4 mm | 3 | 10 | 3 (18) | 0 | 4 / 0.55 mm | 252 s |
+- `decap_first=1` (router.prog_tree): an IC power pin (U..., >= 3 pads) with a two-pad cap of the same net within
+  3 mm is joined to that cap first, and the rest of the net then joins at the cap or beyond, never at the pin or on
+  the pin-cap link (supply -> cap -> pin, pcb-design-guides 8.6). This is the owner's /+3V3_GPS 'L': with the via gap
+  alone the route still dropped to a via beside U6.5 (0.27 mm now) and jogged on to C24; with decap_first it runs to a
+  via beside C24.1, cap first, then the C24.1 -> U6.5 link. test_repath (synthetic: 2 -> 1 paths at the pin) and
+  test_owner_case (one track leaves U6.5).
 Length +3.6 %: vias now sit >= 0.55 mm (centre) off their pads and a few bundles take one 45-degree diagonal
 instead of hugging. Known limit: a via that must leave a pad column (U6.5 on the carrier) can come out as a hairpin
 (F.Cu past the pad, via, B.Cu back 0.7 mm): the search resets the heading at a via, so a reversal through a via costs
