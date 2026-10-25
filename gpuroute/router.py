@@ -1051,7 +1051,16 @@ class Router:
         bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
         self.stats['total_s'] = time.perf_counter() - t_start
         self.final_conflicts = bad
-        return not bad
+        # 25 Oct: a pour-net pour left in more pieces than on the unrouted board is a failed route too (KiCad: an
+        # unconnected zone). The negotiation's pour rounds can run out with the split in place, and the post-route
+        # guards then only keep it from getting worse; report it so the caller retries (route.py exit 1)
+        self.pour_split = False
+        if not bad and p.pour_guard and self.m.pour_layers:
+            if self.pour_cutters():
+                self.pour_split = True
+                self.stats['pour_split'] = 1
+                self.log(f'pour split at the end: cut by {sorted(self.pour_cutters())}')
+        return not bad and not self.pour_split
 
     # ------------------------------------------------------------------ clean-up
     def route_cost(self, net):
