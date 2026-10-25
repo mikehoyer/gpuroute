@@ -165,8 +165,13 @@ def main():
     physics.prepare(d4, log=lambda s: None)
     M = Model(Problem(d4), 0.05, log=lambda s: None)
     Rt = Router(M, CpuCore(), Params(), log=lambda s: None)
-    ok(Rt.phys is not None and 3 in Rt.net_prof and Rt.prof(4, 0) == 0, f'profiles: CLK has one, SIG none '
-       f'({Rt.phys["names"] if Rt.phys else None})')
+    ok(Rt.phys is not None and 3 in Rt.net_prof and 4 not in Rt.net_prof,
+       f'profiles: CLK has one (reference + hot part), SIG (routed already) none ({Rt.phys["names"] if Rt.phys else None})')
+    ih, jh = M.grid.ij(25.0, 6.0)
+    ia, ja = M.grid.ij(12.0, 6.0)
+    hs = Rt.hist_layer(3, 0)
+    ok(abs(hs[jh, ih] - 3.0) < 1e-6 and hs[ja, ia] == 0.0, f'hot-part copper field: {hs[jh, ih]} within 3 mm of P2 '
+       f'(0.5 W), {hs[ja, ia]} away from it')
     G = M.grid
     i_slot, j = G.ij(15.0, 10.0)
     i_ok, _ = G.ij(8.0, 10.0)

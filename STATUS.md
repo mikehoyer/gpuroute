@@ -267,16 +267,20 @@ considerations and manufacturing constraints." Requirements come from the pcb-de
   parity / parity_dir also on tests/carrier_phys (profiles active): 0 failures; all earlier tests pass.
 
 Carrier (24 Oct 22:03 board, its stage-2 problem; route_pcb settings, hist_inc 3.5 = the kept run, HIP; currents and
-losses in tests/carrier_phys/carrier.physics.json are README-derived ESTIMATES). Both imported into the same unrouted
-board, zones filled, KiCad DRC vs the unrouted board: 0 new errors each apart from the SMD starved thermal C15 that
-route_pcb's SMD rule fixes (base also R13 none). No route_pcb post-steps (stitching) in either.
-| | segments / vias / length | sign-off FAIL / WARN | current-width FAIL nets | via-transition FAIL nets | return vias ok (signal / fast / diff) | PPS parallel run in 2W |
-|---|---|---|---|---|---|---|
-| master settings (no physics) | 793 / 154 / 1415 mm | 30 / 41 | 7 | 4 | 9/62, 1/10, 0/4 | 30.8 mm |
-| physics (defaults) | 919 / 230 / 1521 mm | 23 / 42 | 3 (+5V, +5V_PD necks; POE+_1 0.8 mm) | 1 (+5V) | 41/66, 6/10, 4/4 | 11.1 mm |
-Ablations (hist 3.5): widths only converges; cost profiles only converges; + hard 2W crosstalk spacing for PPS / SYNC
-does not (3-6 nets stuck) -> that rule is opt-in. hist_inc 2.0 does not converge with or without physics on this board.
-Physics routes repeat byte for byte (two HIP runs, digest a9ba7120d7583ba5); 95 s vs 59 s route time.
-Still open: +5V / +5V_PD neck over ~13 mm (the 1.68 mm IPC width for 3.48 A at dT 10 does not fit through the
-CM4 area; options: a higher dT for these nets, a pour, or 2 oz), return vias that do not fit within 0.5 mm (29 of 80),
-thermal feedback into routing, coupled pairs.
+losses in tests/carrier_phys/carrier.physics.json are README-derived ESTIMATES, ambient 50 C assumed). Both solutions
+imported into the same unrouted board, zones filled; KiCad DRC vs the unrouted board: 0 new errors in both apart from
+the SMD starved thermal C15 that route_pcb's SMD rule fixes. No route_pcb post-steps (stitching) in either, so the
+thermal numbers are higher than on the finished board (136 C at BR1 there).
+| | segments / vias / length | sign-off FAIL / WARN | current-width FAIL nets | via-transition FAIL nets | return vias ok (signal / fast / diff) | PPS run inside 2W | BR1 pads |
+|---|---|---|---|---|---|---|---|
+| no physics (master behaviour) | 793 / 154 / 1415 mm | 14 / 54 | 7 | 4 | 9/62, 1/10, 0/4 | 30.8 mm | 155 C |
+| physics, no hot-part term | 919 / 230 / 1521 mm | 8 / 54 | 3 | 1 | 41/66, 6/10, 4/4 | 11.1 mm | 167 C |
+| physics (defaults) | 914 / 231 / 1537 mm | 8 / 54 | 3 (+5V, +5V_PD necks ~13 / 7 mm; VIN- 2.3 mm) | 1 (+5V) | 40/61, 5/10, 3/4 | ~12 mm | 154 C |
+The hot-part term exists because the second row's routing cut the RTN pour under BR1 (B.Cu RTN copper within 6 mm:
+67 -> 27 mm2) and BR1 ran 12 C hotter. Ablations (hist 3.5): widths only converges; cost profiles only converges;
++ hard 2W crosstalk spacing for PPS / SYNC does not (3-6 nets stuck), so that rule is opt-in. hist_inc 2.0 does not
+converge with or without physics on this board. Physics routes repeat byte for byte (two HIP runs); route ~90 s vs
+59 s.
+Still open: +5V / +5V_PD neck over ~13 mm (1.68 mm IPC width for 3.48 A at dT 10 does not fit the CM4 area: a
+higher dT for these nets, a pour or 2 oz is the owner's call), return vias that do not fit within 0.5 mm (~20 of 75),
+SYNC_IN 0.4 mm over a plane void, coupled pairs / length tuning, thermal vias, CUDA run of the sheet solver.

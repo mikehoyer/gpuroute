@@ -63,6 +63,9 @@ DEFAULTS = dict(
     mask_margin=0.05, mask_dam=0.10,       # M7
     balance_warn_pts=25.0,  # M9 [unsourced]
     cap_switch_mm=5.0,      # C9 (HP p.46)
+    hot_min_w=0.5,          # T1: parts dissipating >= this keep their spreading copper (router)
+    hot_keep_mm=3.0,        # ... other nets pay hot_cost within this distance of the part's pads [unsourced radius;
+    hot_cost=3.0,           #     HP p.49: hot pads into large pours, HP p.56: spread heat in solid copper]
 )
 
 KINDS = ('power', 'ground', 'switch', 'rf', 'diff', 'fast', 'signal')

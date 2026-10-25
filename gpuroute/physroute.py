@@ -133,6 +133,36 @@ def build_profiles(router, log=print):
             fields[key] = f
         return key
 
+    # ---- thermal (T1): keep other nets' tracks out of the spreading copper around hot parts (their pours stay whole)
+    hot = {}          # ref -> (nets of the part, [(li, pts, r)])
+    for ref, pa in sorted(ph.parts.items()):
+        if (pa.get('power_w') or 0) * pa.get('to_board', 1.0) < D['hot_min_w']:
+            continue
+        cu = []
+        nets_ = set()
+        for p in P.d['pads']:
+            if p['ref'] != ref:
+                continue
+            nets_.add(p['net'])
+            for L in p['layers']:
+                if L in M.rl:
+                    s_ = p['shape'] or p['shapes'][L]
+                    cu.append((M.rl.index(L), s_['pts'], s_['r']))
+        if cu:
+            hot[ref] = (nets_, cu)
+
+    def hot_field(refs):
+        key = ('hot',) + tuple(refs)
+        if key not in fields:
+            f = np.zeros((M.nr, G.ny, G.nx), np.float32)
+            for ref in refs:
+                for (li, pts, r) in hot[ref][1]:
+                    m = Rr.blank(win)
+                    Rr.add_prim(m, win, pts, r + D['hot_keep_mm'])
+                    f[li] = np.maximum(f[li], m * np.float32(D['hot_cost']))
+            fields[key] = f
+        return key
+
     combos = {}
     net_prof = {}
     stats = defaultdict(int)
@@ -151,6 +181,10 @@ def build_profiles(router, log=print):
             base.append(keep_field(('pair',), pair_nets, lambda c: D['pair_keep_mm'] + w / 2, D['pair_keep_cost'],
                                    tracks_only=True))
             stats['pair'] += 1
+        refs = tuple(sorted(hot))      # own nets too: they must enter the zone anyway, but not wander in it
+        if refs and D['hot_cost'] > 0:
+            base.append(hot_field(refs))
+            stats['hot'] += 1
         neck = list(base)
         if ph.current(P.nets[n]['name']) > 0 and D['neck_far_cost'] > 0:
             neck.append(neck_field(n))
@@ -172,7 +206,8 @@ def build_profiles(router, log=print):
         for key in combo:
             extra[idx - 1] += fields[key]
     log(f'physics: {len(combos)} cost profiles for {len(net_prof)} nets (reference {stats["ref"]}, switch keep '
-        f'{stats["sw"]}, pair keep {stats["pair"]}, neck limit {stats["neck"]})')
+        f'{stats["sw"]}, pair keep {stats["pair"]}, neck limit {stats["neck"]}, hot-part copper {stats["hot"]}: '
+        f'{sorted(hot)})')
     return dict(extra=extra, net_prof=net_prof, names=[list(map(str, c)) for c in combos])
 
 
