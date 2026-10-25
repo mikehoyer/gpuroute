@@ -904,6 +904,63 @@
    "unit": "1/mm2"
   },
   {
+   "id": "PL-PLACER-5",
+   "group": "placer",
+   "rule": "Decoupling caps (movable cap between a power net and a reference) are matched to IC power pins of their net, nearest pairs first, one high-frequency cap (<= 1 uF) per pin before any pin gets a second; bulk caps only within the reach of their start; each is tied to its pin by a spring of this weight; rails with > 4 pins are left out of the clique model for them; caps are legalised first",
+   "applies": "placer",
+   "source": "PL-DECAP-1 sources (cap at the pin); weights are implementation",
+   "tag": "unsourced",
+   "value": {
+    "reach": 10.0,
+    "weight": 10.0,
+    "hf_max_F": 1e-06
+   },
+   "unit": "mm / -"
+  },
+  {
+   "id": "PL-PLACER-6",
+   "group": "placer",
+   "rule": "decap spring reach",
+   "applies": "placer",
+   "source": "PL-PLACER-5",
+   "tag": "unsourced",
+   "key": "place.placer.decap_reach",
+   "value": 10.0,
+   "unit": "mm"
+  },
+  {
+   "id": "PL-PLACER-7",
+   "group": "placer",
+   "rule": "decap spring weight (x the clique weight of a 2-pin net)",
+   "applies": "placer",
+   "source": "PL-PLACER-5",
+   "tag": "unsourced",
+   "key": "place.placer.decap_weight",
+   "value": 10.0
+  },
+  {
+   "id": "PL-PLACER-8",
+   "group": "placer",
+   "rule": "decap: largest value matched at any distance",
+   "applies": "placer",
+   "source": "PL-PLACER-5",
+   "tag": "unsourced",
+   "key": "place.placer.decap_hf_max",
+   "value": 1e-06,
+   "unit": "F"
+  },
+  {
+   "id": "PL-PLACER-9",
+   "group": "placer",
+   "rule": "A movable part stays within this distance of its start (the placer refines a floorplan; it does not move parts between functional areas); its courtyard never lands on fixed copper of its side (pre-routes, vias)",
+   "applies": "legalisation",
+   "source": "implementation; PL-GROUP-1 (floorplan by function)",
+   "tag": "unsourced",
+   "key": "place.placer.max_move",
+   "value": 12.0,
+   "unit": "mm"
+  },
+  {
    "id": "PL-PLACER-4",
    "group": "placer",
    "rule": "Legalisation grid",

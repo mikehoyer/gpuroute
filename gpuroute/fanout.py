@@ -985,18 +985,21 @@ def render_clusters(prob_d, fo, ref, path, gap=4.0, margin=1.5):
     if not pts:
         return []
     pts = sorted(pts)
-    groups = [[pts[0]]]
-    for q in pts[1:]:
-        if min(math.dist(q, r) for r in groups[-1][-40:]) > gap:
-            # single linkage on sorted x: merge into any earlier group within gap
-            for g in groups:
-                if min(math.dist(q, r) for r in g) <= gap:
-                    g.append(q)
-                    break
-            else:
-                groups.append([q])
-        else:
-            groups[-1].append(q)
+    par = list(range(len(pts)))
+
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]
+            a = par[a]
+        return a
+    for a in range(len(pts)):
+        for b in range(a + 1, len(pts)):
+            if math.dist(pts[a], pts[b]) <= gap:
+                par[find(a)] = find(b)
+    comp = defaultdict(list)
+    for a in range(len(pts)):
+        comp[find(a)].append(pts[a])
+    groups = sorted(comp.values(), key=lambda g: min(g))
     out = []
     for n, g in enumerate(groups):
         a = np.array(g)
