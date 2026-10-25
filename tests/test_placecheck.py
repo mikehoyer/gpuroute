@@ -134,6 +134,14 @@ def main():
                        'poly': [[20, 10], [40, 10], [40, 30], [20, 30]]}]}
     rr = rows(base([]), zone)
     ok(rr['keep: parts in keep-out / height zones']['status'] == 'FAIL', 'parts inside a 0 mm height zone: FAIL')
+    # rule-based side assignment
+    dd = base(['heavy_bottom', 'conn_bottom'])
+    PLc = placecheck.Placement(dd)
+    sides = {r: PLc.allowed_sides(PLc.parts[r])[0] for r in ('R1', 'J1', 'L9', 'U1')}
+    ok(sides['R1'] == ['F', 'B'] and sides['J1'] == ['F'] and sides['L9'] == ['F'] and sides['U1'] == ['F'],
+       f'side assignment on a double-sided board: {sides}')
+    PLs = placecheck.Placement(base([]))
+    ok(PLs.allowed_sides(PLs.parts['R1'])[0] == ['F'], 'single-sided board: everything on top')
     # sign-off integration
     d = base([])
     from gpuroute.physics import merge

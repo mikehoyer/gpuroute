@@ -505,7 +505,6 @@ class Placer:
         dec = self.decap_owners(mov)
         # decoupling caps first (closest to their pins), then larger parts first
         order = sorted(mov, key=lambda r: (r not in dec, -self.PL.parts[r].area, r))
-        ok_bottom = set(self.R.v('place.side.bottom_ok_classes'))
         max_move = self.R.v('place.placer.max_move')
         for r in order:
             P = self.PL.parts[r]
@@ -513,8 +512,10 @@ class Placer:
             tx, ty = target[r]
             ci, cj = int(round((fp['pos'][0] - x0) / g)), int(round((fp['pos'][1] - y0) / g))
             sides = [P.side]
-            if assign_sides and self.PL.board['double_sided'] and P.cls in ok_bottom:
-                sides = [P.side, 'B' if P.side == 'F' else 'F']
+            if assign_sides:
+                # rule-based side assignment (PL-SIDE-*): current side first when it is allowed
+                allowed, _ = self.PL.allowed_sides(P)
+                sides = ([P.side] if P.side in allowed else []) + [s_ for s_ in allowed if s_ != P.side]
             best = None
             for sd in sides:
                 lab = O['lab'][sd][min(ny - 1, max(0, cj)), min(nx - 1, max(0, ci))]

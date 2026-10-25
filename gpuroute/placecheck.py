@@ -209,6 +209,28 @@ class Placement:
     def cite(self, key):
         return self.R.cite(key)
 
+    def allowed_sides(self, P):
+        """Rule-based side assignment (PL-SIDE-*): (sides in preference order, reason). Single-sided boards: top only.
+        Double-sided: top-only flags / classes (THT, hand-soldered, reflow-sensitive, connector, heat-sinked), parts
+        taller than the bottom limit and parts heavier than the WARN mass ratio stay on top; small passives and small
+        discretes may go to the bottom (top preferred: PL-SIDE-1)."""
+        R = self.R
+        if not self.board['double_sided']:
+            return ['F'], 'single-sided board'
+        top_only = set(R.v('place.side.top_only'))
+        flags = [f for f, on in (('tht', P.tht), ('hand_solder', P.hand), ('reflow_sensitive', P.reflow_sensitive),
+                                 ('connector', P.connector), ('heatsink', P.heatsink)) if on and f in top_only]
+        if flags:
+            return ['F'], ', '.join(flags)
+        if P.height > R.v('place.side.bottom_max_h'):
+            return ['F'], f'height {P.height:g} mm'
+        lim = R.v('place.side.mass_per_area')
+        if P.pad_area > 0 and P.mass / P.pad_area > lim['warn_g_per_mm2']:
+            return ['F'], f'mass {P.mass / P.pad_area:.3f} g/mm2'
+        if P.cls in set(R.v('place.side.bottom_ok_classes')):
+            return ['F', 'B'], f'{P.cls} may go on the bottom'
+        return ['F'], f'{P.cls}: top by default'
+
     # ------------------------------------------------------------ checks
     def run(self, Rep):
         for fn in (self.check_side, self.check_space, self.check_edge, self.check_fid, self.check_orient,

@@ -2,7 +2,9 @@
 """Fanout / escape generator: dog-bones, via-in-pad and plane vias written into problem.json before routing.
 
     python3 -m gpuroute.fanout problem.json out.json [--ref U1 ...] [--fab jlc_std] [--md report.md] [--png dir]
-        [--rules-override x.json] [--signals plane|all|none]
+        [--rules-override x.json] [--signals plane|all|none] [--solution fanout_sol.json]
+    python3 -m gpuroute.fanout prune out.json routed_solution.json fanout_kept.json   (after routing: drop the
+        signal escapes the router did not use; import fanout_kept.json with import_solution.py --also)
 
 For every selected part (default: every part whose pads classify as bga / rows / chip with something to fan out):
 1. classify the pads (gpuroute.fanout.classify): `bga` (2-D grid), `rows` (QFN / QFP / SOIC / fine-pitch connector:
@@ -41,7 +43,6 @@ from . import rules as rules_mod
 from .model import poly_poly_dist
 from .physroute import Legal
 
-SQ2 = math.sqrt(2.0)
 
 
 # ====================================================================== fast scalar geometry (pure Python)
@@ -986,6 +987,78 @@ class Fanout:
         return '\n'.join(s) + '\n'
 
 
+# ====================================================================== after routing
+def prune(prob_d, sol, log=print):
+    """The fanout copper of a fanned-out problem, minus the signal escapes the router did not use: a fanout via of a
+    non-plane net with no routed track ending on it on a layer other than its neck's layer is a dangling stub
+    (KiCad via_dangling); it and its neck are dropped. Returns a gpuroute-solution of the kept fanout copper."""
+    names = {n['id']: n['name'] for n in prob_d['nets']}
+    pl = plane_nets(prob_d)
+    by_src = defaultdict(lambda: dict(tracks=[], vias=[]))
+    for t in prob_d['tracks']:
+        if str(t.get('src', '')).startswith('fanout:'):
+            by_src[t['src']]['tracks'].append(t)
+    for v in prob_d['vias']:
+        if str(v.get('src', '')).startswith('fanout:'):
+            by_src[v['src']]['vias'].append(v)
+    ends = defaultdict(list)          # (net, layer) -> [(end point, half width)]
+    for t in sol['tracks']:
+        for e in (t['a'], t['b']):
+            ends[(t['net_name'], t['layer'])].append((e, t['width'] / 2))
+    keep_t, keep_v, dropped, vias_only = [], [], [], []
+    routable = {l['name'] for l in prob_d['layers'] if l['routable']}
+    for src in sorted(by_src):
+        g = by_src[src]
+        neck_layers = {t['layer'] for t in g['tracks']}
+        state = 'used'
+        bridges = []
+        for v in g['vias']:
+            if v['net'] in pl or v.get('via_type') == 'thermal-in-pad':
+                continue
+            # inside a pour of its own net (a --pour-net rail): the zone fill connects it
+            if any(z['net'] == v['net'] and region_dist(v['pos'][0], v['pos'][1], reg)[0]
+                   for z in prob_d['zones'] for reg in z['outline']):
+                continue
+            nm = names[v['net']]
+            # router copper touching the via disk (a track may end anywhere on it) or the neck, per layer
+            at = defaultdict(list)
+            for L in v['layers']:
+                if L in routable:
+                    for e, hw in ends[(nm, L)]:
+                        if math.dist(e, v['pos']) <= v['diameter'] / 2 + hw + 1e-3:
+                            at[L].append(e)
+            on_neck = any(_pt_seg(e[0], e[1], t['a'][0], t['a'][1], t['b'][0], t['b'][1]) <= t['width'] / 2 + hw + 1e-3
+                          for t in g['tracks'] for e, hw in ends[(nm, t['layer'])])
+            if not at and not on_neck:
+                state = 'unused'           # nothing reached the escape: drop via and neck
+            elif not (set(at) - neck_layers):
+                # the router continued on the neck's layer: drop the via, bridge its centre to the track ends that
+                # landed on the via disk so nothing is cut off
+                state = 'same-layer'
+                w = min(t['width'] for t in g['tracks'])
+                for L, es in sorted(at.items()):
+                    for e in es:
+                        if math.dist(e, v['pos']) > 1e-6:
+                            bridges.append(dict(net=v['net'], layer=L, a=v['pos'], b=[round(e[0], 6), round(e[1], 6)],
+                                                width=w, locked=True, src=src))
+        if state == 'used':
+            keep_t += g['tracks']
+            keep_v += g['vias']
+        elif state == 'same-layer':
+            keep_t += g['tracks'] + bridges
+            vias_only.append(src)
+        else:
+            dropped.append(src)
+    log(f'fanout prune: {len(dropped)} unused signal escapes dropped ({", ".join(s[7:] for s in dropped[:20])}); '
+        f'{len(vias_only)} vias dropped where the route stayed on the neck layer ({", ".join(s[7:] for s in vias_only[:20])})')
+    return dict(format='gpuroute-solution', version=1, source='gpuroute.fanout prune',
+                tracks=[dict(net_name=names[t['net']], layer=t['layer'], a=t['a'], b=t['b'], width=t['width'],
+                             src=t['src']) for t in keep_t],
+                vias=[dict(net_name=names[v['net']], pos=v['pos'], diameter=v['diameter'], drill=v['drill'],
+                           span=v['span'], src=v['src'], via_type=v['via_type']) for v in keep_v],
+                unrouted=[], conflicts={}, stats=dict(dropped=dropped, vias_dropped=vias_only))
+
+
 # ====================================================================== rendering
 def render_clusters(prob_d, fo, ref, path, gap=4.0, margin=1.5):
     """One image per cluster of fanned-out pins (a footprint with two connectors far apart gives two images):
@@ -1118,6 +1191,13 @@ def _offset_poly(q, r, n=6):
 
 # ====================================================================== CLI
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == 'prune':
+        # python3 -m gpuroute.fanout prune problem_fanned.json solution.json fanout_kept.json
+        d = json.load(open(sys.argv[2]))
+        sol = json.load(open(sys.argv[3]))
+        with open(sys.argv[4], 'w') as f:
+            json.dump(prune(d, sol, log=lambda s: print(s, file=sys.stderr)), f)
+        return 0
     ap = argparse.ArgumentParser()
     ap.add_argument('problem')
     ap.add_argument('out')

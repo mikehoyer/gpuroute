@@ -211,12 +211,9 @@ def main():
     st = fo.summary()['parts']['U2']
     ok(st['kind'] == 'rows' and len(st['rows']) == 4 and st['pitch'] == 0.4, 'carrier24 U2 (CM4): 4 DF40 rows at 0.4')
     ok(len(fo.vias) >= 8, f"carrier24 U2: {len(fo.vias)} vias ({st['result']})")
-    bad = legal_check(c24, fo) if False else []
-    # the carrier has netclass-specific clearances: check with the problem's own matrices instead
+    # the carrier has netclass-specific clearances (legal_check assumes one class): check every via against the
+    # original board with a fresh engine instead (KiCad's DRC is the independent judge in 9b)
     viol = 0
-    for v in fo.vias:
-        if not fo.via_legal(v['net'], v['pos'], v['diameter'], v['drill'], None):
-            pass   # its own via is in the maps now; checked below against the original problem
     fo_chk = fanout.Fanout(copy.deepcopy(c24), rules.load('fanout'), 'jlc_std', log=lambda s: None)
     for v in fo.vias:
         if not fo_chk.via_legal(v['net'], v['pos'], v['diameter'], v['drill'], None):
@@ -260,6 +257,9 @@ def main():
         import tempfile
         tmp = tempfile.mkdtemp()
         res = {}
+        sig_via = [v for v in fo8.vias if v['net'] not in fanout.plane_nets(d8)][0]
+        res_net = {n['id']: n['name'] for n in d8['nets']}[sig_via['net']]
+        res_net_pin = sig_via['src'].split(':')[1]
         for name, prob in (('raw', d8), ('fanout', fo8.apply())):
             pj = os.path.join(tmp, f'{name}.json')
             json.dump(prob, open(pj, 'w'))
@@ -274,6 +274,14 @@ def main():
         sol = res['fanout']
         ok(len(sol['unrouted']) == 0 and not sol.get('conflicts'), f"with the fanout: {len(sol['unrouted'])} unrouted, "
            f"no conflicts")
+        kept = fanout.prune(fo8.apply(), sol, log=lambda s: None)
+        ok(len(kept['vias']) == len(fo8.vias) and not kept['stats']['dropped'],
+           f"prune after routing keeps every BGA escape (all used): {len(kept['vias'])} / {len(fo8.vias)} vias")
+        # an escape the router never touches is dropped
+        sol2 = dict(sol, tracks=[t for t in sol['tracks'] if t['net_name'] != res_net])
+        kept2 = fanout.prune(fo8.apply(), sol2, log=lambda s: None)
+        ok(any(res_net_pin in x for x in kept2['stats']['dropped']), f'prune drops the escape of {res_net} when no '
+           f'route reaches it')
     print(f'\n{len(FAILS)} failure(s)')
     return 1 if FAILS else 0
 

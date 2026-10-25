@@ -84,6 +84,9 @@ def main():
     ap.add_argument('--hist', default='2.0,2.5,3.0')
     ap.add_argument('--backend', default='hip')
     ap.add_argument('--movable')
+    ap.add_argument('--fanout', help='also route each placement after gpuroute.fanout with this fab profile')
+    ap.add_argument('--arms', default='hand,placer', help='which placements to route (hand, placer)')
+    ap.add_argument('--only-fanout', action='store_true', help='with --fanout: route only the fanned-out arms')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     orig_p = os.path.join(a.out, 'orig.json')
@@ -115,7 +118,23 @@ def main():
     args = [x if x != 'via_cost=2.0' else 'via_cost=4.0' for x in CARRIER_ARGS]
     args += ['--param', 'chamfer_mm=0.5', '--param', 'stair_mm=0.15', '--param', 'via_near_mm=0.8', '--param',
              'via_far_cost=6']
-    for name, pp in (('hand', orig_p), ('placer', placed_p)):
+    arms = [x for x in (('hand', orig_p), ('placer', placed_p)) if x[0] in a.arms.split(',')]
+    fo_vias = {}
+    if a.fanout:
+        from gpuroute import fanout
+        for name, pp in list(arms):
+            fo = fanout.Fanout(json.load(open(pp)), fab=a.fanout, log=lambda s: None)
+            fo.run()
+            fp = pp.replace('.json', f'_fanout.json')
+            json.dump(fo.apply(), open(fp, 'w'), separators=(',', ':'))
+            json.dump(fo.solution(), open(pp.replace('.json', '_fanout_sol.json'), 'w'))
+            arms.append((name + '+fanout', fp))
+            fo_vias[name + '+fanout'] = (len(fo.vias), len(fo.tracks),
+                                         sum(math.dist(t['a'], t['b']) for t in fo.tracks))
+        if a.only_fanout:
+            arms = [x for x in arms if x[0].endswith('+fanout')]
+    res['fanout_copper'] = fo_vias
+    for name, pp in arms:
         for h in a.hist.split(','):
             sp = os.path.join(a.out, f'sol_{name}_{h}.json')
             t1 = time.perf_counter()
@@ -125,6 +144,10 @@ def main():
                 print(r.stderr[-2000:], file=sys.stderr)
                 continue
             st = route_stats(pp, sp)
+            if name in fo_vias:      # the fanout copper is fixed copper of the problem: count it in the totals
+                st['vias'] += fo_vias[name][0]
+                st['tracks'] += fo_vias[name][1]
+                st['length_mm'] = round(st['length_mm'] + fo_vias[name][2], 1)
             st['wall_s'] = round(time.perf_counter() - t1, 1)
             res['routes'][f'{name} hist {h}'] = st
             print(name, h, st, file=sys.stderr)
