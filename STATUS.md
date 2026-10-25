@@ -275,7 +275,7 @@ thermal numbers are higher than on the finished board (136 C at BR1 there).
 |---|---|---|---|---|---|---|---|
 | no physics (master behaviour) | 793 / 154 / 1415 mm | 14 / 54 | 7 | 4 | 9/62, 1/10, 0/4 | 30.8 mm | 155 C |
 | physics, no hot-part term | 919 / 230 / 1521 mm | 8 / 54 | 3 | 1 | 41/66, 6/10, 4/4 | 11.1 mm | 167 C |
-| physics (defaults) | 914 / 231 / 1537 mm | 8 / 54 | 3 (+5V, +5V_PD necks ~13 / 7 mm; VIN- 2.3 mm) | 1 (+5V) | 40/61, 5/10, 3/4 | ~12 mm | 154 C |
+| physics (defaults) | 914 / 231 / 1537 mm | 8 / 54 | 3 (+5V, +5V_PD necks ~13 / 7 mm; VIN- 2.3 mm) | 1 (+5V) | 40/61, 5/10, 3/4 | 12.7 mm | 154 C |
 The hot-part term exists because the second row's routing cut the RTN pour under BR1 (B.Cu RTN copper within 6 mm:
 67 -> 27 mm2) and BR1 ran 12 C hotter. Ablations (hist 3.5): widths only converges; cost profiles only converges;
 + hard 2W crosstalk spacing for PPS / SYNC does not (3-6 nets stuck), so that rule is opt-in. hist_inc 2.0 does not

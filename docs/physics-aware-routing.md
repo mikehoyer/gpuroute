@@ -135,6 +135,9 @@ unannotated.
     so the edge rule falls out of the same field.
   - switch-node keep-away (S9): sensitive nets (signal, fast, rf, diff) pay `sw_cost` within `3W_sw` of switch-node
     copper (pads and fixed copper of `switch` nets).
+  - neck limit (C5): the neck-down variant of a current net pays `neck_far_cost` beyond `neck_max_mm` of its pads.
+  - hot-part copper (T1): every net pays `hot_cost` within `hot_keep_mm` (3 mm) of the pads of parts dissipating
+    >= `hot_min_w` (0.5 W into the board), so their spreading pours stay whole.
 - Crosstalk (S4): a soft field around fixed pair / RF copper (0.76 mm) for other nets. Optional (`xtalk_edge_w`, off
   by default): fast single-ended nets get a hard edge gap of x W to other signal tracks / vias in the routed-copper
   clearance matrix (not the pad matrix, so fine-pitch pins stay reachable). With 2W the carrier did not converge.
@@ -214,7 +217,8 @@ without `physics` takes none of the new code paths in the router.
 | P5 | via arrays for current (C6) | done: footprint reserved in the negotiation, expanded post-route | physics.prepare, physroute.expand_via_arrays |
 | P5 | GND return vias (S7) | done (exact legality); carrier: 41 added, 29 of 80 vias still without one within 0.5 mm | physroute.add_return_vias |
 | P6 | coupled diff-pair routing, length tuning | not started (the carrier's pairs are pre-routes; the sign-off checks them) | |
-| P6 | thermal feedback into routing (copper area for hot parts), thermal-via generation | not started (reported only) | |
+| P4 | thermal: hot-part copper term (T1) | done: every net pays hot_cost within 3 mm of parts >= 0.5 W (keeps their pours whole; carrier BR1 167 -> 154 C) | physroute.build_profiles |
+| P6 | thermal feedback from the solve into routing / pours, thermal-via generation | not started (reported only) | |
 | P6 | hot-loop area minimisation | not started (placement; reported) | |
 | - | silk / paste checks; IPC-2152 chart model with modifiers; CUDA run of gpu_sheet | not done | |
 
