@@ -135,13 +135,16 @@ unannotated.
     so the edge rule falls out of the same field.
   - switch-node keep-away (S9): sensitive nets (signal, fast, rf, diff) pay `sw_cost` within `3W_sw` of switch-node
     copper (pads and fixed copper of `switch` nets).
-- Crosstalk (S4): fast single-ended nets get an edge gap of 2W to other signal tracks / vias in the routed-copper
-  clearance matrix (not the pad matrix, so fine-pitch pins stay reachable); a soft field around fixed pair / RF copper
-  (0.76 mm) for other nets.
+- Crosstalk (S4): a soft field around fixed pair / RF copper (0.76 mm) for other nets. Optional (`xtalk_edge_w`, off
+  by default): fast single-ended nets get a hard edge gap of x W to other signal tracks / vias in the routed-copper
+  clearance matrix (not the pad matrix, so fine-pitch pins stay reachable). With 2W the carrier did not converge.
 - Post-route (`physroute`): exact-geometry legality (clearance matrix, pad local clearances, holes, edge, rule areas)
   against all fixed and routed copper; candidates on rings around each via; deterministic order.
-  - current vias (C6): each via of a current net becomes an array of n = max(4 if I >= 1 A, ceil(I_design / I_via))
-    vias, each joined to the original by stubs on both layers at the net width; reports shortfalls.
+  - current vias (C6): physics.prepare gives a current net's via the footprint of a k x k array of
+    n = max(4 if I >= 1 A, ceil(I_design / I_via)) vias at pitch max(2 drill, drill + hole-to-hole), so the negotiation
+    reserves the room; expand_via_arrays replaces each routed via by the array (grid links + one centre stub on both
+    outer layers). A post-route search (add_current_vias) tops up any transition still short. (A post-route-only
+    array found room for none of the carrier's 5 short transitions.)
   - return vias (S7): each reference-changing signal via gets a GND via whose pad edge is within 0.5 mm (1.0 max);
     two for a pair's vias, outside the pair; reports the vias that cannot get one.
 
@@ -194,5 +197,25 @@ Every new pass iterates sorted lists; the solvers are deterministic for a given 
 order-fixed per launch configuration; results are compared with a tolerance, never byte-wise). A problem.json
 without `physics` takes none of the new code paths in the router.
 
-## 6. Status
-(kept current; see the end of the file)
+## 6. Status (24 Oct 2026, branch `physics`)
+
+| id | item | state | where |
+|---|---|---|---|
+| P1 | physics section, sidecar, inference, stack-up from the board file, fills / mask export | done | physics.py, kicad/export.py |
+| P1 | IPC-2221 widths (2152 inner = outer), via ampacity, IPC-2221B table | done, tested against the skill's tables | ipc.py, tests/test_fieldsolve.py |
+| P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source, not run (claudette) | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
+| P2 | 2-D field solver | done; within 1.0 % of the owner's carrier solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
+| P3 | sign-off (current, SI, thermal, DFM), Markdown + JSON | done | signoff.py, tests/test_physics.py |
+| P3 | regression bench + history | done (carrier copy, ant-fe, gps-ant, fe-lna) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |
+| P4 | current widths in the router | done | physics.prepare |
+| P4 | neck limit (C5) | soft: neck_far_cost beyond 1 mm of own pads; the carrier still necks +5V over ~13 mm (the 1.68 mm IPC width does not fit the DF40 area) | physroute.build_profiles |
+| P4 | cost profiles: reference margin (S6), switch keep-away (S9), pair keep-away (S4) | done; CPU/GPU parity 0 failures with profiles | router.py (hist_layer, _hist_buf), gpu.py (hist_off) |
+| P4 | hard crosstalk spacing (S4) | implemented, OFF by default: as a board-wide hard rule it stops the carrier's negotiation converging | physics.prepare (xtalk_edge_w) |
+| P5 | via arrays for current (C6) | done: footprint reserved in the negotiation, expanded post-route | physics.prepare, physroute.expand_via_arrays |
+| P5 | GND return vias (S7) | done (exact legality); carrier: 41 added, 29 of 80 vias still without one within 0.5 mm | physroute.add_return_vias |
+| P6 | coupled diff-pair routing, length tuning | not started (the carrier's pairs are pre-routes; the sign-off checks them) | |
+| P6 | thermal feedback into routing (copper area for hot parts), thermal-via generation | not started (reported only) | |
+| P6 | hot-loop area minimisation | not started (placement; reported) | |
+| - | silk / paste checks; IPC-2152 chart model with modifiers; CUDA run of gpu_sheet | not done | |
+
+Carrier result (same board, route_pcb settings, hist_inc 3.5, HIP): see STATUS.md "physics".

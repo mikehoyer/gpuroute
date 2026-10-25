@@ -242,3 +242,41 @@ route_pcb (E): best of 3 = 793 seg / 154 vias / 1415 mm / 1 right angle / 28 jog
 DRC 0 / 0, board byte-identical over two invocations.
 Still open: F-B-F jumpers where the DF40 pin order forces crossings (a planned breakout, not the router, fixes that);
 convergence on the tighter board (rip-up M8 not tried here).
+
+## 24 Oct 2026: branch `physics` (physics-aware routing; design: docs/physics-aware-routing.md)
+Owner: "board routing and layout should be a solved problem ... take into account trace current and speed, thermal
+considerations and manufacturing constraints." Requirements come from the pcb-design-guides / rf-pcb-layout skills
+(cited per check). What is done / not done: section 6 of the design doc.
+- `kicad/export.py --physics [sidecar]` adds a `physics` section (stack-up from the board file, per-net kind / current /
+  dT / Z / pair, part power, hot loops; sidecar `<board>.physics.json` over inference). `--fill` / `--refill` export
+  the zone fills for an as-built sign-off. A problem without the section routes exactly as before (determinism
+  digest b13666e2f6a97ed0 = master).
+- `python3 -m gpuroute.signoff problem.json [solution.json] --md r.md --json r.json`: one table of current (IPC widths,
+  necks, via arrays, IR drop / density / via currents by a GPU sheet solve, solid power pads, hot loops), SI
+  (reference-plane margin, return vias, field-solved impedance as built, pair skew / vias / coupling, bends, RF vias,
+  crosstalk runs, switch-node proximity, edge distance), thermal (GPU steady state with convection + radiation) and
+  DFM (width, spacing, rings, aspect, drill-to-copper, hole-to-hole, edge, acid traps, slivers, floating pours,
+  teardrops, mask expansion / dams, via-in-pad, copper balance). `tools/physics_bench.py` -> tests/metrics/.
+- Router: IPC widths for current nets, cost profiles (extra history per net and width variant: reference-plane
+  margin for fast / diff / rf nets, switch-node and pair keep-away for sensitive nets, neck limit for current
+  nets; CPU pointers and GPU hist_off, no kernel change), via-array footprints for current nets, post-route GND
+  return vias (`--param physics=0`, `return_vias=0`, `current_vias=0` switch them off).
+- Tests: test_physics (synthetic boards: every check fires and clears, IR drop within 8 % of the analytic trace
+  resistance, thermal energy balance, return-via pass, profiles, the router avoids a plane slot), test_sheet (numpy and
+  HIP PCG vs scipy direct, <= 1e-12, GPU repeatable), test_fieldsolve (owner's carrier solve within 2 %, IPC tables);
+  parity / parity_dir also on tests/carrier_phys (profiles active): 0 failures; all earlier tests pass.
+
+Carrier (24 Oct 22:03 board, its stage-2 problem; route_pcb settings, hist_inc 3.5 = the kept run, HIP; currents and
+losses in tests/carrier_phys/carrier.physics.json are README-derived ESTIMATES). Both imported into the same unrouted
+board, zones filled, KiCad DRC vs the unrouted board: 0 new errors each apart from the SMD starved thermal C15 that
+route_pcb's SMD rule fixes (base also R13 none). No route_pcb post-steps (stitching) in either.
+| | segments / vias / length | sign-off FAIL / WARN | current-width FAIL nets | via-transition FAIL nets | return vias ok (signal / fast / diff) | PPS parallel run in 2W |
+|---|---|---|---|---|---|---|
+| master settings (no physics) | 793 / 154 / 1415 mm | 30 / 41 | 7 | 4 | 9/62, 1/10, 0/4 | 30.8 mm |
+| physics (defaults) | 919 / 230 / 1521 mm | 23 / 42 | 3 (+5V, +5V_PD necks; POE+_1 0.8 mm) | 1 (+5V) | 41/66, 6/10, 4/4 | 11.1 mm |
+Ablations (hist 3.5): widths only converges; cost profiles only converges; + hard 2W crosstalk spacing for PPS / SYNC
+does not (3-6 nets stuck) -> that rule is opt-in. hist_inc 2.0 does not converge with or without physics on this board.
+Physics routes repeat byte for byte (two HIP runs, digest a9ba7120d7583ba5); 95 s vs 59 s route time.
+Still open: +5V / +5V_PD neck over ~13 mm (the 1.68 mm IPC width for 3.48 A at dT 10 does not fit through the
+CM4 area; options: a higher dT for these nets, a pour, or 2 oz), return vias that do not fit within 0.5 mm (29 of 80),
+thermal feedback into routing, coupled pairs.

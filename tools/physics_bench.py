@@ -3,8 +3,7 @@
 
     python3 tools/physics_bench.py [--out DIR] [--boards name=path[:sidecar] ...] [--no-append]
 
-Default boards: the adsb-receiver boards (read only; the export refills zones in memory, nothing is saved) plus the
-carrier fixture. Each board: kicad/export.py --physics [sidecar] --refill -> DIR/<name>.json, then gpuroute.signoff
+Default boards: the adsb-receiver boards (read only; nothing is saved), with their saved zone fill. Each board: kicad/export.py --physics [sidecar] --fill -> DIR/<name>.json, then gpuroute.signoff
 -> DIR/<name>.md / .json. One history line per board: date, board sha256, gpuroute revision, status counts per group,
 the FAIL / WARN checks, and headline numbers (worst IR drop %, board hot spot, return-via coverage).
 """
@@ -28,6 +27,9 @@ def main():
     ap.add_argument('--boards', nargs='*', default=DEFAULT)
     ap.add_argument('--no-append', action='store_true')
     ap.add_argument('--backend', default='auto')
+    ap.add_argument('--refill', action='store_true',
+                    help="refill the zones in memory (default: the board's saved fill; a fresh pcbnew fill of the "
+                         "carrier differed from the saved one by up to 2 % copper per layer)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     rev = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=REPO, capture_output=True, text=True).stdout.strip()
@@ -37,7 +39,8 @@ def main():
         name, _, rest = spec.partition('=')
         pcb, _, side = rest.partition(':')
         pj = os.path.join(a.out, f'{name}.json')
-        cmd = [sys.executable, os.path.join(REPO, 'kicad', 'export.py'), pcb, pj, '--refill', '--physics']
+        cmd = [sys.executable, os.path.join(REPO, 'kicad', 'export.py'), pcb, pj,
+               '--refill' if a.refill else '--fill', '--physics']
         if side:
             cmd.append(side)
         r = subprocess.run(cmd, capture_output=True, text=True)
