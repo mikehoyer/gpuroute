@@ -85,6 +85,26 @@ class Params:
     # its vias confined to within via_near_mm of the net's own fixed copper (pads, locked pre-routes); the polish
     # metric charges via_far_cost per via outside that zone, so a near-via route wins unless it is much longer.
     via_near_mm = 0.0
+    # 25 Oct (owner: via 'too close to the pad and will suck in solder'): a via's copper stays >= via_pad_gap from
+    # every SMD pad's copper, same net included (hard, in the model's via maps); -1 = rules default
+    # (fanout.clear.via_own_smd, gpuroute/viapad.py). route.py writes it into the problem's rules.
+    via_pad_gap = -1.0
+    # 25 Oct (owner: 'the router needs some work ... weird staircase'; 'unnecessary wiggles ... evenly spaced'):
+    # after the polish, groups of nets around staircases / jogs / short layer hops are re-routed together by a
+    # negotiated polish (bend-cost search, soft occupancy, PathFinder history; repath.py), then clean-up, then buses
+    # re-spaced to one pitch (optimize.space_buses). 0 = off (master behaviour).
+    repath = 0
+    repath_short_mm = 1.5    # defect window: >= 3 consecutive segments shorter than this with a turn reversal
+    repath_hop_mm = 3.0      # ... or a same-layer run between two layer changes shorter than this
+    repath_rounds = 2
+    repath_max_group = 16
+    repath_iters = 12        # negotiated polish rounds per group
+    repath_pres0 = 0.5       # ... present-cost factor of the first round (x pres_mult per round)
+    repath_pres_mult = 1.8
+    repath_hist_inc = 0.3    # ... history added on shared cells per round
+    repath_hist_halo = 0.3   # ... on a disc of this radius round each conflict cell
+    repath_pres_max = 50.0   # ... cap (x 21 on the other nets' copper, which counts 20 extra: below pres_max)
+    bus_space = 0
     via_far_cost = 6.0
     via_near_route = 0       # ... and the negotiation / clean-up searches price far vias the same way (topology)
     # physics (docs/physics-aware-routing.md): with a problem `physics` section, per-net cost profiles (reference
@@ -916,6 +936,12 @@ class Router:
                 self.log(f'polish pass {ps_ + 1}: {nb} of {len(nets)} nets re-routed cleaner, cost {n0:.0f} -> {n1:.0f}')
                 if nb == 0:
                     break
+            if p.repath:
+                from .repath import repath as _repath
+                st = _repath(self, nets, short_mm=p.repath_short_mm, hop_mm=p.repath_hop_mm, rounds=p.repath_rounds,
+                             max_group=p.repath_max_group)
+                self.stats.update({f'repath_{k}': v for k, v in st.items()})
+                self.log(f'repath: {st}')
             if p.pad_axis:
                 n = self.center_pad_ends(nets)
                 self.log(f'pad centring: {n} track ends extended to their pad centre')
@@ -925,6 +951,12 @@ class Router:
                 nj, nc, ns_ = clean(self, nets, p.jog_mm, p.chamfer_mm, p.stair_mm)
                 self.log(f'clean-up geometry: {ns_} staircases straightened, {nj} jogs removed, {nc} corners chamfered, '
                          f'{time.perf_counter() - t1:.1f} s')
+            if p.bus_space:
+                from .optimize import space_buses
+                t1 = time.perf_counter()
+                nb_, nm_ = space_buses(self, nets)
+                self.stats['bus_spaced'], self.stats['bus_moves'] = nb_, nm_
+                self.log(f'bus spacing: {nb_} buses evened, {nm_} pieces moved, {time.perf_counter() - t1:.1f} s')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
         bad = {n: c for n in nets for c in [self.conflicts(n)] if c}

@@ -9,13 +9,13 @@ import sys
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from gpuroute.optimize import Cleaner, pieces  # noqa: E402
+from gpuroute.optimize import Cleaner, BusSpacer, pieces  # noqa: E402
 from gpuroute.router import Router  # noqa: E402
 
 NX = NY = 200
 
 
-class FreeCleaner(Cleaner):
+class FreeCleaner(BusSpacer):
     def __init__(self):
         grid = SimpleNamespace(nx=NX, ny=NY)
         M = SimpleNamespace(grid=grid, nr=2, NV=1)
@@ -79,6 +79,30 @@ def main():
     pin = {(0, run[25])}
     ok = all(run[25] in n for n in C.destair(0, 0, run, pin, 0, 3))
     print('pinned staircase cell kept:', ok)
+    fails += not ok
+    # 6. 25 Oct: diagonal / orthogonal micro-stairs (smoothing's approximation of a slope of ~40 degrees) become one
+    #    octilinear 2-segment path
+    st = []
+    for _ in range(6):
+        st += [(1, 1, 3), (1, 0, 1)]
+    run = walk((20, 20), [(1, 0, 20)] + st + [(0, 1, 20)])
+    new = next(C.destair(0, 0, run, set(), 0, 4), None)
+    ok = new is not None and len(shape(new)) <= 4 and (new[0], new[-1]) == (run[0], run[-1])
+    print('diagonal micro-stair straightened:', ok, shape(new) if new else None)
+    fails += not ok
+    # 7. lateral shift of the middle piece of a U (corners slide along the legs): offset +3 and -3
+    run = walk((50, 50), [(0, 1, 20), (1, 0, 30), (0, -1, 20)])
+    out = []
+    for d in (3, -3):
+        new = C.shift(run, 1, d)
+        out.append(new is not None and shape(new) == [(2, 20 + d), (0, 30), (3, 20 + d)]
+                   and (new[0], new[-1]) == (run[0], run[-1]))
+    # with 45-degree legs the piece keeps its direction and the legs keep theirs
+    run = walk((50, 50), [(1, 1, 10), (1, 0, 30), (1, -1, 10)])
+    new = C.shift(run, 1, 2)
+    out.append(new is not None and [k for k, _ in shape(new)] == [4, 0, 5] and (new[0], new[-1]) == (run[0], run[-1]))
+    ok = all(out)
+    print('lateral piece shift:', ok, out)
     fails += not ok
     print('test_optimize:', 'PASS' if not fails else f'{fails} FAIL')
     return 1 if fails else 0

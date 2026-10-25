@@ -57,6 +57,8 @@ def main():
         kw[k] = type(getattr(Params, k))(v)
     t0 = time.perf_counter()
     prob_d = json.load(open(a.problem))
+    if kw.get('via_pad_gap', -1.0) >= 0:
+        prob_d['rules']['via_pad_gap'] = kw['via_pad_gap']
     phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
     if phys_on:
         from .physics import prepare

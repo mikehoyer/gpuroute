@@ -377,14 +377,14 @@
   {
    "id": "FO-CLR-2",
    "group": "clearance",
-   "rule": "Via pad to its own SMD pad (dog-bone stringer) >= 0.127 mm so a solder-mask dam fits across the stringer; below 0.076 the via cannot be tented",
-   "applies": "dog-bone and passive vias",
-   "source": "SPRABB3 20.4 p.17",
-   "tag": "cited",
+   "rule": "Via copper to every SMD pad's copper, its own net included (dog-bone stringer, decoupling and router vias): >= 0.25 mm, so a solder-mask web survives between the pad's mask opening and the tented via (else the tent breaks at the opening and the joint wicks down the barrel)",
+   "applies": "every via that is not a deliberate via-in-pad (Type VII, thermal vias in an exposed pad); router (model via maps), fanout, post-route vias (physroute), sign-off 'via-to-pad wicking'",
+   "source": "SPRABB3 20.4 p.17; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66); owner review 25 Oct 2026",
+   "tag": "derived",
    "key": "fanout.clear.via_own_smd",
-   "value": 0.127,
+   "value": 0.25,
    "unit": "mm",
-   "conflict": "UG483 p.24 Fig 2-1 prefers vias butted against the cap pads (no trace). Resolved: owner never allows an open via in an SMD pad (SKILL 5.5), so the stringer with a mask dam is kept."
+   "conflict": "SPRABB3 asks >= 0.127 mm (a dam across the stringer; below 0.076 no tent). With the owner's mask expansion 0.05 mm per side, a dam >= 0.10 mm and registration +/- 0.05 mm the via edge needs 0.05 + 0.10 + 0.05 = 0.20 mm from the pad edge; 0.25 keeps 0.05 margin (owner review 25 Oct 2026: a via at 0.01-0.03 mm from its pad 'will suck in solder'). UG483 p.24 butts vias against cap pads: rejected (owner never leaves an open via at a pad, SKILL 5.5). Inside BGA fields the opt-in profiles' bga_via_land applies instead (vias there are reported for fill, FO-VIA-7)."
   },
   {
    "id": "FO-CLR-3",

@@ -423,6 +423,8 @@ class Fanout:
         to own-net SMD pads of other pins >= fanout.clear.via_own_smd (the via must not sit on a pad)."""
         need = self.vsmd(floor)
         own = self.R.v('fanout.clear.via_own_smd')
+        if self._cur_kind == 'bga' and 'bga_via_land' in self.prof:
+            own = min(own, self.prof['bga_via_land'])     # opt-in BGA profiles (owner-approved; vias reported for fill)
         x, y = pos
         seen = set()
         for i in range(int(x) - 2, int(x) + 3):

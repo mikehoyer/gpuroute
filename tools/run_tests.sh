@@ -15,6 +15,7 @@ run capsule python3 tests/test_capsule.py
 run stamp python3 tests/test_stamp.py
 run model_native python3 tests/test_model_native.py
 run optimize python3 tests/test_optimize.py
+run repath python3 tests/test_repath.py
 run export_fp_clearance python3 tests/test_export_fp_clearance.py
 run m0_roundtrip python3 tests/m0_roundtrip.py tests/carrier24/carrier.kicad_pcb "$OUT/m0"
 run fieldsolve python3 tests/test_fieldsolve.py

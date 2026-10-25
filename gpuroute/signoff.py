@@ -778,6 +778,33 @@ def check_si(B, R, log):
                   B.net_name[n], 'S10 rf-pcb-layout 4; MCHP 3.6')
     # ---- S4 crosstalk / S9 switch node / edge
     check_spacing_si(B, R, kinds)
+    # ---- S11 bundles (25 Oct, owner: 'unnecessary wiggles ... evenly spaced'): pitch spread in each bus of routed
+    # tracks, and wiggles (lateral offsets < 2 x pitch) inside buses (gpuroute/busmetrics.py)
+    check_buses(B, R)
+
+
+def check_buses(B, R):
+    from . import busmetrics
+    from .problem import Problem
+    P = Problem(B.d)
+    tr = [dict(net=t['net'], layer=t['layer'], a=t['a'], b=t['b'], w=t['w']) for t in B.tracks]
+
+    def pitch_of(net, w):
+        c = P.nets[net]['cclass'] if net in P.nets else 0
+        return w + float(P.cmat[c, c])
+    summ, bs, wg = busmetrics.summary(tr, pitch_of)
+    uneven = [b for b in bs if len(b['members']) >= 3 and b['spread'] > 0.051]
+    det = [f"{b['layer']} {b['dir']} deg, {len(b['members'])} tracks over {b['extent']:.1f} mm: pitches "
+           f"{', '.join(f'{p:.2f}' for p in b['pitches'])}" for b in sorted(uneven, key=lambda b: -b['spread'])]
+    R.add('si', 'bus pitch uniformity (spread of neighbour pitches, >= 3 tracks)', 'WARN' if uneven else 'PASS',
+          f"{len(uneven)} of {summ['buses']} buses uneven; max spread {summ['spread_max']:.2f} mm, mean std "
+          f"{summ['std_mean']:.3f} mm", '<= 0.05 mm (one grid step)', 'routed + fixed tracks',
+          'S11 owner review 25 Oct 2026; SI p.16 (constant spacing in parallel runs)', det)
+    wb = [w for w in wg if w['in_bus']]
+    R.add('si', 'wiggles in buses (lateral offset < 2 x pitch)', 'WARN' if wb else 'PASS',
+          f"{len(wb)} in buses ({summ['wiggles']} overall)", '0', 'routed + fixed tracks',
+          'S11 owner review 25 Oct 2026', [f"{B.net_name.get(w['net'], w['net'])} {w['layer']} ({w['at'][0]:.2f}, "
+                                            f"{w['at'][1]:.2f}) {w['offset']:.2f} mm" for w in wb])
 
 
 def impedance_rf(B, n, segs, a, mask):
@@ -1349,6 +1376,19 @@ def check_dfm(B, R, log):
     R.add('dfm', 'vias in SMD pads', 'WARN' if n_sig else 'PASS',
           f'{len(vip)} ({n_sig} outside thermal pads)', 'Type VII only, or thermal pads', 'all', 'M8 VIA p.15-17; DFM p.65',
           sorted({s for ep, s in vip if not ep}))
+    # M8b via-to-pad wicking (25 Oct, owner): via copper >= via_pad_gap from every SMD pad, own net included
+    from .viapad import violations, gap_of
+    gap = gap_of(B.d)
+    vv = [dict(pos=v['pos'], diameter=v['d'], layers=[L for L in v['layers'] if L in B.outer]) for v in B.vias]
+    wick = [x for x in violations(B.d, vv, gap) if not x[3]]
+    det = []
+    for (vi, k, d, _) in sorted(wick, key=lambda x: x[2]):
+        v, p = B.vias[vi], B.d['pads'][k]
+        det.append(f"{p['ref']}.{p['num']} {B.net_name.get(v['net'], '')} via ({v['pos'][0]:.2f}, {v['pos'][1]:.2f}) "
+                   f"{d:.3f} mm{'' if v['routed'] else ' (fixed)'}")
+    R.add('dfm', 'via-to-pad wicking (via copper to SMD pad copper, own net too)', 'FAIL' if wick else 'PASS',
+          f"{len(wick)} vias under {gap} mm ({sum(1 for x in wick if B.vias[x[0]]['routed'])} routed)",
+          f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66)', det)
     # M9 copper balance
     h = 0.2
     Rr = Raster.around(B.bbox, h, 2, 0.0)

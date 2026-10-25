@@ -222,6 +222,8 @@ class Legal:
         self.layers = P.layer_names
         self.nid = {n['name']: n['id'] for n in P.d['nets']}
         self.R = P.rules
+        from .viapad import gap_of
+        self.via_pad_gap = gap_of(P.d)
         self.items = defaultdict(list)          # layer -> [(net, pts, r, kind, lc, smd)]
         self.holes = []                          # (net, pts, r, npth)
         self.bk = defaultdict(lambda: _Bucket(1.0))
@@ -281,12 +283,15 @@ class Legal:
         bb = geom.bbox(pts, r + 1.0)
         for (n2, q, r2, kind, lc, smd) in self.bk[L].near(bb):
             d = poly_poly_dist(pts, r, q, r2)
+            # no_smd (a via): its copper >= via_pad_gap from every SMD pad, own net included (viapad.py)
             if n2 == net and n2 > 0:
-                if no_smd and smd and d < 0:
+                if no_smd and smd and d < self.via_pad_gap - 1e-9:
                     return False
                 continue
             need = max(self.clear(net, n2, kind in ('pad', 'graphic')), lc) if n2 > 0 else max(
                 self.clear(net, 0, kind in ('pad', 'graphic')), lc)
+            if no_smd and smd:
+                need = max(need, self.via_pad_gap)
             if d < need + margin:
                 return False
         return True

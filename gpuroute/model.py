@@ -319,6 +319,16 @@ class Model:
                 merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN + EDGE_GRID), -1)
             merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + ec + MARGIN + EDGE_GRID), -1)
         self.inside = inside
+        # 25 Oct (owner, solder wicking): no via copper within via_pad_gap of any SMD pad's copper, same net included
+        # (a tented via beside a pad's mask opening loses its tent and wicks the joint; gpuroute/viapad.py)
+        from . import viapad
+        self.via_pad_gap = viapad.gap_of(P.d)
+        if self.via_pad_gap > 0:
+            for rv in sorted({self.rc_via_r(r) for r in range(nrc)}):
+                blk = viapad.block_mask(G, P.d, rv + MARGIN, self.via_pad_gap)
+                for rc in range(nrc):
+                    if self.rc_via_r(rc) == rv:
+                        merge_owner(self.own_via[rc], blk, -1)
 
     def region_dist(self, win, reg):
         if self.native:

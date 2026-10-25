@@ -157,6 +157,7 @@ class Cleaner:
 
     def line(self, i0, j0, i1, j1):
         """Cells from (i0, j0) exclusive to (i1, j1) inclusive along one grid direction, or None."""
+        i0, j0, i1, j1 = int(i0), int(j0), int(i1), int(j1)
         dx, dy = i1 - i0, j1 - j0
         if dx == 0 and dy == 0:
             return []
@@ -216,18 +217,18 @@ class Cleaner:
                         break
 
     def destair(self, net, s, cells, pin, li, step_cells):
-        """Staircases: >= 3 consecutive short orthogonal pieces (<= step_cells) alternating between two
-        perpendicular directions (the negotiation's Manhattan approximation of a diagonal, left where the smoothing
-        could not straighten it) -> one octilinear 2-segment path between the staircase's ends (generator)."""
+        """Staircases: >= 3 consecutive short pieces (<= step_cells) alternating between two directions
+        (orthogonal / orthogonal: the negotiation's Manhattan approximation of a diagonal; diagonal / orthogonal:
+        smoothing's approximation of an off-grid slope) -> one octilinear 2-segment path between the staircase's ends
+        (generator)."""
         nx = self.nx
         P = pieces(cells, nx)
         q = 0
         while q < len(P):
             k1 = P[q][0]
-            if k1 >= 4:
-                q += 1
-                continue
-            if q + 1 >= len(P) or P[q + 1][0] >= 4 or P[q + 1][0] in (k1, REV[k1]):
+            # 25 Oct: any two alternating directions (orthogonal / orthogonal, or the diagonal / orthogonal micro-
+            # stairs that smoothing leaves where a run follows a slope that is not 0 / 45 / 90 degrees)
+            if q + 1 >= len(P) or P[q + 1][0] in (k1, REV[k1]):
                 q += 1
                 continue
             k2 = P[q + 1][0]
@@ -245,7 +246,8 @@ class Cleaner:
                     for variant in (0, 1):
                         seg = [j * nx + i for (i, j) in self.R.octi_cells((pa % nx, pa // nx), (pb % nx, pb // nx), variant)]
                         new = cells[:ia + 1] + seg + cells[ib + 1:]
-                        if self.contiguous(new) and self.legal(net, s, seg):
+                        # only edits that remove bends (else destair / chamfer can trade pieces forever)
+                        if len(pieces(new, nx)) < len(P) and self.contiguous(new) and self.legal(net, s, seg):
                             yield new
             q = max(r, q + 1)
 
@@ -313,19 +315,265 @@ class Cleaner:
         return cnt['jog'], cnt['cham'], cnt['stair']
 
 
+def pitch_of(router, net):
+    """Centre-to-centre pitch of the net beside a copy of itself: track width + its own clearance (mm)."""
+    P = router.m.prob
+    n = P.nets[net]
+    return float(n['track_width']) + float(P.cmat[n['cclass'], n['cclass']])
+
+
 def clean(router, nets, jog_mm=0.5, chamfer_mm=0.25, stair_mm=0.15):
     """Staircase straightening, jog removal and chamfering over the nets; returns (jogs removed, corners
     chamfered, staircases straightened)."""
     C = Cleaner(router)
     g = router.m.grid.g
-    jc, cm, sc = int(round(jog_mm / g)), int(round(chamfer_mm / g)), int(round(stair_mm / g))
+    cm = int(round(chamfer_mm / g))
     tj = tc = ts = 0
+    P = router.m.prob
     for net in nets:
         if router.frozen(net):
             continue
+        # 25 Oct (owner: 'unnecessary wiggles'): jog and stair limits scale with the net's pitch (track width +
+        # clearance): a lateral offset below 2 pitches on a run that could be straight is a wiggle, not a lane change
+        pitch = pitch_of(router, net)
+        jc = int(round(max(jog_mm, 2 * pitch * (jog_mm > 0)) / g))
+        sc = int(round(max(stair_mm, 2 * pitch * (stair_mm > 0)) / g))
         a, b, c = C.clean_net(net, jc, cm, sc)
         tj += a
         tc += b
         ts += c
     router.log(f'jog removal rejections: {dict(C.why)}')
     return tj, tc, ts
+
+
+# ---------------------------------------------------------------------------------------------- buses (25 Oct)
+# Owner: "There's a lot of unnecessary wiggles. They should also be evenly spaced." Pieces of different nets that run
+# side by side in one direction on one layer (overlap >= bus_overlap_mm, edge gap <= bus_gap_mm) form a bus; its
+# members are shifted sideways (each piece moves along its neighbours' directions, so its corners slide and the
+# bundle's corners stay nested) towards one uniform pitch = the largest (w_i + w_j) / 2 + clearance(i, j) among
+# neighbours, anchored on each member in turn; the variant with the smallest pitch spread is kept when every edit is
+# legal and conflict-free and the pours stay whole.
+
+def _line_meet(A, kA, S, kS, sign):
+    """Integer point X = A + sign * t * step(kA) (t >= 1) on the line through S along kS, else None."""
+    from .router import DI, DJ
+    ax, ay = A
+    sx, sy = S
+    dax, day = sign * DI[kA], sign * DJ[kA]
+    dsx, dsy = DI[kS], DJ[kS]
+    det = dax * (-dsy) - day * (-dsx)
+    if det == 0:
+        return None
+    ex, ey = sx - ax, sy - ay
+    tn = ex * (-dsy) - ey * (-dsx)
+    if tn % det:
+        return None
+    t = tn // det
+    if t < 1:
+        return None
+    return (ax + t * dax, ay + t * day)
+
+
+class BusSpacer(Cleaner):
+    # offset functional per direction (offset = cx * i + cy * j: constant along the piece, +1 per lateral lattice
+    # step of g (orthogonal) or g / sqrt 2 (diagonal)) and the cell step that adds +1 to it
+    NORMAL = {0: (0, 1), 1: (0, 1), 2: (1, 0), 3: (1, 0), 4: (1, -1), 7: (1, -1), 5: (1, 1), 6: (1, 1)}
+    SHIFTV = {0: (0, 1), 1: (0, 1), 2: (1, 0), 3: (1, 0), 4: (1, 0), 7: (1, 0), 5: (1, 0), 6: (1, 0)}
+    DCLASS = {0: 0, 1: 0, 2: 2, 3: 2, 4: 1, 7: 1, 5: 3, 6: 3}
+
+    def shift(self, cells, q, d):
+        """Run cells with piece q moved d normal steps sideways (its neighbour pieces q-1 / q+1 keep their
+        directions and change length), or None."""
+        nx = self.nx
+        P = pieces(cells, nx)
+        if q < 1 or q + 1 >= len(P):
+            return None
+        kA, aA, _ = P[q - 1]
+        kq, aq, bq = P[q]
+        kB, _, bB = P[q + 1]
+        if kA in (kq, REV[kq]) or kB in (kq, REV[kq]):
+            return None
+        nxv, nyv = self.SHIFTV[kq]
+        S = (cells[aq] % nx + d * nxv, cells[aq] // nx + d * nyv)
+        A = (cells[aA] % nx, cells[aA] // nx)
+        B = (cells[bB] % nx, cells[bB] // nx)
+        X1 = _line_meet(A, kA, S, kq, +1)
+        X2 = _line_meet(B, kB, S, kq, -1)
+        if X1 is None or X2 is None:
+            return None
+        from .router import DI, DJ
+        # X2 must lie ahead of X1 along kq
+        along = (X2[0] - X1[0]) * DI[kq] + (X2[1] - X1[1]) * DJ[kq]
+        if along < 1:
+            return None
+        seg = []
+        for (p0, p1) in ((A, X1), (X1, X2), (X2, B)):
+            ln = self.line(p0[0], p0[1], p1[0], p1[1])
+            if ln is None:
+                return None
+            seg += ln
+        new = cells[:aA] + [cells[aA]] + seg + cells[bB + 1:]
+        if not self.contiguous(new):
+            return None
+        return new
+
+    def members(self, nets, min_cells, gap_cells_max):
+        """Bus candidates: [(layer li, dclass, [(net, path idx, run a, piece q, offset, s0, s1, state)])]."""
+        M, N, nx = self.M, self.N, self.nx
+        by = {}
+        for net in nets:
+            for pi, p in enumerate(self.R.routes[net]):
+                for (s, a, b) in self.runs(p):
+                    cells = [c % N for c in p[a:b + 1]]
+                    for q, (k, i0, i1) in enumerate(pieces(cells, nx)):
+                        if i1 - i0 < min_cells:
+                            continue
+                        x0, y0 = cells[i0] % nx, cells[i0] // nx
+                        x1, y1 = cells[i1] % nx, cells[i1] // nx
+                        nxv, nyv = self.NORMAL[k]
+                        off = x0 * nxv + y0 * nyv
+                        tx, ty = (DI_[k], DJ_[k])
+                        s0, s1 = sorted((x0 * tx + y0 * ty, x1 * tx + y1 * ty))
+                        if k in (1, 3, 6, 7):        # canonical direction per class (sign of the along axis)
+                            s0, s1 = -s1, -s0
+                        by.setdefault((s // M.NV, self.DCLASS[k]), []).append((net, pi, a, q, off, s0, s1, s))
+        return by
+
+
+from .router import DI as DI_, DJ as DJ_  # noqa: E402
+
+
+def space_buses(router, nets, overlap_mm=3.0, gap_mm=1.0, min_piece_mm=1.0, max_buses=400):
+    """Even pitch in buses (see the block comment above); returns (buses spaced, members moved)."""
+    import math
+    C = BusSpacer(router)
+    R, M, N = router, router.m, router.N
+    g = M.grid.g
+    P = M.prob
+    movable = [n for n in nets if not R.frozen(n) and R.routes[n] and n not in M.plane_site]
+    done = set()
+    spaced = moved = 0
+    for _ in range(max_buses):
+        by = C.members(movable, int(round(min_piece_mm / g)), int(round(gap_mm / g)))
+        target = None
+        for (li, dc), items in sorted(by.items()):
+            unit = g * (math.sqrt(0.5) if dc in (1, 3) else 1.0)     # lateral distance per normal step
+            items.sort(key=lambda it: (it[4], it[0]))
+            # neighbour chains: consecutive by offset, overlapping, close
+            groups, cur = [], []
+            for it in items:
+                if cur:
+                    prev = cur[-1]
+                    wa = P.nets[prev[0]]['track_width']
+                    wb = P.nets[it[0]]['track_width']
+                    gap = (it[4] - prev[4]) * unit - (wa + wb) / 2
+                    ov = (min(prev[6], it[6]) - max(prev[5], it[5])) * g
+                    if it[0] != prev[0] and gap <= gap_mm and ov >= overlap_mm:
+                        cur.append(it)
+                        continue
+                    if len(cur) >= 3:
+                        groups.append(cur)
+                    cur = []
+                cur = [it]
+            if len(cur) >= 3:
+                groups.append(cur)
+            for grp in groups:
+                key = (li, dc, tuple(sorted((it[0], it[4]) for it in grp)))
+                if key not in done:
+                    target = (li, dc, unit, grp, key)
+                    break
+            if target:
+                break
+        if target is None:
+            break
+        li, dc, unit, grp, key = target
+        done.add(key)
+        C.why['bus groups'] += 1
+        nets_g = [it[0] for it in grp]
+        if len(set(nets_g)) < len(nets_g):
+            continue
+        need = []
+        for a, b in zip(grp, grp[1:]):
+            na, nb = P.nets[a[0]], P.nets[b[0]]
+            need.append((na['track_width'] + nb['track_width']) / 2 + float(P.cmat[na['cclass'], nb['cclass']]))
+        from .model import MARGIN
+        pitch_steps = int(math.ceil((max(need) + MARGIN) / unit - 1e-6))     # the count maps' legality margin
+        offs = [it[4] for it in grp]
+        spread0 = max(offs[i + 1] - offs[i] for i in range(len(offs) - 1)) - min(
+            offs[i + 1] - offs[i] for i in range(len(offs) - 1))
+        if spread0 <= 0:
+            continue
+        old = {n: [np.array(p, np.int64) for p in R.routes[n]] for n in nets_g}
+        best = None
+        for anchor in range(len(grp)):
+            tgt = [offs[anchor] + (i - anchor) * pitch_steps for i in range(len(grp))]
+            ok_moves = 0
+            # members closest to the anchor first when compressing, farthest first when spreading
+            order = sorted(range(len(grp)), key=lambda i: (abs(i - anchor) * (1 if abs(tgt[i] - offs[anchor]) <
+                                                                            abs(offs[i] - offs[anchor]) else -1), i))
+            for i in order:
+                d = tgt[i] - offs[i]
+                if d == 0 or i == anchor:
+                    continue
+                net, pi, a, q, _, _, _, s = grp[i]
+                p = R.routes[net][pi].tolist()
+                runs = C.runs(p)
+                run = next(((s_, a_, b_) for (s_, a_, b_) in runs if a_ == a), None)
+                if run is None:
+                    continue
+                _, a_, b_ = run
+                cells = [c % N for c in p[a_:b_ + 1]]
+                pin = C.pinned(net, [np.asarray(x) for x in R.routes[net]])
+                new = C.shift(cells, q, d)
+                if new is None or (new[0], new[-1]) != (cells[0], cells[-1]):
+                    C.why['bus shift impossible'] += 1
+                    continue
+                if any((li, c) in pin for c in set(cells) - set(new)):
+                    C.why['bus pinned'] += 1
+                    continue
+                R.stamp(net, -1)
+                if not C.legal(net, s, new):
+                    R.stamp(net, +1)
+                    C.why['bus illegal'] += 1
+                    continue
+                trial = list(R.routes[net])
+                trial[pi] = np.array(p[:a_] + [s * N + c for c in new] + p[b_ + 1:], np.int64)
+                keep = R.routes[net]
+                R.routes[net] = trial
+                R.stamp(net, +1)
+                if R.conflicts_near(net):
+                    R.stamp(net, -1)
+                    R.routes[net] = keep
+                    R.stamp(net, +1)
+                    C.why['bus conflict'] += 1
+                    continue
+                C.why['bus moved'] += 1
+                offs_i = offs[i] + d
+                ok_moves += 1
+                grp = grp[:i] + [(net, pi, a, q, offs_i) + grp[i][5:]] + grp[i + 1:]
+            new_offs = [it[4] for it in grp]
+            gaps = [new_offs[i + 1] - new_offs[i] for i in range(len(new_offs) - 1)]
+            spread = max(gaps) - min(gaps)
+            if ok_moves and R.pour_ok() and min(gaps) > 0:
+                if best is None or (spread, anchor) < (best[0], best[1]):
+                    best = (spread, anchor, {n: [np.array(x, np.int64) for x in R.routes[n]] for n in nets_g}, ok_moves)
+            for n in nets_g:                        # back to the start for the next anchor
+                R.stamp(n, -1)
+                R.routes[n] = [np.array(x, np.int64) for x in old[n]]
+                R.stamp(n, +1)
+            grp = target[3]
+        if best is not None and best[0] < spread0:
+            for n in nets_g:
+                R.stamp(n, -1)
+                R.routes[n] = best[2][n]
+                R.stamp(n, +1)
+            if any(R.conflicts_near(n) for n in nets_g) or not R.pour_ok():
+                for n in nets_g:
+                    R.stamp(n, -1)
+                    R.routes[n] = [np.array(x, np.int64) for x in old[n]]
+                    R.stamp(n, +1)
+                continue
+            spaced += 1
+            moved += best[3]
+    router.log(f'bus spacing: {dict(C.why)}')
+    return spaced, moved
