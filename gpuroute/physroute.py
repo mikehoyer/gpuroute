@@ -269,8 +269,8 @@ class Legal:
         m = P.cmat_pad if pad else P.cmat
         return float(m[ca, cb])
 
-    def _edge_ok(self, pts, r):
-        ec = self.R['edge_clearance']
+    def _edge_ok(self, pts, r, via=False):
+        ec = self.R.get('via_edge_clearance', self.R['edge_clearance']) if via else self.R['edge_clearance']
         X, Y = pts[:, 0], pts[:, 1]
         inside = False
         for reg in self.outline:
@@ -311,7 +311,7 @@ class Legal:
             for (n2, q, r2, kind, lc, smd) in self.bk[L].near(geom.bbox(pts, drill / 2 + 1.0)):
                 if n2 != net and poly_poly_dist(pts, drill / 2, q, r2) < R['hole_clearance'] + 0.005:
                     return False
-        if not self._edge_ok(pts, d / 2):
+        if not self._edge_ok(pts, d / 2, via=True):
             return False
         for k in self.keep:
             for reg in k['outline']:

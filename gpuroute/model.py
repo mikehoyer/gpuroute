@@ -317,7 +317,8 @@ class Model:
         for rc in range(nrc):
             for li in range(self.nr):
                 merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN + EDGE_GRID), -1)
-            merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + ec + MARGIN + EDGE_GRID), -1)
+            merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + R.get('via_edge_clearance', ec) + MARGIN
+                                                    + EDGE_GRID), -1)
         self.inside = inside
         # 25 Oct (owner, solder wicking): no via copper within via_pad_gap of any SMD pad's copper, same net included
         # (a tented via beside a pad's mask opening loses its tent and wicks the joint; gpuroute/viapad.py)

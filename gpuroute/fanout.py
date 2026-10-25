@@ -536,7 +536,7 @@ class Fanout:
         ok = False
         for reg in self._outline:
             ins, db = region_dist(x, y, reg)
-            if ins and db >= r + Rr['edge_clearance']:
+            if ins and db >= r + Rr.get('via_edge_clearance', Rr['edge_clearance']):
                 ok = True
         if not ok:
             return False

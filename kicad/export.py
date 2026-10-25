@@ -247,6 +247,9 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         return max(default, m) if m is not None else default
 
     edge_cl = glob_min('edge_clearance', max(mm(ds.m_CopperEdgeClearance), rules_pro.get('min_copper_edge_clearance', 0)))
+    # 25 Oct: a custom rule may hold vias further off the edge (their inner-layer pads; carrier: 'vias to edge' 0.4)
+    m_v = dru.matching_min(rules, 'edge_clearance', dict(Type='Via'), dict(Type='Track'))
+    via_edge_cl = max(edge_cl, m_v) if m_v is not None else edge_cl
     hole_cl = glob_min('hole_clearance', max(mm(ds.m_HoleClearance), rules_pro.get('min_hole_clearance', 0)))
     h2h = glob_min('hole_to_hole', max(mm(ds.m_HoleToHoleMin), rules_pro.get('min_hole_to_hole', 0)))
 
@@ -389,7 +392,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     prob = dict(
         format='gpuroute-problem', version=1, source=os.path.abspath(pcb_path), units='mm',
         layers=layers, outline=outline,
-        rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
+        rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6),
+                   via_edge_clearance=round(via_edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
                    min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
         clearance=dict(signatures=[list(s) for s in sigs], matrix=mat, matrix_pad=mat_pad,
                        note='clearance[i][j] (mm) between copper of nets with signature i and j; '
