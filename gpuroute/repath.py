@@ -236,7 +236,7 @@ def repath(R, nets, short_mm=1.5, hop_mm=3.0, margin_mm=1.0, max_group=16, round
         st['improved'] += improved
         if not improved:
             break
-    st['seconds'] = round(time.perf_counter() - t0, 1)
+    st['time_s'] = round(time.perf_counter() - t0, 1)     # (*_s: run-dependent, route.py moves it to the timing sidecar)
     st.pop('_last_why', None)
     return dict(st)
 

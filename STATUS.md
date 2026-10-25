@@ -458,3 +458,14 @@ Length +3.6 %: vias now sit >= 0.55 mm (centre) off their pads and a few bundles
 instead of hugging. Known limit: a via that must leave a pad column (U6.5 on the carrier) can come out as a hairpin
 (F.Cu past the pad, via, B.Cu back 0.7 mm): the search resets the heading at a via, so a reversal through a via costs
 nothing; pricing it needs a heading-carrying via state in both direction-aware kernels.
+- Pour split: a route whose pour-net pour ends in more pieces than on the unrouted board now fails (exit 1) so the
+  caller retries. Not enough on its own: on the 25 Oct carrier the router's fill model already counted 2 pieces
+  before routing, so a real B.Cu +5V split (two signal tracks across the pour neck at v 72-74) passed; route_pcb.py
+  now imports + fills each candidate in score order and keeps the first with no unconnected item.
+- Two GPUs (owner: "Let GPU route use both GPUs if they're available"): HIP_VISIBLE_DEVICES=1 -> PCI 23:00
+  (rocm-smi GPU[1], the routing card), 0 -> PCI 03:00 (rocm-smi GPU[0], desktop + openEMS), checked with the HIP
+  device query. Same route on either card: byte-identical solution.json (tests/test_devices.py, carrier24 with the
+  25 Oct passes; skipped when GPU 0 is busy). route_pcb.py runs its best-of-N runs one per free device
+  (GPUROUTE_DEVICES=auto|1|0,1; GPU 0 only with no openEMS / fe_sim / fea_gpu process, use < 20 %, >= 6 GiB VRAM
+  free), keeps the best score with ties by run index. A repath timing had leaked into solution.json stats
+  (repath_seconds): now repath_time_s, moved to the timing sidecar like every *_s.
