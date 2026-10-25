@@ -916,6 +916,17 @@ class Fanout:
         out.setdefault('fanout', []).append(dict(fab=self.fab, signals=self.signals, summary=self.summary()))
         return out
 
+    def solution(self):
+        """The fanout copper as a gpuroute-solution (kicad/import_solution.py puts it on the board; merge it with the
+        router's solution through import_solution.py --also)."""
+        name = {n['id']: n['name'] for n in self.d['nets']}
+        return dict(format='gpuroute-solution', version=1, source='gpuroute.fanout',
+                    tracks=[dict(net_name=name[t['net']], layer=t['layer'], a=t['a'], b=t['b'], width=t['width'],
+                                 src=t['src']) for t in self.tracks],
+                    vias=[dict(net_name=name[v['net']], pos=v['pos'], diameter=v['diameter'], drill=v['drill'],
+                               span=v['span'], src=v['src'], via_type=v['via_type']) for v in self.vias],
+                    unrouted=[], conflicts={}, stats={})
+
     def summary(self):
         s = dict(parts={}, vias=len(self.vias), tracks=len(self.tracks))
         for part in self.parts:
@@ -1118,6 +1129,7 @@ def main():
     ap.add_argument('--rules-override')
     ap.add_argument('--md')
     ap.add_argument('--png', help='directory for one zoom image per fanned-out part')
+    ap.add_argument('--solution', help='also write the fanout copper as a gpuroute-solution (KiCad import)')
     a = ap.parse_args()
     d = json.load(open(a.problem))
     R = rules_mod.load('fanout', a.rules_override)
@@ -1126,6 +1138,9 @@ def main():
     out = fo.apply()
     with open(a.out, 'w') as f:
         json.dump(out, f, indent=None, separators=(',', ':'))
+    if a.solution:
+        with open(a.solution, 'w') as f:
+            json.dump(fo.solution(), f)
     md = fo.report_md()
     if a.md:
         open(a.md, 'w').write(md)

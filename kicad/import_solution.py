@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Import gpuroute solution.json into a KiCad 7 board, fill zones, run DRC.
 
-    python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--no-fill] [--no-drc]
+    python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--no-fill] [--no-drc] [--also more.json]
 
 Writes out_dir/<board>.kicad_pcb with the board's .kicad_pro / .kicad_dru copied next to it first (pcbnew's
 SaveBoard rewrites the project file from the loaded board, so they must be present when the board is loaded).
@@ -45,6 +45,9 @@ def main():
     ap.add_argument('outdir')
     ap.add_argument('--no-fill', action='store_true')
     ap.add_argument('--no-drc', action='store_true')
+    ap.add_argument('--also', action='append', default=[],
+                    help='more solutions to put on the board (e.g. gpuroute.fanout --solution: the fanout copper that '
+                         'the router treated as fixed)')
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     base = os.path.splitext(a.pcb)[0]
@@ -57,6 +60,10 @@ def main():
 
     sol = json.load(open(a.solution))
     assert sol.get('format') == 'gpuroute-solution'
+    for extra in a.also:
+        e = json.load(open(extra))
+        assert e.get('format') == 'gpuroute-solution'
+        sol = dict(sol, tracks=sol['tracks'] + e['tracks'], vias=sol['vias'] + e['vias'])
     board = pcbnew.LoadBoard(out)
     # deterministic UUIDs for the added tracks / vias (KiCad draws them from a random generator, and saves items in
     # UUID order): seeded from the input board and the routed copper (not the solution's timing stats), so the same

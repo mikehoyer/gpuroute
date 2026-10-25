@@ -226,6 +226,34 @@ def main():
         os.makedirs(a.png, exist_ok=True)
         fanout.render(d8, fo8, 'U1', os.path.join(a.png, 'bga08_jlc_bga.png'))
 
+    # 9b. KiCad as the independent judge: the whole carrier24 fanout imported into the board, DRC vs the unrouted board
+    try:
+        import pcbnew  # noqa: F401
+        have_kicad = True
+    except ImportError:
+        have_kicad = False
+    if have_kicad:
+        import subprocess
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        fo = run(c24, 'jlc_std', None)
+        json.dump(fo.solution(), open(os.path.join(tmp, 'fo.json'), 'w'))
+        json.dump(dict(format='gpuroute-solution', version=1, tracks=[], vias=[], unrouted=[], conflicts={}, stats={}),
+                  open(os.path.join(tmp, 'empty.json'), 'w'))
+        brd = os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb')
+        for tag, sj in (('base', 'empty.json'), ('fo', 'fo.json')):
+            subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'import_solution.py'), brd,
+                            os.path.join(tmp, sj), os.path.join(tmp, tag)], check=True, capture_output=True)
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'drc_diff.py'), os.path.join(tmp, 'base', 'drc.rpt'),
+                            os.path.join(tmp, 'fo', 'drc.rpt'), '--json', os.path.join(tmp, 'diff.json')],
+                           capture_output=True, text=True)
+        diff = json.load(open(os.path.join(tmp, 'diff.json')))['summary']
+        ok(not diff['new_errors_by_type'], f"KiCad DRC of the whole-carrier fanout ({len(fo.vias)} vias, "
+           f"{len(fo.tracks)} necks): new errors {diff['new_errors_by_type']}, new warnings "
+           f"{diff['new_warnings_by_type']} (dangling = signal vias before routing)")
+    else:
+        print('skip KiCad DRC check (no pcbnew)')
+
     # 10. route
     if a.route:
         import subprocess
