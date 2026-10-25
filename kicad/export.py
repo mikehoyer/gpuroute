@@ -220,6 +220,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     # two matrices: routed copper (track / via) against tracks and vias, and against pads - a rule that excludes pads
     # (e.g. a pair keep-out from other signals' tracks) must not keep the router off the fine-pitch pads next to it
     mat, mat_pad = [], []
+    via_smd = 0.0          # 25 Oct: a via-to-SMD-pad rule (carrier 'fab: via to SMD pad') -> rules.via_pad_gap, not the
+                           # matrix (one matrix serves tracks and vias; the router keeps vias off SMD pads separately)
     for sa in sigs:
         row, row_p = [], []
         for sb in sigs:
@@ -230,7 +232,17 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                 for tb in ('Pad', 'Track', 'Via'):
                     A = dict(NetClass=sa[0], NetName=sa[1] or '<other>', Type=ta)
                     B = dict(NetClass=sb[0], NetName=sb[1] or '<other>', Type=tb)
-                    m = dru.matching_min(rules, 'clearance', A, B)
+                    if tb == 'Pad':
+                        # pads of either type; a rule only via -> SMD pad is the via_pad_gap
+                        m_t = dru.matching_min(rules, 'clearance', A, dict(B, Pad_Type='Through-hole'))
+                        m_s = dru.matching_min(rules, 'clearance', A, dict(B, Pad_Type='SMD'))
+                        if ta == 'Via' and m_s is not None and (m_t is None or m_s > m_t):
+                            via_smd = max(via_smd, m_s)
+                            m = m_t
+                        else:
+                            m = m_s if m_t is None else (m_t if m_s is None else max(m_t, m_s))
+                    else:
+                        m = dru.matching_min(rules, 'clearance', A, B)
                     if m is not None:
                         if tb == 'Pad':
                             cp = max(cp, m)
@@ -393,7 +405,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         format='gpuroute-problem', version=1, source=os.path.abspath(pcb_path), units='mm',
         layers=layers, outline=outline,
         rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6),
-                   via_edge_clearance=round(via_edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
+                   via_edge_clearance=round(via_edge_cl, 6), **({'via_pad_gap': round(via_smd, 6)} if via_smd else {}),
+                   hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
                    min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
         clearance=dict(signatures=[list(s) for s in sigs], matrix=mat, matrix_pad=mat_pad,
                        note='clearance[i][j] (mm) between copper of nets with signature i and j; '
