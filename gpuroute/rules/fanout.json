@@ -1,0 +1,872 @@
+{
+ "format": "gpuroute-rules",
+ "area": "fanout",
+ "version": 1,
+ "sources": {
+  "OWNER": {
+   "title": "Owner standing decisions, pcb-design-guides skill section 0 (24 Oct 2026)",
+   "file": "~/.claude/skills/pcb-design-guides/SKILL.md",
+   "url": ""
+  },
+  "SKILL": {
+   "title": "pcb-design-guides skill (Sierra Circuits guides distilled; page keys CT, DFA, DFM, VIA, HP, KC, ... as in the skill)",
+   "file": "~/.claude/skills/pcb-design-guides/SKILL.md + references/",
+   "url": ""
+  },
+  "RFSKILL": {
+   "title": "rf-pcb-layout skill",
+   "file": "~/.claude/skills/rf-pcb-layout/SKILL.md",
+   "url": ""
+  },
+  "ALT-BGA": {
+   "title": "Altium, C. Keller, BGA Fanout Routing (owner-supplied, 4 pp.)",
+   "file": "refs/owner_BGA_Fanout-Routing_EN.pdf",
+   "url": ""
+  },
+  "ALT-MATCH": {
+   "title": "Altium (Z. Peterson), How to Match PCB Via Types to BGA Pitch",
+   "file": "refs/altium_res_how-match-pcb-types-bga-pitch.html",
+   "url": "https://resources.altium.com/p/how-match-pcb-types-bga-pitch"
+  },
+  "ALT-BGADES": {
+   "title": "Altium (C. Yap), How to Successfully Design With a BGA",
+   "file": "refs/altium_res_how-to-successfully-design-a-bga.html",
+   "url": "https://resources.altium.com/p/how-to-successfully-design-a-bga"
+  },
+  "ALT-FANSTRAT": {
+   "title": "Altium, Utilizing Fanout Strategies to Maximize PCB Real Estate",
+   "file": "refs/altium_res_utilizing-fanout-strategies-to-maximize-pcb-real-estate.html",
+   "url": "https://resources.altium.com/p/utilizing-fanout-strategies-to-maximize-pcb-real-estate"
+  },
+  "ALT-2SIDE": {
+   "title": "Altium (Z. Peterson), Best Design Practices for Double-Sided PCB Reflow Soldering with SMD Parts",
+   "file": "refs/altium_res_best-design-practices-double-sided-pcb-soldering-smd-parts.html",
+   "url": "https://resources.altium.com/p/best-design-practices-double-sided-pcb-soldering-smd-parts"
+  },
+  "ALT-DFA": {
+   "title": "Altium / Sierra, DFA Guidelines for an Efficient PCB Design",
+   "file": "refs/altium_res_dfa-guidelines-efficient-pcb-design.html",
+   "url": "https://resources.altium.com/p/dfa-guidelines-efficient-pcb-design"
+  },
+  "ALT-DECAP": {
+   "title": "Altium, When Does Decoupling Capacitor Location Matter on a PCB?",
+   "file": "refs/altium_res_when-does-decoupling-capacitor-location-matter-pcb.html",
+   "url": "https://resources.altium.com/p/when-does-decoupling-capacitor-location-matter-pcb"
+  },
+  "ALT-DECAPVIA": {
+   "title": "Altium, Decoupling Capacitor Connections: Traces or Vias?",
+   "file": "refs/altium_res_decoupling-capacitor-connections-traces-or-vias.html",
+   "url": "https://resources.altium.com/p/decoupling-capacitor-connections-traces-or-vias"
+  },
+  "AD-PLACE": {
+   "title": "Altium Designer documentation, Placement Rule Types",
+   "file": "refs/altium_doc_placement_rule_types.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/placement"
+  },
+  "AD-ROUTE": {
+   "title": "Altium Designer documentation, Routing Rule Types (Fanout Control, Neck-Down)",
+   "file": "refs/altium_doc_routing_rule_types.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing"
+  },
+  "AD-IROUTE": {
+   "title": "Altium Designer documentation, Interactive Routing: Fanout and Escape Routes",
+   "file": "refs/altium_doc_interactive_routing.html",
+   "url": "https://www.altium.com/documentation/altium-designer/pcb/routing/interactive"
+  },
+  "IPC-7351B": {
+   "title": "IPC-7351B table of contents and sample pages (free)",
+   "file": "refs/ipc_toc_IPC-7351B.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-7351B.pdf"
+  },
+  "IPC-7095E": {
+   "title": "IPC-7095E table of contents (free)",
+   "file": "refs/ipc_toc_IPC-7095E.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-7095E_toc.pdf"
+  },
+  "IPC-4761": {
+   "title": "IPC-4761 table of contents and sample (free)",
+   "file": "refs/ipc_toc_IPC-4761.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-4761.pdf"
+  },
+  "IPC-2221B": {
+   "title": "IPC-2221B table of contents (free)",
+   "file": "refs/ipc_toc_IPC-2221B.pdf",
+   "url": "https://www.ipc.org/TOC/IPC-2221B.pdf"
+  },
+  "PCBSYNC": {
+   "title": "pcbsync, IPC-7351 guide (secondary, quotes IPC-7351B)",
+   "file": "refs/ipc_secondary_pcbsync_7351.html",
+   "url": "https://pcbsync.com/?p=35832"
+  },
+  "PCBLIB": {
+   "title": "PCB Libraries forum topic 3372, Placement Courtyard Excess (T. Hausherr, secondary)",
+   "file": "refs/ipc_secondary_pcblibraries_forum_3372.html",
+   "url": "https://www.pcblibraries.com/forum/topic3372.html"
+  },
+  "JLC-CAP": {
+   "title": "JLCPCB PCB Capabilities",
+   "file": "refs/jlc_pcb_capabilities.html",
+   "url": "https://jlcpcb.com/capabilities/pcb-capabilities"
+  },
+  "JLC-ASSY": {
+   "title": "JLCPCB PCB Assembly Capabilities",
+   "file": "refs/jlc_assembly_capabilities.html",
+   "url": "https://jlcpcb.com/capabilities/pcb-assembly-capabilities"
+  },
+  "JLC-BGA": {
+   "title": "JLCPCB BGA Design Guidelines (updated 9 Sep 2026)",
+   "file": "refs/jlc_help_bga_design_guidelines.html",
+   "url": "https://jlcpcb.com/help/article/bga-design-guidelines---pcb-layout-recommendations-for-bga-packages"
+  },
+  "JLC-POFV": {
+   "title": "JLCPCB blog, Free Via-in-Pad on 6-20 Layer PCBs with POFV",
+   "file": "refs/jlc_blog_free_via_in_pad_pofv.html",
+   "url": "https://jlcpcb.com/blog/Free-Via-in-Pad-on-6-20-Layer-PCBs-with-POFV"
+  },
+  "JLC-COVER": {
+   "title": "JLCPCB help, Via Covering in PCBs",
+   "file": "refs/jlc_help_via_covering.html",
+   "url": "https://jlcpcb.com/help/article/pcb-via-covering"
+  },
+  "JLC-ESC": {
+   "title": "JLCPCB blog, Effective BGA Escape Routing Strategies",
+   "file": "refs/jlc_blog_escape_routing.html",
+   "url": "https://jlcpcb.com/blog/effective-escape-routing-strategies"
+  },
+  "JLC-FID": {
+   "title": "JLCPCB blog, What Are Fiducial Marks?",
+   "file": "refs/jlc_blog_fiducial_marks.html",
+   "url": "https://jlcpcb.com/blog/fiducial-marks"
+  },
+  "JLC-TERMS": {
+   "title": "JLCPCB, Terms and Conditions of JLCPCB Assembly Service",
+   "file": "refs/jlc_help_assembly_terms.html",
+   "url": "https://jlcpcb.com/help/article/61-Terms-and-Conditions-of-JLCPCB-Assembly-Service"
+  },
+  "PCBW-BGA": {
+   "title": "PCBWay, PCB BGA",
+   "file": "refs/pcbway_pcb_bga.html",
+   "url": "https://www.pcbway.com/pcb_prototype/PCB_BGA.html"
+  },
+  "PCBW-PANEL": {
+   "title": "PCBWay, PCB Panelization, Breakaway Rails, Fiducial Marks, Tooling Holes",
+   "file": "refs/pcbway_pcb_panelization__breakaway_rails__fiducial_marks_.html",
+   "url": "https://www.pcbway.com/helpcenter/design_instruction/PCB_Panelization__Breakaway_Rails__Fiducial_Marks__Tooling_Holes.html"
+  },
+  "PCBW-REMIND": {
+   "title": "PCBWay, Assembly Special Remind",
+   "file": "refs/pcbway_assembly-special-remind.html",
+   "url": "https://www.pcbway.com/assembly-special-remind.html"
+  },
+  "ADVPCB": {
+   "title": "Advanced Circuits (AdvancedPCB), Tech Talk: Highly Reliable Via-In-Pad Design (Feb 2013)",
+   "file": "refs/advcirc_techtalk_via_in_pad_2013.pdf",
+   "url": "https://www.advancedpcb.com/"
+  },
+  "WURTH": {
+   "title": "Wuerth WEdirekt, Design Guide 03/25 for PCBs from the online shop",
+   "file": "refs/wurth_wedirekt_basic_design_guide_0325_en.pdf",
+   "url": "https://www.wedirekt.com/web/cms/content/_files//pdf1/basic_design-guide_110325_en_web.pdf"
+  },
+  "SC-BLOG": {
+   "title": "Sierra Circuits blog, How to breakout a .5mm BGA",
+   "file": "refs/sierra_blog_how_to_breakout_a_5mm_bga.html",
+   "url": "https://www.protoexpress.com/blog/how-to-breakout-a-5mm-bga/"
+  },
+  "VSE": {
+   "title": "VSE, Wave Soldering Placement Guidelines (assembler)",
+   "file": "refs/misc_vse_wave_soldering_placement.html",
+   "url": "https://www.vse.com/blog/wave-soldering-placement-guidelines/"
+  },
+  "UG1099": {
+   "title": "AMD UG1099 v2.0, Recommended Design Rules and Strategies for BGA Devices",
+   "file": "refs/amd_ug1099_bga_design_rules.pdf",
+   "url": "https://docs.amd.com/r/en-US/ug1099-bga-device-design-rules"
+  },
+  "UG483": {
+   "title": "AMD UG483 v1.14, 7 Series FPGAs PCB Design Guide",
+   "file": "refs/amd_ug483_7series_pcb.pdf",
+   "url": "https://docs.amd.com/"
+  },
+  "UG583": {
+   "title": "AMD UG583 v1.29, UltraScale Architecture PCB Design",
+   "file": "refs/amd_ug583_ultrascale_pcb.pdf",
+   "url": "https://docs.amd.com/r/en-US/ug583-ultrascale-pcb-design"
+  },
+  "AN114": {
+   "title": "Altera/Intel AN 114 (683481), Board Design Guidelines for Programmable Device Packages",
+   "file": "refs/intel_an114_683481.pdf",
+   "url": "https://docs.altera.com/r/docs/683481/current"
+  },
+  "AN10778": {
+   "title": "NXP AN10778 Rev 2, PCB layout guidelines for NXP MCUs in BGA packages",
+   "file": "refs/nxp_an10778.pdf",
+   "url": "https://www.nxp.com/docs/en/application-note/AN10778.pdf"
+  },
+  "AN1902": {
+   "title": "NXP AN1902 Rev 9, Assembly guidelines for QFN and SON packages",
+   "file": "refs/nxp_an1902.pdf",
+   "url": "https://www.nxp.com/docs/en/application-note/AN1902.pdf"
+  },
+  "SPRU811": {
+   "title": "TI SPRU811A, Flip Chip Ball Grid Array Package Reference Guide",
+   "file": "refs/ti_spru811_fcbga.pdf",
+   "url": "https://www.ti.com/lit/pdf/spru811"
+  },
+  "SPRABB3": {
+   "title": "TI SPRABB3, PCB Design Guidelines for 0.5mm Package-on-Package Applications Processor, Part I",
+   "file": "refs/ti_sprabb3_nfbga.pdf",
+   "url": "https://www.ti.com/lit/pdf/sprabb3"
+  },
+  "SPRAAV1": {
+   "title": "TI SPRAAV1C, PCB Design Guidelines for 0.4mm Package-On-Package (PoP) Packages, Part I",
+   "file": "refs/ti_spraav1_pop.pdf",
+   "url": "https://www.ti.com/lit/pdf/spraav1"
+  },
+  "SLUA271": {
+   "title": "TI SLUA271C, QFN and SON PCB Attachment",
+   "file": "refs/ti_slua271_qfn_son.pdf",
+   "url": "https://www.ti.com/lit/pdf/slua271"
+  },
+  "SSYZ015": {
+   "title": "TI SSYZ015B, MicroStar BGA Packaging Reference Guide",
+   "file": "refs/ti_ssyz015_microstar_bga.pdf",
+   "url": "https://www.ti.com/lit/pdf/ssyz015"
+  },
+  "TN02024": {
+   "title": "Lattice FPGA-TN-02024 v4.1, PCB Layout Recommendations for BGA Packages",
+   "file": "refs/lattice_tn02024_bga.pdf",
+   "url": ""
+  },
+  "DF40": {
+   "title": "Hirose DF40 Series catalog (1 May 2020)",
+   "file": "refs/hirose_df40_series_catalog.pdf",
+   "url": "https://datasheet.lcsc.com/datasheet/pdf/64263735f593df7939d34534ad34b7d6.pdf"
+  },
+  "CM4": {
+   "title": "Raspberry Pi Compute Module 4 datasheet",
+   "file": "refs/rpi_cm4_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm4/cm4-datasheet.pdf"
+  },
+  "CM5": {
+   "title": "Raspberry Pi Compute Module 5 datasheet",
+   "file": "refs/rpi_cm5_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm5/cm5-datasheet.pdf"
+  },
+  "CM4IO": {
+   "title": "Raspberry Pi CM4IO board datasheet",
+   "file": "refs/rpi_cm4io_datasheet.pdf",
+   "url": "https://datasheets.raspberrypi.com/cm4io/cm4io-datasheet.pdf"
+  }
+ },
+ "rules": [
+  {
+   "id": "FO-FAB-1",
+   "group": "fab",
+   "rule": "Default fab profile: JLC 4-layer JLC04161H-7628, IPC Class 2, through vias 0.3 / 0.6 only, no via-in-pad",
+   "applies": "always unless --fab",
+   "source": "OWNER 0.1-0.2; SKILL 5.1",
+   "tag": "owner",
+   "key": "fanout.fab.default",
+   "value": "jlc_std"
+  },
+  {
+   "id": "FO-VIA-1",
+   "group": "via",
+   "rule": "Standard through via 0.3 mm drill / 0.6 mm pad (ring 0.15) on every board",
+   "applies": "every fanout via in profile jlc_std",
+   "source": "SKILL 5.1 (VIA p.31-32, HDI p.12); OWNER 24 Oct",
+   "tag": "owner",
+   "value": {
+    "drill": 0.3,
+    "pad": 0.6
+   },
+   "unit": "mm",
+   "conflict": "Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in profile jlc_bga, which needs the owner's approval."
+  },
+  {
+   "id": "FO-VIA-2",
+   "group": "via",
+   "rule": "JLC minimum via 0.15 / 0.25 mm (hole / pad); pad >= hole + 0.10 (0.15 preferred); preferred minimum hole 0.2; surcharge for 0.10 / 0.15 holes and for 0.2 / 0.25 holes with pad < 0.45",
+   "applies": "choosing BGA via classes (profiles jlc_bga, jlc_vip)",
+   "source": "JLC-CAP Drilling, Min. via hole size notes 1-3",
+   "tag": "cited",
+   "value": {
+    "min_drill": 0.15,
+    "min_pad": 0.25,
+    "ring_min": 0.05,
+    "ring_pref": 0.075,
+    "no_surcharge_pad_min": 0.45
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "FO-VIA-3",
+   "group": "via",
+   "rule": "BGA via by pitch (vendor values): 1.0 mm 0.25-0.30 drill / 0.48-0.55 pad; 0.8 mm 0.25 / 0.48-0.50; 0.65 mm 0.20 / 0.425 at every other site; 0.5 mm microvia 0.10 in pad, or 0.127 / 0.254 laser offset, or 0.2 / 0.4 in the depopulated centre only; 0.4 mm microvia in pad",
+   "applies": "BGA fanout; cross-check of the profile via classes",
+   "source": "UG1099 Table 2 p.13; AN10778 Tables 3-5 p.9-11; AN114 Tables 8-9 p.16-17; SPRABB3 p.11; SPRAAV1 p.8, p.11",
+   "tag": "cited",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-VIA-4",
+   "group": "via",
+   "rule": "Via-in-pad only as IPC-4761 Type VII (filled, Cu-capped, planarised); otherwise dog-bone; never an open via in an SMD pad",
+   "applies": "every via inside an SMD pad except thermal pads",
+   "source": "SKILL 5.5 (VIA p.15-17; DFM p.29-30, p.65); IPC-4761 TOC 5.7 p.9; SPRAAV1 16 p.12",
+   "tag": "owner",
+   "value": "VII",
+   "conflict": "ALT-BGA p.3 says via-in-pad should always be preferred for density and inductance despite the cost; owner: dog-bone unless Type VII is ordered. Resolved: owner (profile jlc_std has no via-in-pad; jlc_vip enables it)."
+  },
+  {
+   "id": "FO-VIA-5",
+   "group": "via",
+   "rule": "JLC POFV (plated over filled via) pairs: 0.2/0.3, 0.2/0.35, 0.25/0.4, 0.3/0.4, 0.3/0.45 (hole/pad); paid on 4-layer, free on 6-20 layers; ring >= 0.05 (0.075 preferred); >= 0.45 from other PTH / NPTH. JLC BGA guide also shows 0.15/0.25 filled via-in-pad at 0.5 mm",
+   "applies": "profile jlc_vip",
+   "source": "JLC-POFV table; JLC-CAP Via-in-Pad process; JLC-BGA 0.5 mm example",
+   "tag": "cited",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-VIA-6",
+   "group": "via",
+   "rule": "Thermal-pad vias need not be filled (the owner's Type VII exception); tent from the top with mask 0.1 larger than the hole, or plug",
+   "applies": "exposed-pad thermal arrays",
+   "source": "SKILL 5.5 (VIA p.15-17); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
+   "tag": "owner"
+  },
+  {
+   "id": "FO-VIA-7",
+   "group": "via",
+   "rule": "Ink-plugged (tented) vias must be >= 0.35 mm from any mask opening; a via < 0.35 mm from a pad must be epoxy / copper filled",
+   "applies": "dog-bone vias next to their pads (reported, not enforced)",
+   "source": "JLC-COVER; JLC-CAP Plugged vias",
+   "tag": "cited",
+   "key": "fanout.cover.plug_to_opening",
+   "value": 0.35,
+   "unit": "mm",
+   "conflict": "Dog-bones at 0.8-1.0 mm pitch sit 0.13-0.28 mm from the lands; owner tents every via (SKILL 5.5). Resolved: the fanout report lists dog-bone vias closer than this so the fab note can call them filled (VII) or let JLC expand the mask; the geometry rule stays FO-CLR-1."
+  },
+  {
+   "id": "FO-VIA-8",
+   "group": "via",
+   "rule": "Below 0.5 mm pitch microvias are required; a mechanically drilled through-via dog-bone does not fit at 0.5 mm pitch",
+   "applies": "BGA pitch",
+   "source": "ALT-MATCH Example 2 and FAQ; AN10778 4.3 p.10; ADVPCB p.1-2; JLC-ESC table",
+   "tag": "cited",
+   "value": 0.5,
+   "unit": "mm",
+   "conflict": "SKILL conflict table: \"dog-bone pitch >= 0.5 mm\" (HDI p.57-58). Vendors: a through-via dog-bone at 0.5 mm is impossible (AN10778, Altium, AdvancedPCB). Resolved by geometry: the generator only places what passes every clearance, so at 0.5 mm it reports failure unless via-in-pad (jlc_vip) is allowed."
+  },
+  {
+   "id": "FO-CLR-1",
+   "group": "clearance",
+   "rule": "Via pad to other-net SMD pad: 0.25 mm, 0.18 mm floor at fine pitch (logged as floor)",
+   "applies": "every fanout via (jlc_std, jlc_vip)",
+   "source": "SKILL 2 table (CT p.23; DFA p.30; HDI p.72); ALT-DFA Part-to-hole spacing (7 mil)",
+   "tag": "owner",
+   "key": "fanout.clear.via_smd",
+   "value": {
+    "use": 0.25,
+    "floor": 0.18
+   },
+   "unit": "mm",
+   "conflict": "JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; profile jlc_bga uses 0.10 inside BGA fields and is marked as needing owner approval."
+  },
+  {
+   "id": "FO-CLR-2",
+   "group": "clearance",
+   "rule": "Via pad to its own SMD pad (dog-bone stringer) >= 0.127 mm so a solder-mask dam fits across the stringer; below 0.076 the via cannot be tented",
+   "applies": "dog-bone and passive vias",
+   "source": "SPRABB3 20.4 p.17",
+   "tag": "cited",
+   "key": "fanout.clear.via_own_smd",
+   "value": 0.127,
+   "unit": "mm",
+   "conflict": "UG483 p.24 Fig 2-1 prefers vias butted against the cap pads (no trace). Resolved: owner never allows an open via in an SMD pad (SKILL 5.5), so the stringer with a mask dam is kept."
+  },
+  {
+   "id": "FO-CLR-3",
+   "group": "clearance",
+   "rule": "Copper to copper inside the fanout: the problem's clearance matrices (netclass / .kicad_dru), 0.15 default, 0.127 floor only at fine-pitch necks",
+   "applies": "all fanout copper",
+   "source": "SKILL 2 (CT p.7, p.15; DFM p.51; TS p.6)",
+   "tag": "owner",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-CLR-4",
+   "group": "clearance",
+   "rule": "Hole to hole 0.25 (0.20 floor); hole to other-net copper 0.25; via hole to track 0.20 (JLC)",
+   "applies": "every fanout via (problem rules hole_to_hole / hole_clearance)",
+   "source": "SKILL 2 (DFM p.79; CT p.21-22); JLC-CAP Drilling",
+   "tag": "owner",
+   "unit": "mm",
+   "conflict": "JLC: via hole-to-hole 0.20 but PTH (component) hole-to-hole 0.45. Resolved: the board rule (0.25) for vias; the placement checker applies 0.45 between component PTH holes."
+  },
+  {
+   "id": "FO-NECK-1",
+   "group": "neck",
+   "rule": "Escape neck width = max(board minimum track width, 0.127 mm)",
+   "applies": "fanout necks / dog-bone stringers",
+   "source": "SKILL 2 table and 9.3 (CT p.7, p.15)",
+   "tag": "owner",
+   "key": "fanout.neck.width",
+   "value": 0.127,
+   "unit": "mm",
+   "conflict": "JLC accepts 3 mil (0.076) in BGA fan-outs, 0.09 preferred (JLC-CAP BGA; JLC-BGA); vendors use 0.08-0.10 between balls at 0.5-0.8 mm (UG1099 Table 3 p.14; AN10778). Resolved: owner floor 0.127; consequence: no trace between 0.5 mm balls (FO-BGA-4)."
+  },
+  {
+   "id": "FO-NECK-2",
+   "group": "neck",
+   "rule": "Narrow (necked) traces only inside the breakout region; full width outside",
+   "applies": "fanout necks",
+   "source": "ALT-BGA p.4; AN10778 5.1 p.11; TN02024 p.10; AD-ROUTE Routing Neck-Down",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-NECK-3",
+   "group": "neck",
+   "rule": "BGA power / ground ball-to-via traces <= 0.15 mm wide for the first 1 mm",
+   "applies": "BGA plane pins",
+   "source": "AN10778 6 p.12",
+   "tag": "cited",
+   "key": "fanout.neck.bga_pwr",
+   "value": {
+    "max_w": 0.15,
+    "len": 1.0
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "FO-NECK-4",
+   "group": "neck",
+   "rule": "A trace entering a land is never wider than the land; do not gang lands with wide copper",
+   "applies": "all fanout necks",
+   "source": "SPRABB3 19 p.14, p.29; SPRAAV1 13 p.10",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-1",
+   "group": "bga",
+   "rule": "Dog-bone direction by quadrant, 45 degrees away from the centre (default); options toward the centre",
+   "applies": "BGA dog-bones",
+   "source": "ALT-BGA p.3 (Image 4); AD-IROUTE Fanout and Escape Routes; AN10778 Fig 4 p.8",
+   "tag": "cited",
+   "key": "fanout.bga.direction",
+   "value": "away"
+  },
+  {
+   "id": "FO-BGA-2",
+   "group": "bga",
+   "rule": "Dog-bone via centred between four lands, pitch x 0.707 from the ball",
+   "applies": "BGA dog-bones",
+   "source": "UG1099 Table 2 p.13; SPRABB3 p.11",
+   "tag": "cited",
+   "value": 0.7071,
+   "unit": "x pitch"
+  },
+  {
+   "id": "FO-BGA-3",
+   "group": "bga",
+   "rule": "Traces through a gap g = pitch - land: 1 trace if g >= 2s + w, 2 if g >= 3s + 2w",
+   "applies": "surface rings and via-channel capacity",
+   "source": "AN114 Table 11 p.19; SPRU811 Table 3 p.21",
+   "tag": "cited",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-BGA-4",
+   "group": "bga",
+   "rule": "Surface escape: outer row plus one row per trace that fits between outer lands; the rest dog-bone to vias",
+   "applies": "BGA plan",
+   "source": "AN10778 5.2 p.11; UG1099 p.9-10; ALT-BGA p.2; AD-IROUTE (outer 2 rows normally not fanned out)",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-5",
+   "group": "bga",
+   "rule": "Each further signal layer takes 1 + (traces per via channel) rows; through-via-only boards need about one layer more than blind vias",
+   "applies": "layer estimate in the report",
+   "source": "UG1099 p.9-10, Table 1 p.6-9; AN10778 5.2 p.11; AN114 1.3.4.1 p.21; ALT-BGADES layer count",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-6",
+   "group": "bga",
+   "rule": "Channel space for the BGA estimate = the board copper clearance",
+   "applies": "surface rings / layer estimate",
+   "source": "SKILL 2 table",
+   "tag": "owner",
+   "key": "fanout.bga.trace_space",
+   "value": 0.15,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-BGA-7",
+   "group": "bga",
+   "rule": "NSMD lands 10-15 % smaller than the package pad; mask clearance 0.06-0.075 per side; land by pitch 1.0: 0.45-0.50, 0.8: 0.30-0.40, 0.65: 0.25, 0.5: 0.25 (0.23-0.26), 0.4: 0.20-0.22 (TI: SMD 0.28 at 0.4)",
+   "applies": "footprint check (library), documented",
+   "source": "AN10778 3.1-3.2 p.5-7; AN114 1.3.1 p.7-9; UG1099 Table 2 p.13; SPRAAV1 10 p.8",
+   "tag": "cited",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-BGA-8",
+   "group": "bga",
+   "rule": "All vias under a BGA tented, filled or capped; an unfilled via-in-pad voids and outgasses",
+   "applies": "BGA fields",
+   "source": "SPRABB3 20.2 p.16, 20.5 p.17; SPRAAV1 16 p.12",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-9",
+   "group": "bga",
+   "rule": "Plane vias in the BGA field connect solid (360 degrees), no thermal relief",
+   "applies": "BGA plane pins",
+   "source": "AN10778 6 p.12 Fig 7",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-10",
+   "group": "bga",
+   "rule": "Differential pairs escape first, on the same layer, side by side",
+   "applies": "escape order",
+   "source": "AD-IROUTE Fanout and Escape Routes",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-11",
+   "group": "bga",
+   "rule": "Work from the outer rows inward; each inner row drops one layer",
+   "applies": "escape order",
+   "source": "AD-IROUTE; ADVPCB p.2; ALT-FANSTRAT",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-BGA-12",
+   "group": "bga",
+   "rule": "Classification: lands on a 2-D grid (within 10 % of pitch), median aspect < 1.3, interior sites occupied",
+   "applies": "classifier",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.bga.max_aspect",
+   "value": 1.3
+  },
+  {
+   "id": "FO-QFN-1",
+   "group": "qfn",
+   "rule": "Exposed-pad thermal vias 0.3 mm drill at ~1.0 mm pitch (NXP: 1.2 grid, 0.30-0.33), landing on plane copper",
+   "applies": "exposed pads of plane nets",
+   "source": "SKILL 5.4 (VIA p.25-29; HP p.50-52); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
+   "tag": "cited",
+   "key": "fanout.ep.thermal_via",
+   "value": {
+    "drill": 0.3,
+    "pad": 0.6,
+    "pitch": 1.0
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "FO-QFN-2",
+   "group": "qfn",
+   "rule": "Thermal via hole edge inset from the exposed-pad edge",
+   "applies": "exposed pads",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.ep.inset",
+   "value": 0.1,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-QFN-3",
+   "group": "qfn",
+   "rule": "Exposed pad = a pad > 6x the median pad area of the part",
+   "applies": "classifier",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.ep.area_ratio",
+   "value": 6.0
+  },
+  {
+   "id": "FO-QFN-4",
+   "group": "qfn",
+   "rule": "Exposed pad to perimeter land >= 0.2 (TI) / >= 0.25 (NXP)",
+   "applies": "footprint check, documented",
+   "source": "SLUA271 Table 3-1 p.6; AN1902 4.2.2.1 p.15",
+   "tag": "cited",
+   "value": {
+    "ti": 0.2,
+    "nxp": 0.25
+   },
+   "unit": "mm",
+   "conflict": "Vendors disagree; 0.25 (stricter) for a library check."
+  },
+  {
+   "id": "FO-QFN-5",
+   "group": "qfn",
+   "rule": "No traces or vias in the pin-1 corner under the part; no exposed vias / traces near package corners (tie bars)",
+   "applies": "QFN fanout (documented; corner pins escape outward only)",
+   "source": "SLUA271 3.5 p.8; AN1902 4.2.1.3-4.2.1.4 p.13-14",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-QFN-6",
+   "group": "qfn",
+   "rule": "Exposed-pad paste 50-70 % (window pane), no paste over an unplugged via, voids <= 50 % (25 % diminishing returns)",
+   "applies": "paste (documented; no paste data in problem.json)",
+   "source": "SLUA271 4.4 p.11; AN1902 p.20-21",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-ROW-1",
+   "group": "rows",
+   "rule": "Rows of elongated pads (QFN / QFP / SOIC / connectors): escape straight off the pad's outer end, then 45 degrees to the via (vias outside the row span, nothing between the rows)",
+   "applies": "rows parts",
+   "source": "DF40 p.4, p.6 (resist area between rows); derived for 0.4 mm (no vendor escape geometry for DF40)",
+   "tag": "derived",
+   "key": "fanout.rows.direction",
+   "value": "out"
+  },
+  {
+   "id": "FO-ROW-2",
+   "group": "rows",
+   "rule": "DF40 receptacle land: 0.2 +- 0.02 wide at 0.4 pitch, 0.70 long, outer span 3.78, inner 2.38; 100 pins B = 19.6; not polarised; not a mechanical support",
+   "applies": "CM4 / CM5 carriers",
+   "source": "DF40 p.4, p.6, p.16, p.18",
+   "tag": "cited",
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ROW-3",
+   "group": "rows",
+   "rule": "0.4 mm pitch lead rows: 0.2 pad / 0.2 gap, no trace between pads; gang mask opening if a web cannot be held",
+   "applies": "connectors / QFN at 0.4 mm",
+   "source": "SLUA271 4.3 p.11; AN1902 4.2.1.2 p.13",
+   "tag": "cited"
+  },
+  {
+   "id": "FO-ROW-4",
+   "group": "search",
+   "rule": "Via search window: outward distance step / maximum, lateral maximum",
+   "applies": "rows / chip parts",
+   "source": "implementation",
+   "tag": "unsourced",
+   "value": {
+    "step": 0.05,
+    "max_out": 2.5,
+    "max_lateral": 1.2
+   },
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ROW-5",
+   "group": "search",
+   "rule": "search step",
+   "applies": "rows",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.rows.search_step",
+   "value": 0.05,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ROW-6",
+   "group": "search",
+   "rule": "maximum outward distance of a via from the pad end",
+   "applies": "rows",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.rows.max_out",
+   "value": 2.5,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ROW-7",
+   "group": "search",
+   "rule": "maximum lateral jog of a via from the pad axis",
+   "applies": "rows",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.rows.max_lateral",
+   "value": 1.2,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ROW-8",
+   "group": "search",
+   "rule": "Rows parts with at least this many via pins: try both pin orders (far tiers first / plane pins first) and keep the one with fewer unescaped plane pins",
+   "applies": "dense rows parts",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.rows.trial_min",
+   "value": 8
+  },
+  {
+   "id": "FO-PRE-1",
+   "group": "search",
+   "rule": "Prefilter grid (candidates are re-checked exactly)",
+   "applies": "all",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.prefilter.grid",
+   "value": 0.025,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-PAS-1",
+   "group": "passive",
+   "rule": "Every plane pin and every decoupling-cap pad gets its own via, never shared",
+   "applies": "plane pins, decoupling caps",
+   "source": "SKILL 8.6 (KC p.71-72; SI p.30); UG483 p.30",
+   "tag": "owner",
+   "key": "fanout.plane.own_via",
+   "value": true,
+   "conflict": "TI SPRABB3 11 p.9 lets one cap serve up to 3 balls; that is a cap count, not via sharing. No conflict on vias."
+  },
+  {
+   "id": "FO-PAS-2",
+   "group": "passive",
+   "rule": "Passive via side: outboard (the cap sits between the IC pin and its via), then beside the pad",
+   "applies": "two-pad parts on plane nets",
+   "source": "SKILL 8.6 (cap between its vias and the pins); RFSKILL 6 (never a via between cap and pin)",
+   "tag": "owner",
+   "key": "fanout.chip.via_side",
+   "value": [
+    "outboard",
+    "side"
+   ],
+   "conflict": "UG483 p.24 Fig 2-1: vias at the sides of the pads beat vias at the ends (lower mounting inductance). Resolved: owner order by default; the side option is the fallback and a rules override can put it first."
+  },
+  {
+   "id": "FO-PAS-3",
+   "group": "classify",
+   "rule": "Two-pad part = pads <= 4 mm apart",
+   "applies": "classifier",
+   "source": "implementation",
+   "tag": "unsourced",
+   "key": "fanout.chip.max_span",
+   "value": 4.0,
+   "unit": "mm"
+  },
+  {
+   "id": "FO-ESC-1",
+   "group": "escape",
+   "rule": "Escape order: in each row, the largest crossing-free subset (longest increasing subsequence of destination angles) stays on the pins' layer; the rest go through a via to the next routable layer (repeated per layer)",
+   "applies": "signal pins of rows parts",
+   "source": "derived (Dilworth / patience sorting); goal from AD-IROUTE and AN10778 5.2",
+   "tag": "derived",
+   "key": "fanout.escape.method",
+   "value": "lis"
+  }
+ ],
+ "profiles": {
+  "jlc_std": {
+   "title": "JLC 4-layer, owner defaults: 0.3/0.6 through vias, no via-in-pad",
+   "approval": "owner (standing)",
+   "vias": [
+    {
+     "name": "std",
+     "drill": 0.3,
+     "pad": 0.6,
+     "cost": 0
+    }
+   ],
+   "vip": {
+    "allowed": false
+   }
+  },
+  "jlc_bga": {
+   "title": "JLC 4-layer, BGA via classes (NOT the owner default: smaller vias and 0.10 via-to-land in BGA fields)",
+   "approval": "needs owner approval (FO-VIA-1, FO-CLR-1)",
+   "bga_via_land": 0.1,
+   "vias": [
+    {
+     "name": "std",
+     "drill": 0.3,
+     "pad": 0.6,
+     "cost": 0
+    },
+    {
+     "name": "v25",
+     "drill": 0.25,
+     "pad": 0.45,
+     "cost": 1,
+     "src": "JLC-CAP: no surcharge at pad >= 0.45"
+    },
+    {
+     "name": "v20",
+     "drill": 0.2,
+     "pad": 0.4,
+     "cost": 2,
+     "src": "JLC-CAP: surcharge (pad < 0.45)"
+    }
+   ],
+   "vip": {
+    "allowed": false
+   }
+  },
+  "jlc_vip": {
+   "title": "JLC 4-layer with POFV via-in-pad (IPC-4761 Type VII, paid on 4-layer)",
+   "approval": "needs owner approval (paid option; FO-VIA-4/5)",
+   "bga_via_land": 0.1,
+   "vias": [
+    {
+     "name": "std",
+     "drill": 0.3,
+     "pad": 0.6,
+     "cost": 0
+    },
+    {
+     "name": "v25",
+     "drill": 0.25,
+     "pad": 0.45,
+     "cost": 1
+    },
+    {
+     "name": "v20",
+     "drill": 0.2,
+     "pad": 0.4,
+     "cost": 2
+    }
+   ],
+   "vip": {
+    "allowed": true,
+    "vias": [
+     {
+      "name": "pofv15",
+      "drill": 0.15,
+      "pad": 0.25,
+      "cost": 5
+     },
+     {
+      "name": "pofv20",
+      "drill": 0.2,
+      "pad": 0.3,
+      "cost": 5
+     },
+     {
+      "name": "pofv20b",
+      "drill": 0.2,
+      "pad": 0.35,
+      "cost": 5
+     },
+     {
+      "name": "pofv25",
+      "drill": 0.25,
+      "pad": 0.4,
+      "cost": 5
+     },
+     {
+      "name": "pofv30",
+      "drill": 0.3,
+      "pad": 0.45,
+      "cost": 5
+     }
+    ]
+   }
+  }
+ }
+}
