@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gpuroute.core import CpuCore  # noqa: E402
 from gpuroute.gpu import GpuCore  # noqa: E402
 from gpuroute.model import Model  # noqa: E402
-from gpuroute.problem import Problem  # noqa: E402
+from gpuroute.problem import Problem
+from gpuroute.physics import load_prepared  # noqa: E402
 from gpuroute.router import Job, Params, Router  # noqa: E402
 
 
@@ -66,7 +67,7 @@ def path_cost(R, job, path):
                 return None
             L = M.grid.g * (1.0 if (ja == jb or ia == ib) else math.sqrt(2))
             cn = R.cnt_trk[rcs[v], li].reshape(-1)[cb] - (job.osub[sb, jb - j0, ib - i0] if job.osub is not None else 0)
-            tot += L * dirf[sb, 0 if ja == jb else (1 if ia == ib else 2)] * fac[sb] * (1 + R.hist_trk[li].reshape(-1)[cb]) * (1 + job.pres * cn)
+            tot += L * dirf[sb, 0 if ja == jb else (1 if ia == ib else 2)] * fac[sb] * (1 + R.hist_layer(job.net, sb).reshape(-1)[cb]) * (1 + job.pres * cn)
         else:
             if ca != cb or sa == plane_s:
                 return None
@@ -105,7 +106,7 @@ def main():
     ap.add_argument('--diag-cost', type=float, default=1.1)
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
-    M = Model(Problem(a.problem), a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
+    M = Model(Problem(load_prepared(a.problem, log=lambda s: None)), a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
     gpu = GpuCore(a.backend)
     print(f'{a.backend}: {gpu.device}')
     R = Router(M, gpu, Params(pref=a.pref, wrong_way=a.wrong_way, diag_cost=a.diag_cost))
@@ -118,7 +119,7 @@ def main():
     R.hist_via[:] = (rng.random(R.hist_via.shape) < 0.05) * rng.random(R.hist_via.shape, dtype=np.float32) * 3
     gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)),
                               R.cnt_via.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)))
-    gpu.on_hist()
+    R.hist_changed()
     assert gpu.check_counts()
     jobs = []
     for net in M.route_nets:

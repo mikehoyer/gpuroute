@@ -38,19 +38,25 @@ def find_hipcc():
 
 
 def build_gpu(backend='cuda', arch=None):
+    return build_lib(backend, 'gpu_core.cu', 'gpuroute', arch)
+
+
+def build_lib(backend, src_name, lib_name, arch=None):
+    """Compile csrc/<src_name> (+ gpu_runtime.h) into <BUILD>/lib<lib_name>_<backend>.so when stale."""
     os.makedirs(BUILD, exist_ok=True)
-    so = os.path.join(BUILD, f'libgpuroute_{backend}.so')
-    if not _stale(so):
+    so = os.path.join(BUILD, f'lib{lib_name}_{backend}.so')
+    src = [os.path.join(REPO, 'csrc', src_name), SRC[1]]
+    if os.path.exists(so) and os.path.getmtime(so) >= max(os.path.getmtime(f) for f in src):
         return so
     if backend == 'cuda':
         nvcc = os.environ.get('NVCC', '/usr/local/cuda/bin/nvcc')
         arch = arch or os.environ.get('GPUROUTE_CUDA_ARCH', 'sm_120')
-        cmd = [nvcc, '-O3', f'-arch={arch}', '-std=c++17', '-shared', '-Xcompiler', '-fPIC', '-o', so, SRC[0]]
+        cmd = [nvcc, '-O3', f'-arch={arch}', '-std=c++17', '-shared', '-Xcompiler', '-fPIC', '-o', so, src[0]]
     elif backend == 'hip':
         hipcc = find_hipcc()
         root = os.path.dirname(os.path.dirname(os.path.realpath(hipcc)))
         arch = arch or os.environ.get('GPUROUTE_HIP_ARCH', 'gfx1100')
-        cmd = [hipcc, '-O3', f'--offload-arch={arch}', '-std=c++17', '-shared', '-fPIC', '-o', so, SRC[0]]
+        cmd = [hipcc, '-O3', f'--offload-arch={arch}', '-std=c++17', '-shared', '-fPIC', '-o', so, src[0]]
         if root != '/usr':
             # clang searches /usr/include before the ROCm headers: a distribution HIP there would shadow this one
             lib = os.path.join(root, 'lib')
@@ -163,7 +169,7 @@ class GpuCore:
         pl = np.ascontiguousarray(np.stack(planes) if planes else np.zeros(1, np.uint8))
         self._keep = (np.ascontiguousarray(M.own_trk), np.ascontiguousarray(M.own_via), pl)
         r = self.lib.grc_init(M.grid.nx, M.grid.ny, _ptr(self._keep[0], i32p), M.own_trk.size,
-                              _ptr(self._keep[1], i32p), M.own_via.size, router.hist_trk.size,
+                              _ptr(self._keep[1], i32p), M.own_via.size, router._hist_buf.size,
                               _ptr(pl, u8p), pl.size if planes else 0)
         if r:
             raise RuntimeError(f'grc_init failed ({r})')
@@ -183,7 +189,7 @@ class GpuCore:
 
     def on_hist(self):
         R = self.router
-        self.lib.grc_upload_hist(_ptr(R.hist_trk, f32p), _ptr(R.hist_via, f32p))
+        self.lib.grc_upload_hist(_ptr(R._hist_buf, f32p), _ptr(R.hist_via, f32p))
 
     def check_counts(self):
         """Debug: device count maps equal the host's."""
@@ -228,7 +234,7 @@ class GpuCore:
                 if s < M.nr * M.NV:
                     li, v = s // M.NV, s % M.NV
                     J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
-                    J.hist_off[s] = li * N
+                    J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
                     J.state_layer[s] = li
                 else:
                     J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1
@@ -352,7 +358,7 @@ def run_jobs_dir(core, router, jobs):
             if s < M.nr * M.NV:
                 li, v = s // M.NV, s % M.NV
                 J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
-                J.hist_off[s] = li * N
+                J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
                 J.state_layer[s] = li
             else:
                 J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1

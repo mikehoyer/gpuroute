@@ -56,7 +56,12 @@ def main():
         k, v = s.split('=', 1)
         kw[k] = type(getattr(Params, k))(v)
     t0 = time.perf_counter()
-    prob = Problem(a.problem)
+    prob_d = json.load(open(a.problem))
+    phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
+    if phys_on:
+        from .physics import prepare
+        prepare(prob_d)
+    prob = Problem(prob_d)
     model = Model(prob, a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
     t1 = time.perf_counter()
     if a.backend == 'cpu':
@@ -73,6 +78,17 @@ def main():
     if a.save_final:
         r.save_routes(a.save_final)
     sol = r.solution()
+    if phys_on and ok:
+        from . import physroute
+        st = {}
+        if r.p.current_vias:
+            st['phys_via_arrays'] = physroute.expand_via_arrays(prob_d, sol)['expanded']
+            c = physroute.add_current_vias(prob_d, sol)
+            st.update(phys_current_vias=c['added'], phys_current_short=len(c['short']))
+        if r.p.return_vias:
+            c = physroute.add_return_vias(prob_d, sol)
+            st.update(phys_return_vias=c['added'], phys_return_needed=c['needed'], phys_return_failed=c['failed'])
+        sol['stats'].update(st)
     t2 = time.perf_counter()
     sol['stats'].update(backend=a.backend, pitch=a.pitch)
     timing = split_timing(sol)

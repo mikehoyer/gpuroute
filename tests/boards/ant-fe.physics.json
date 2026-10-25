@@ -1,0 +1,35 @@
+{
+ "notes": "Annotations for the regression bench (gpuroute physics branch). RF nets per the board scripts (50 ohm GCPW); VDD current = the RTL-SDR bias tee limit (4.5 V / 180 mA, adsb-receiver CLAUDE.md), an upper bound, not a measurement. /ANT is the printed dipole (not a line): left unannotated.",
+ "nets": {
+  "/ANT_M": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  },
+  "/FLT_OUT": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  },
+  "/LNA_IN": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  },
+  "/LNA_OUT": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  },
+  "/RTL": {
+   "kind": "rf",
+   "z0": 50.0,
+   "structure": "gcpw"
+  },
+  "/VDD": {
+   "kind": "power",
+   "current_a": 0.18,
+   "voltage_v": 4.5
+  }
+ }
+}
