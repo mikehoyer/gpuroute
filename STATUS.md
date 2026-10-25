@@ -364,3 +364,40 @@ Not done: placer v2 (side balancing, grouping / flow constraints, thermal term f
 route instead of RUDY, rotations beyond 0 / 90); fanout v2 (pairs escaped together, BGA escape order by destination,
 bottom-side decaps under BGAs); route_pcb integration (adsb-receiver untouched). Owner decisions needed: BGA via class
 and via-to-land clearance below 1.0 mm pitch (profiles jlc_bga / jlc_vip), Type VII on 4 layers (paid).
+
+## 25 Oct 2026: carrier CM4 DF40 planned breakout (adsb-receiver hw/carrier, scratch only)
+Goal (owner): a scripted breakout of U2's lower DF40 so the routing under the module reaches hand quality. Work in
+the adsb-receiver session scratchpad `breakout/` (route_pcb.py copy, plan / before / after images, sweeps); the real
+board was NOT regenerated (not clearly better, below). No router code changed.
+- Pin plan (lower DF40, pins 1-100; outer row = odd pins, inner = even): inner signals 16/18 (SYNC), 24 ANT_nFAULT,
+  46/48/54/56/58 (USB_PWR_EN, PWR_nALERT, PPS, SCL, SDA), +3V3 78/84/86, 92 RUN_PG; outer signals 21 nACT, 41
+  AT_DET_N, 45 USB_nFAULT, 47 GPS_RST, 51/55 GPS_TXD/RXD, 93 nRPIBOOT. Outer-row nets cannot pass the inner row on
+  F.Cu (0.2 mm pad gaps); the B.Cu +5V band (u -16..-1) carries the CM4's 3 A east-west and may not be cut north-south,
+  so every north-bound outer net needs one B.Cu link under the inner row and a re-entry via (USB_nFAULT, TXD, RXD).
+- Crossings forced by the pin order: PPS (pin 54) and ANT_nFAULT (24) must reach the 0402 group R8 / R9 / R10 / R17 /
+  R19 / Q1 / D3 that sits under the Ethernet pairs (F.Cu there = pair keep-out except corridor v 78.0-79.3), past the
+  risers of 46 / 48; TXD / RXD go north into the GPS can while 46-58 go west. The B.Cu side of that group is not planar
+  with the +5V spine (checked by hand: R10.1 +3V3, R17.1 GPS_RST, R19.1 ANT_nFAULT compete for the same two lanes).
+- Tried (each: export, full gpuroute run per hist_inc 1.5-4.0 at route_pcb's settings, max_iter 200):
+  | variant | converged / runs | note |
+  |---|---|---|
+  | real board (baseline) | 2 / 6 (h3.5, h4.0) | conflicts ANT_nFAULT, PPS, SYNC_*, USB_nFAULT |
+  | ordered F.Cu bus of all risers + re-entries + nACT / ANT_nFAULT lanes | 0 / 6 | 5-8 nets left in the 0402 group |
+  | same, bus lines dropped to B.Cu before corridor K | 0 / 6 | |
+  | bus only (no re-entries), head at v 78.4 / 80.4 / 82.0 | 0-1 / 4 | |
+  | GND fan-out only (outer GND -> edge-fence vias, inner GND linked to them; channel via clusters gone) | 4 / 4 | |
+  | + outer dog-bones, AT_DET_N / GPS_RST edge-lane vias, AT_DET_N lane (kept) | 4 / 4 (full sweep 4 / 6) | |
+  | + nACT B.Cu lane | 1 / 4 | dropped |
+  | + re-entry links (no bus) | 2 / 4 | dropped |
+  | kept set with via_cost 6 | 1 / 4 | h3.0 run: 38 hops, 75 signal vias (best seen) |
+  Negotiation experiments on a scratch copy: max_iter 500 (baseline h2.0 converges at iteration ~396; the bus variant
+  not in 800); a history ramp / order rotation for a few nets stuck at pres_max (`stuck_ramp`, `stuck_rotate`): no
+  gain (ramp 2.0 overflowed the cost field), not committed.
+- Kept set, full route_pcb (best of 3, hist 2.5 kept), CM4 window v 52-112 vs the real board: segments 727 / 741,
+  bends90 4 / 14, jogs 9 / 15, overlapping same-net pairs 11 / 24, stubs < 0.1 mm 15 / 25, length 1428 / 1429 mm,
+  signal vias 83 / 78, vias > 1.5 mm from own pad 52 / 41, via-to-via hops 41 / 35 (< 5 mm: 17 / 14). Mixed, so not
+  applied. route_pcb fixes that came with it (also scratch): stitch() tests rule areas by outline (not bounding box)
+  plus a GND via ring outside the mounting-hole keep-outs near the edge (MH5 / MH6 fence gap 9.1 -> 7.3-7.5 mm);
+  single-layer pre-route vias removed after routing; the C15 / C16 +3V3 via (no T-stub); nRPIBOOT square into J3.1.
+- Next: the hops are a pin-order problem. A schematic pin swap (PPS / SYNC on pins west of 46 / 48, or the 0402
+  group moved out from under the pairs) would make the planned bus converge; needs the owner.
