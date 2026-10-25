@@ -206,3 +206,39 @@ the seeds route_pcb's own post-route stitching vias still moved between invocati
 Still not deterministic: the timing sidecar (by design); a different board path changes `source` / `rules.dru` in
 problem.json (abs paths), not the routing; repeatability is per backend: CUDA / CPU runs were not re-checked, and
 HIP vs CUDA vs CPU are only parity-tested (cost within 1e-6), not bit-identical to each other.
+
+## 24 Oct 2026: routing review (owner: "this routing doesn't look great", the carrier's CM4 area)
+Defects found on the routed carrier (sha 76c32fbd, board-level metrics in the adsb-receiver session scratchpad
+route-quality/metrics.py): 46 one-cell (0.05 mm, 0.07 mm diagonal) chamfers that read as right angles (the polish's
+b90 = 2.0 > 2 b45 turns every corner into two 45s one cell apart); staircases left by the negotiation (diag_cost 1.6
+makes a Manhattan staircase cheaper than a diagonal; the polish rejects the straight replacement when it conflicts);
+57 of 109 signal vias > 1.5 mm from their net's own copper ("lone vias") and F-B-F jumpers under the module
+(negotiation via_cost 2.0 makes a layer hop the cheapest crossing); the clean-up reverted ALL edits of a net when any
+one of them conflicted.
+Changes (new parameters default off; with clean=1 the chamfer growth and the per-edit checks change results):
+- optimize.py: chamfer() also grows an existing chamfer shorter than chamfer_mm (orth, diag < max, orth);
+  destair() (new, `stair_mm`, default 0 = off) straightens >= 2 alternating short orthogonal steps (<= stair_mm) into
+  one octilinear 2-segment path (the staircase proper, then the whole stretch); clean_net() checks every edit on its
+  own (stamp + conflicts_near) and drops only that edit; edit finders are generators (next candidate on a reject).
+- via surcharge: via_block byte b >= 2 = via allowed at + (b - 1) * 0.5 mm (1 = no via as before) in all four
+  searches (cpu_core.cpp gr_search / gr_search_dir via_surcharge, gpu_core.cu twins). Router.near_vblock: cells more
+  than `via_near_mm` from the net's own fixed copper (pads, locked tracks / vias) get `via_far_cost`; polish_metric
+  charges the same. Used by the polish when via_near_mm > 0 (default 0), by the negotiation too with via_near_route=1
+  (tried: worse convergence and no better result on the carrier; left off).
+- tests: test_optimize.py (new, synthetic runs); test_parity / test_parity_dir draw surcharge bytes (2..25) in the
+  via blocks, tree jobs included: 0 failures on carrier24 and the 24 Oct MH5/MH6 carrier (HIP); test_determinism PASS
+  (digest b13666e2f6a97ed0, identical x2); stamp / model_native / capsule / export_fp_clearance / m0_roundtrip pass.
+Carrier sweep (MH5/MH6 board, route_pcb settings, full routes, hist 2.0 / 2.5 / 3.0 / 3.5; many hist values do not
+converge on this board: 3-6 nets in conflict at 200 iterations -> staircase garbage, route_pcb's retry handles it):
+| variant (+ chamfer 0.5, stair 0.15) | converged runs: seg / vias / mm / jogs (tiny) | signal vias > 1.5 mm from own copper |
+|---|---|---|
+| old settings (no new params), kept run | 854 / 182 / 1472 / 37 (8), 43 micro-chamfers | 78 of 132 |
+| A (clean-up only) | 841 / 182 / 1461 / 38 (8) | 78 of 132 |
+| B near 0.8/6 + near_route | 799 / 159 / 1422 / 33 (10) | 52 of 108 |
+| D via_cost 4 | 813 / 156 / 1400 / 28 (10); 794 / 154 / 1413 / 26 (6) | 48-54 of 102-104 |
+| E via_cost 4 + polish near 0.8/6 (chosen) | 824 / 151 / 1410 / 34 (16); 797 / 154 / 1418 / 28 (7) | 47-48 of 99-102 |
+| F via_cost 6 | 773 / 151 / 1410 / 22 (5) (1 of 3 converged) | 49 of 99 |
+route_pcb (E): best of 3 = 793 seg / 154 vias / 1415 mm / 1 right angle / 28 jogs (7 tiny) / 0 micro-chamfers, KiCad
+DRC 0 / 0, board byte-identical over two invocations.
+Still open: F-B-F jumpers where the DF40 pin order forces crossings (a planned breakout, not the router, fixes that);
+convergence on the tighter board (rip-up M8 not tried here).

@@ -43,10 +43,11 @@ def path_cost(R, job, path):
         j, i = c // nx, c % nx
         if not legal(M.own_via[rcs[0]].reshape(-1)[c]):
             return None
-        if vb is not None and vb[j - j0, i - i0]:
+        b = int(vb[j - j0, i - i0]) if vb is not None else 0
+        if b == 1:
             return None
         cv = R.cnt_via[rcs[0]].reshape(-1)[c] - (job.osub[M.ns - 1, j - j0, i - i0] if job.osub is not None else 0)
-        return p.via_cost * (1 + R.hist_via.reshape(-1)[c]) * (1 + job.pres * cv)
+        return p.via_cost * (1 + R.hist_via.reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
 
     tot = 0.0
     for a, b in zip(path[:-1], path[1:]):
@@ -136,14 +137,20 @@ def main():
                 vb = None
                 if rng.random() < 0.3:
                     i0, j0, i1, j1 = roi
-                    vb = (rng.random((j1 - j0, i1 - i0)) < 0.2).astype(np.uint8)
+                    r_ = rng.random((j1 - j0, i1 - i0))
+                    vb = np.where(r_ < 0.2, 1, np.where(r_ < 0.45, rng.integers(2, 26, size=r_.shape), 0)).astype(np.uint8)
                 jobs.append(Job(net, roi, att[k], tree, True, vb, float(rng.uniform(0.5, 50))))
         elif len(ks) >= 2:
             src = att[ks[0]]
             tgt = np.concatenate([att[k] for k in ks[1:]])
             allc = np.concatenate([att[k] for k in ks])
             roi = R.roi(allc, 2.0) if rng.random() < 0.8 else R.full_roi()
-            jobs.append(Job(net, roi, src, tgt, False, None, float(rng.uniform(0.5, 50))))
+            vb = None
+            if rng.random() < 0.3:              # via surcharge bytes (Router.near_vblock) on tree jobs too
+                i0, j0, i1, j1 = roi
+                r_ = rng.random((j1 - j0, i1 - i0))
+                vb = np.where(r_ < 0.05, 1, np.where(r_ < 0.6, rng.integers(2, 26, size=r_.shape), 0)).astype(np.uint8)
+            jobs.append(Job(net, roi, src, tgt, False, vb, float(rng.uniform(0.5, 50))))
     rng.shuffle(jobs)
     jobs = jobs[:a.jobs]
     for j in jobs:          # own-stamp subtraction (Jacobi batches): only where the count is >= 1, as in real use

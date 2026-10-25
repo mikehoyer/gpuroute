@@ -69,7 +69,8 @@ class Params:
     ripup_max_nets = 6       # ... only for a handful of stuck nets
     clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
     jog_mm = 0.5             # longest jog piece removed
-    chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner
+    chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner (24 Oct: also grows shorter chamfers to it)
+    stair_mm = 0.0           # clean: straighten staircases of orthogonal steps <= stair_mm (24 Oct; 0 = off)
     spoke_rounds_tht_only = 1  # negotiation spoke rounds protect through-hole pads only (SMD: solid downstream)
     spoke_penalty = 1.0      # polish: history cost near thermal spoke corridors (pour_guard)
     thermal_mm = 0.5         # thermal spoke corridor length outside a through-hole pad (pour_guard)
@@ -79,6 +80,13 @@ class Params:
     pad_axis = 0             # polish: enter / leave non-round pads along their grid centre lines, end at the centre (M7)
     polish_gpu = 1       # GPU backends: the polish's direction-aware search on the GPU (0 = CPU reference)
     pour_penalty = 0.0   # extra step cost factor for routing through a pour-net's pour on its layer (keeps it whole)
+    # 24 Oct (owner review: 'long single traces out to lone vias'): vias belong at the source or the load, not
+    # mid-line [Sierra SI p.9, HS p.16]. With via_near_mm > 0 the polish first re-routes each signal (tree) net with
+    # its vias confined to within via_near_mm of the net's own fixed copper (pads, locked pre-routes); the polish
+    # metric charges via_far_cost per via outside that zone, so a near-via route wins unless it is much longer.
+    via_near_mm = 0.0
+    via_far_cost = 6.0
+    via_near_route = 0       # ... and the negotiation / clean-up searches price far vias the same way (topology)
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -320,6 +328,40 @@ class Router:
         centre = [G.ij(x, y) for x, y in vias]
         return idx[~np.isin(idx, [j * G.nx + i for i, j in centre])]
 
+    def via_near(self, net):
+        """[ny, nx] bool: via centres within via_near_mm of the net's own fixed copper (any layer: pads, locked
+        tracks and vias), cached per net."""
+        if not hasattr(self, '_vnear'):
+            self._vnear = {}
+        if net in self._vnear:
+            return self._vnear[net]
+        M, G = self.m, self.m.grid
+        r = self.p.via_near_mm
+        m = np.zeros((G.ny, G.nx), bool)
+        for isl in M.net_islands[net]:
+            for i in isl['items']:
+                it = M.items[i]
+                i0, j0, i1, j1 = G.window(*geom.bbox(it['pts'], it['r'] + r))
+                X, Y = G.coords(i0, j0, i1, j1)
+                m[j0:j1, i0:i1] |= geom.prim_dist(X, Y, it['pts'], it['r']) <= r
+        self._vnear[net] = m
+        return m
+
+    def near_vblock(self, net, roi, vb):
+        """Via block mask of a polish job with the mid-line via surcharge: cells outside the net's via_near zone get
+        byte 1 + via_far_cost / 0.5 (the direction-aware search adds (b - 1) * 0.5 mm to a via there; 1 stays 'no
+        via'), so the search prices exactly what polish_metric charges."""
+        i0, j0, i1, j1 = roi
+        b = np.uint8(1 + self.far_units())
+        far = np.where(self.via_near(net)[j0:j1, i0:i1], np.uint8(0), b).astype(np.uint8)
+        if vb is not None:
+            far[vb == 1] = 1
+        return far
+
+    def far_units(self):
+        """via_far_cost in the via_block surcharge's 0.5 mm units (2 .. 254)."""
+        return int(min(254, max(1, round(self.p.via_far_cost / 0.5))))
+
     def vblock(self, roi, cells):
         if len(cells) == 0:
             return None
@@ -378,6 +420,8 @@ class Router:
             tboxes = np.array([self.cell_box(att[k]) for k in tg], np.int32)
             for roi in rois:
                 vb = self.vblock(roi, self.via_block_cells(net, vias))
+                if (pol and getattr(self, '_near_pass', False)) or (not pol and self.p.via_near_route):
+                    vb = self.near_vblock(net, roi, vb)
                 job = Job(net, roi, src, tgt, False, vb, pres)
                 job.tboxes = tboxes
                 if pol:
@@ -826,8 +870,8 @@ class Router:
             if p.clean:
                 from .optimize import clean
                 t1 = time.perf_counter()
-                nj, nc = clean(self, nets, p.jog_mm, p.chamfer_mm)
-                self.log(f'clean-up geometry: {nj} jogs removed, {nc} corners chamfered, '
+                nj, nc, ns_ = clean(self, nets, p.jog_mm, p.chamfer_mm, p.stair_mm)
+                self.log(f'clean-up geometry: {ns_} staircases straightened, {nj} jogs removed, {nc} corners chamfered, '
                          f'{time.perf_counter() - t1:.1f} s')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
@@ -1927,6 +1971,7 @@ class Router:
         dirf, fac = self.dirf(), self.factor()
         bend = (0.0, p.b45, p.b90, 1e3, 1e3)
         tot = 0.0
+        near = self.via_near(net) if (p.via_near_mm > 0 and net not in M.plane_site) else None
         if p.pad_axis:
             lines, drop = self.pad_lines(net)
             dset = set(drop.tolist())
@@ -1964,6 +2009,8 @@ class Router:
                     tot += self.pol_wchange()
                 else:
                     tot += self.pol_via_cost()
+                    if near is not None and not near.reshape(-1)[cb]:
+                        tot += 0.5 * self.far_units()
                     head = None
         return tot
 
@@ -1992,18 +2039,28 @@ class Router:
                 old_cost = self.polish_metric(net)
                 cells = [r % self.N for r in old_routes if len(r)]
                 self._polish_old[net] = np.concatenate(cells) if cells else np.zeros(0, np.int64)
-                self.route_batch([net], 0.0)
-                new_cost = self.polish_metric(net)
-                why = ('conflict' if self.conflicts_near(net) else 'unrouted' if self.unrouted.get(net) != old_unr
-                       else 'dearer' if new_cost > old_cost + 1e-6 else 'guard' if not self.pour_ok() else None)
-                if why:
-                    self.stats[f'polish_reject_{why}'] += 1
-                    self.stamp(net, -1)
-                    self.routes[net] = old_routes
-                    self._set_unrouted(net, old_unr or [])
-                    self.stamp(net, +1)
-                    new_cost = old_cost
-                elif new_cost < old_cost - 1e-6:
+                passes = (self.p.via_near_mm > 0 and net not in self.m.plane_site,)
+                for near_pass in passes:
+                    self._near_pass = near_pass
+                    try:
+                        self.route_batch([net], 0.0)
+                    finally:
+                        self._near_pass = False
+                    new_cost = self.polish_metric(net)
+                    why = ('conflict' if self.conflicts_near(net) else 'unrouted' if self.unrouted.get(net) != old_unr
+                           else 'dearer' if new_cost > old_cost + 1e-6 else 'guard' if not self.pour_ok() else None)
+                    if why:
+                        self.stats[f'polish_reject_{why}' + ('_near' if near_pass else '')] += 1
+                        self.stamp(net, -1)
+                        self.routes[net] = old_routes
+                        self._set_unrouted(net, old_unr or [])
+                        self.stamp(net, +1)
+                        new_cost = old_cost
+                    else:
+                        if near_pass:
+                            self.stats['polish_near_kept'] += 1
+                        break
+                if new_cost < old_cost - 1e-6:
                     better += 1
                 c0 += old_cost
                 c1 += new_cost

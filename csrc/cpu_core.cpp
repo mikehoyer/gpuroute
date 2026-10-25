@@ -541,6 +541,10 @@ struct Cmp { bool operator()(const Node& a, const Node& b) const { return a.d > 
 
 static inline bool legal_own(int32_t o, int net) { return o == -1 || o == net; }
 
+// via_block byte b (both searches): 0 free, 1 no via, b >= 2 via allowed at + (b - 1) * 0.5 mm
+// (24 Oct: the mid-line via surcharge, Router.near_vblock)
+static inline float via_surcharge(uint8_t b) { return b >= 2 ? 0.5f * (float)(b - 1) : 0.f; }
+
 // Multi-source / multi-target Dijkstra inside the ROI [i0,i1) x [j0,j1) on ns state layers.
 // src/tgt: global state indices s*ny*nx + j*nx + i. Returns path length written to `path` (target first), 0 = no
 // path, -1 = path longer than cap. out[0] = cost, out[1] = expanded states.
@@ -615,9 +619,10 @@ int gr_search(int nx, int ny, int ns,
             }
         }
         // layer / width transitions at the same cell
-        bool via_ok = legal_own(own_via[gx], net) && !(via_block && via_block[(int64_t)jj * w + ii]);
+        const uint8_t vbb = via_block ? via_block[(int64_t)jj * w + ii] : 0;
+        bool via_ok = legal_own(own_via[gx], net) && vbb != 1;
         int cv = cnt_via[gx] - (own_sub ? own_sub[(ns - 1) * lplane + r] : 0);
-        float vc = via_ok ? via_cost * (1.f + hist_via[gx]) * (1.f + pres * (float)cv) : INFINITY;
+        float vc = via_ok ? via_cost * (1.f + hist_via[gx]) * (1.f + pres * (float)cv) + via_surcharge(vbb) : INFINITY;
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c;
@@ -761,9 +766,9 @@ int gr_search_dir(int nx, int ny, int ns,
                 if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
             }
         }
-        bool via_ok = legal_own(own_via[gx], net) && (cnt_via[gx] == 0 || pres > 0) &&
-                      !(via_block && via_block[(int64_t)jj * w + ii]);
-        const float vcost = via_cost * (cnt_via[gx] > 0 ? 1.f + pres * (float)cnt_via[gx] : 1.f);
+        const uint8_t vbb = via_block ? via_block[(int64_t)jj * w + ii] : 0;
+        bool via_ok = legal_own(own_via[gx], net) && (cnt_via[gx] == 0 || pres > 0) && vbb != 1;
+        const float vcost = via_cost * (cnt_via[gx] > 0 ? 1.f + pres * (float)cnt_via[gx] : 1.f) + via_surcharge(vbb);
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c; int nd2;

@@ -275,11 +275,12 @@ __device__ void relax_tile(int jb, int tile, const Job* __restrict__ jobs,
             }
             C[s][ly][lx] = c;
         }
-        bool vok = legal(own_via[J.own_via_off + bidx], J.net) &&
-                   !(J.vblock_off >= 0 && vb[J.vblock_off + (int64_t)y * w + x]);
+        const uint8_t vbb = J.vblock_off >= 0 ? vb[J.vblock_off + (int64_t)y * w + x] : 0;   // 0 / 1 no via / >= 2 surcharge
+        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && vbb != 1;
         int cv = cnt_via[J.cnt_via_off + bidx] -
                  (J.osub_off >= 0 ? osub[J.osub_off + (ns - 1) * plane_sz + (int64_t)y * w + x] : 0);
-        V[ly][lx] = vok ? J.via_cost * (1.f + hist_via[bidx]) * (1.f + J.pres * (float)cv) : INFINITY;
+        V[ly][lx] = vok ? J.via_cost * (1.f + hist_via[bidx]) * (1.f + J.pres * (float)cv) + (vbb >= 2 ? 0.5f * (float)(vbb - 1) : 0.f)
+                        : INFINITY;
         PL[ly][lx] = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0;
     } else {
         for (int s = 0; s < ns; ++s) C[s][ly][lx] = INFINITY;
@@ -504,9 +505,11 @@ __device__ void relax_tile_dir(int jb, int tile, const Job* __restrict__ jobs,
             TM[s][ly][lx] = jtm[s * psz + cell];
         }
         const int cvn = cnt_via[J.cnt_via_off + bidx];
-        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && (cvn <= 0 || J.pres > 0) &&
-                   !(J.vblock_off >= 0 && vb[J.vblock_off + cell]);
-        V[ly][lx] = vok ? J.via_cost * (cvn > 0 ? 1.f + J.pres * (float)cvn : 1.f) : INFINITY;
+        // via_block byte: 0 free, 1 no via, b >= 2 via at + (b - 1) * 0.5 mm (cpu_core.cpp via_surcharge)
+        const uint8_t vbb = J.vblock_off >= 0 ? vb[J.vblock_off + cell] : 0;
+        bool vok = legal(own_via[J.own_via_off + bidx], J.net) && (cvn <= 0 || J.pres > 0) && vbb != 1;
+        V[ly][lx] = vok ? J.via_cost * (cvn > 0 ? 1.f + J.pres * (float)cvn : 1.f) + (vbb >= 2 ? 0.5f * (float)(vbb - 1) : 0.f)
+                        : INFINITY;
         PL[ly][lx] = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0;
     } else {
         for (int s = 0; s < ns; ++s) { C[s][ly][lx] = INFINITY; TG[s][ly][lx] = 0; TM[s][ly][lx] = 0; }

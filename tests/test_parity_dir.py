@@ -26,6 +26,16 @@ from gpuroute.problem import Problem  # noqa: E402
 from gpuroute.router import ANG, STEP_K, Job, Params, Router  # noqa: E402
 
 
+def via_block(rng, roi):
+    """Random via-block bytes: 0 free, 1 no via (10 %), 2..25 via with a (b - 1) * 0.5 mm surcharge (30 %)."""
+    i0, j0, i1, j1 = roi
+    r = rng.random((j1 - j0, i1 - i0))
+    vb = np.zeros(r.shape, np.uint8)
+    vb[r < 0.4] = rng.integers(2, 26, size=int((r < 0.4).sum())).astype(np.uint8)
+    vb[r < 0.1] = 1
+    return vb
+
+
 def dir_cost(R, j, path):
     """Cost of a direction-aware path per the contract, or a string saying why it is illegal."""
     M, p = R.m, R.p
@@ -53,12 +63,14 @@ def dir_cost(R, j, path):
     def via_ok(c):
         o = M.own_via[rcs[0]].reshape(-1)[c]
         jj, ii = c // nx, c % nx
-        vb = j.vblock is not None and j.vblock[jj - j0, ii - i0]
-        return (o == -1 or o == j.net) and (R.cnt_via[rcs[0]].reshape(-1)[c] <= 0 or j.pres > 0) and not vb
+        vb = int(j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
+        return (o == -1 or o == j.net) and (R.cnt_via[rcs[0]].reshape(-1)[c] <= 0 or j.pres > 0) and vb != 1
 
     def via_c(c):
         n = R.cnt_via[rcs[0]].reshape(-1)[c]
-        return p.via_cost * (1 + j.pres * n if n > 0 else 1.0)
+        jj, ii = c // nx, c % nx
+        vb = int(j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
+        return p.via_cost * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
 
     if int(path[0]) not in set(int(a) for a in j.src):
         return 'start not a source'
@@ -171,13 +183,13 @@ def main():
                 vb = None
                 if rng.random() < 0.3:
                     i0, j0, i1, j1 = roi
-                    vb = (rng.random((j1 - j0, i1 - i0)) < 0.1).astype(np.uint8)
+                    vb = via_block(rng, roi)
                 jobs.append(Job(net, roi, att[k], tree, True, vb, a.pres))
         elif len(ks) >= 2:
             src = att[ks[0]]
             tgt = np.concatenate([att[k] for k in ks[1:]])
             roi = R.roi(np.concatenate([att[k] for k in ks]), 1.0 + 3 * rng.random())
-            j = Job(net, roi, src, tgt, False, None, a.pres)
+            j = Job(net, roi, src, tgt, False, via_block(rng, roi) if rng.random() < 0.4 else None, a.pres)
             j.tboxes = np.array([R.cell_box(att[k]) for k in ks[1:]], np.int32)
             jobs.append(j)
     rng.shuffle(jobs)
