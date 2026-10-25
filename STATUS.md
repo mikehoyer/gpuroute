@@ -167,3 +167,42 @@ crosses the module area diagonally.
 ### Next
 Polish shove trials (above); in-tile directional sweeps on the GPU (in-tile convergence is now the GPU cost);
 smoothing produces jogs that the hard polish cannot always remove (a min-segment-length search would); diff pairs.
+
+## 24 Oct 2026: deterministic export -> route -> import
+Owner: "Make gpuroute's board export deterministic, so a re-route repeats exactly."
+Cause of the run-to-run variation on hw/carrier: route_pcb.py regenerates the board on every invocation, KiCad gives
+every item a new random UUID and saves (and loads) the item lists in an order that follows them. export.py wrote pads,
+tracks, vias, zones and rule areas in board-list order, so the same board content gave a differently ordered
+problem.json each time (measured: two regenerations, same content, 5 of the lists in another order); the router's
+island / net / job order follows those lists, so every invocation routed a different problem. The router itself was
+already repeatable for a given problem.json (two HIP runs on one problem: identical tracks and vias).
+Fixed:
+- kicad/export.py: every list sorted by a stable key (pads ref/num/pos, tracks net/layer/ends, vias net/pos, zones,
+  rule areas, graphics; JSON tie-break); every polygon ring canonical (counter-clockwise, starts at its smallest
+  point; regions and holes sorted): the board outline is chained from Edge.Cuts items in board order. Split into
+  `build_problem(board, ...)` + `write_problem`. PYTHONHASHSEED had no effect before or after (checked).
+- gpuroute/route.py: run-dependent numbers (wall times, GPU sweep / tile counters, which depend on tile scheduling,
+  per-iteration seconds) moved from solution.json to `<solution>.timing.json`; solution.json gets `digest` (sha256 of
+  tracks / vias / unrouted / conflicts), printed in the last log line. Same problem + parameters + backend ->
+  byte-identical solution.json. tools/sol_stats.py reads the sidecar and reports the digest.
+- kicad/import_solution.py: KiCad's UUID generator seeded from the input board + routed copper, so the same inputs give
+  a byte-identical board (incl. zone fill).
+- hw/carrier route_pcb.py (adsb-receiver, not committed here): best-of-N variants are the explicit hist_inc values
+  (GPUROUTE_HIST, default 2.0,2.5,3.0,1.5,3.5), each run logs hist_inc + problem hash + solution digest;
+  `GPUROUTE_HIST=3.0 GPUROUTE_RUNS=1` repeats run 3 exactly. gen_pcb.py / route_pcb.py seed KiCad's UUIDs (1 / 2), so
+  the generated board itself repeats too.
+Test: tests/test_determinism.py (carrier24): export x2 under PYTHONHASHSEED 0 / 4242, and of the board with every UUID
+replaced and the items shuffled -> identical bytes; route x2 on HIP with the route_pcb settings -> identical
+solution.json (848 tracks, 173 vias, digest c34c59af28a26f15, ~65 s per route). Fails on the old export (order /
+UUID check). `--no-route` for the export part only.
+Carrier demo (copy of hw/carrier, two full route_pcb.py invocations, PYTHONHASHSEED 11 / 22): problem.json identical
+(sha256 073ccd67672f1baa...), all three runs byte-identical in both invocations: run 1 hist 2.0 score 3306 (842 seg,
+160 vias, 1385.0 mm, 19 90-deg bends), run 2 hist 2.5 score 3459 (840 seg, 172 vias, 1 bend), run 3 hist 3.0 score
+10010 (2 attempts, 1302 seg, 172 vias, 489 bends); run 1 kept. The 3 runs still differ from each other on purpose
+(hist_inc); run 3's staircases are a property of hist_inc 3.0 on this board, not noise.
+With the UUID seeds in gen_pcb / route_pcb (two more invocations) the final routed, filled, stitched carrier.kicad_pcb
+is byte-identical too (sha256 76c32fbd...), and problem.json is the same 073ccd67... as with random UUIDs. (Without
+the seeds route_pcb's own post-route stitching vias still moved between invocations: it walks the board in UUID order.)
+Still not deterministic: the timing sidecar (by design); a different board path changes `source` / `rules.dru` in
+problem.json (abs paths), not the routing; repeatability is per backend: CUDA / CPU runs were not re-checked, and
+HIP vs CUDA vs CPU are only parity-tested (cost within 1e-6), not bit-identical to each other.

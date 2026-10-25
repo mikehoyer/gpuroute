@@ -38,18 +38,37 @@ def rot(x, y, deg):
     return x * c + y * s, y * c - x * s
 
 
+def canon_ring(pts):
+    """A closed ring in canonical form: counter-clockwise in the KiCad frame (positive shoelace area with y down),
+    starting at its lexicographically smallest point. The ring is the same region (every consumer uses even-odd
+    tests), but its bytes no longer depend on where KiCad started chaining it: the board outline is assembled from
+    Edge.Cuts items in board order, which follows the items' random UUIDs (KiCad saves sorted by UUID)."""
+    if len(pts) < 3:
+        return pts
+    a = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))
+    if a < 0:
+        pts = pts[::-1]
+    k = min(range(len(pts)), key=lambda i: pts[i])
+    return pts[k:] + pts[:k]
+
+
 def poly_set(ps):
-    """SHAPE_POLY_SET -> list of {outer: [[x,y]..], holes: [[[x,y]..]..]}."""
+    """SHAPE_POLY_SET -> list of {outer: [[x,y]..], holes: [[[x,y]..]..]}, canonical (canon_ring, sorted)."""
     out = []
     for i in range(ps.OutlineCount()):
         o = ps.Outline(i)
-        outer = [xy(o.CPoint(k)) for k in range(o.PointCount())]
+        outer = canon_ring([xy(o.CPoint(k)) for k in range(o.PointCount())])
         holes = []
         for h in range(ps.HoleCount(i)):
             hh = ps.Hole(i, h)
-            holes.append([xy(hh.CPoint(k)) for k in range(hh.PointCount())])
-        out.append(dict(outer=outer, holes=holes))
-    return out
+            holes.append(canon_ring([xy(hh.CPoint(k)) for k in range(hh.PointCount())]))
+        out.append(dict(outer=outer, holes=sorted(holes)))
+    return sorted(out, key=lambda r: (r['outer'], r['holes']))
+
+
+def jkey(d):
+    """Total order on exported records (tie-break for the explicit sort keys below)."""
+    return json.dumps(d, sort_keys=True)
 
 
 def pad_shape(pad, layer, max_err):
@@ -121,18 +140,10 @@ def netclass_for(name, classes, patterns, assignments):
     return 'Default'
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('pcb')
-    ap.add_argument('out')
-    ap.add_argument('--pro')
-    ap.add_argument('--dru')
-    a = ap.parse_args()
-    base = os.path.splitext(a.pcb)[0]
-    pro_path = a.pro or base + '.kicad_pro'
-    dru_path = a.dru or base + '.kicad_dru'
-
-    board = pcbnew.LoadBoard(a.pcb)
+def build_problem(board, pcb_path, pro_path, dru_path):
+    """The problem dict of a loaded board. Deterministic: the same board content gives the same dict whatever the
+    order of the board's item lists (KiCad keeps them in UUID order, and UUIDs are random on every regeneration)
+    and whatever PYTHONHASHSEED is. Every list is sorted by a stable key; nothing iterates a hash-ordered set."""
     ds = board.GetDesignSettings()
     max_err = mm(ds.m_MaxError)
 
@@ -330,8 +341,16 @@ def main():
                 for pz in poly_set(buf):
                     graphics.append(dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err))
 
-    prob = dict(
-        format='gpuroute-problem', version=1, source=os.path.abspath(a.pcb), units='mm',
+    # canonical order (the board lists follow the items' random UUIDs, so the raw order changes on every board
+    # regeneration even when the content does not; the router's net/island/job order follows these lists)
+    pads.sort(key=lambda p: (p['ref'], p['num'], p['pos'], jkey(p)))
+    tracks.sort(key=lambda t: (t['net'], t['layer'], t['a'], t['b'], jkey(t)))
+    vias.sort(key=lambda v: (v['net'], v['pos'], jkey(v)))
+    zones.sort(key=lambda z: (z['net'], z['priority'], z['layers'], jkey(z)))
+    keepouts.sort(key=lambda k: (k['name'], k['layers'], jkey(k)))
+    graphics.sort(key=lambda g: (g['layer'], g['net'], jkey(g)))
+    return dict(
+        format='gpuroute-problem', version=1, source=os.path.abspath(pcb_path), units='mm',
         layers=layers, outline=outline,
         rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6), hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
                    min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
@@ -340,10 +359,28 @@ def main():
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
         graphics=graphics)
-    json.dump(prob, open(a.out, 'w'), indent=None, separators=(',', ':'))
-    print(f'{a.out}: {len(layers)} layers, {len(nets)} nets, {len(pads)} pads, {len(tracks)} tracks, '
-          f'{len(vias)} vias, {len(zones)} zones, {len(keepouts)} rule areas, {len(graphics)} copper graphics, '
-          f'{len(sigs)} clearance signatures, {len(rules)} custom rules')
+
+
+def write_problem(prob, path):
+    with open(path, 'w') as f:
+        json.dump(prob, f, indent=None, separators=(',', ':'))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('pcb')
+    ap.add_argument('out')
+    ap.add_argument('--pro')
+    ap.add_argument('--dru')
+    a = ap.parse_args()
+    base = os.path.splitext(a.pcb)[0]
+    prob = build_problem(pcbnew.LoadBoard(a.pcb), a.pcb, a.pro or base + '.kicad_pro', a.dru or base + '.kicad_dru')
+    write_problem(prob, a.out)
+    c = prob['clearance']['signatures']
+    print(f"{a.out}: {len(prob['layers'])} layers, {len(prob['nets'])} nets, {len(prob['pads'])} pads, "
+          f"{len(prob['tracks'])} tracks, {len(prob['vias'])} vias, {len(prob['zones'])} zones, "
+          f"{len(prob['keepouts'])} rule areas, {len(prob['graphics'])} copper graphics, {len(c)} clearance signatures, "
+          f"{len(dru.load(prob['rules']['dru'])) if prob['rules']['dru'] else 0} custom rules")
 
 
 def arc_points(s, m, e, err):

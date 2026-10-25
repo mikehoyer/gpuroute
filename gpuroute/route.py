@@ -5,12 +5,33 @@
         [--param name=value ...]
 """
 import argparse
+import hashlib
 import json
 import time
 
 from .model import Model
 from .problem import Problem
 from .router import Params, Router
+
+
+def timing_path(solution):
+    return (solution[:-5] if solution.endswith('.json') else solution) + '.timing.json'
+
+
+def split_timing(sol):
+    """Move the run-dependent numbers out of the solution (into <solution>.timing.json): wall times, and the GPU
+    work counters (sweeps / tiles depend on how the hardware schedules the tiles, not on the result). What stays is a
+    function of (problem, parameters, backend) alone, so the same inputs give a byte-identical solution.json."""
+    st = sol['stats']
+    timing = {k: st.pop(k) for k in list(st) if k.endswith('_s') or k.startswith('gpu_')}
+    timing['iter_seconds'] = [h.pop('seconds', None) for h in sol.get('history', [])]
+    return timing
+
+
+def digest(sol):
+    """sha256 of the routed result (tracks, vias, unrouted islands, conflicts) in canonical JSON."""
+    keep = {k: sol[k] for k in ('tracks', 'vias', 'unrouted', 'conflicts')}
+    return hashlib.sha256(json.dumps(keep, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 def main():
@@ -53,12 +74,18 @@ def main():
         r.save_routes(a.save_final)
     sol = r.solution()
     t2 = time.perf_counter()
-    sol['stats'].update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0, backend=a.backend, pitch=a.pitch)
-    json.dump(sol, open(a.solution, 'w'))
+    sol['stats'].update(backend=a.backend, pitch=a.pitch)
+    timing = split_timing(sol)
+    timing.update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0)
+    sol['digest'] = digest(sol)
+    with open(a.solution, 'w') as f:
+        json.dump(sol, f)
+    with open(timing_path(a.solution), 'w') as f:
+        json.dump(timing, f)
     print(f"{a.solution}: {len(sol['tracks'])} tracks, {len(sol['vias'])} vias, {len(sol['unrouted'])} unrouted "
           f"islands, {len(sol['conflicts'])} nets in conflict; model {t1 - t0:.1f} s, route {t2 - t1:.1f} s "
           f"({r.stats['searches']:.0f} searches, {r.stats['search_s']:.1f} s in search, "
-          f"{r.stats['expanded'] / 1e6:.1f} M states expanded)")
+          f"{r.stats['expanded'] / 1e6:.1f} M states expanded); digest {sol['digest'][:16]}")
     return 0 if ok else 1
 
 

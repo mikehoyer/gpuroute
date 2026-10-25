@@ -9,6 +9,7 @@ Nets are matched by name. Zone fill runs on a saved and reloaded board (filling 
 segfault in KiCad 7). DRC report: out_dir/drc.rpt; a summary is printed and written to out_dir/drc.json.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -57,6 +58,11 @@ def main():
     sol = json.load(open(a.solution))
     assert sol.get('format') == 'gpuroute-solution'
     board = pcbnew.LoadBoard(out)
+    # deterministic UUIDs for the added tracks / vias (KiCad draws them from a random generator, and saves items in
+    # UUID order): seeded from the input board and the routed copper (not the solution's timing stats), so the same
+    # inputs give a byte-identical board
+    h = hashlib.sha256(open(a.pcb, 'rb').read() + json.dumps([sol['tracks'], sol['vias']]).encode()).digest()
+    pcbnew.KIID.SeedGenerator(int.from_bytes(h[:4], 'little'))
     lid = {board.GetLayerName(l): l for l in board.GetEnabledLayers().CuStack()}
     nets = {}
     missing = set()

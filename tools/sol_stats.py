@@ -50,7 +50,7 @@ class PadIndex:
         return out
 
 
-def stats(sol, where=None, pads=None):
+def stats(sol, where=None, pads=None, path=None):
     """pads: PadIndex -> joints inside pad copper are not counted as bends / junctions, and length_out_mm /
     segments_out count only copper outside pads."""
     where = [] if where is None else where
@@ -135,12 +135,17 @@ def stats(sol, where=None, pads=None):
             where.append(('jog', t['net_name'], t['layer'], round((ax + bx) / 2, 2), round((ay + by) / 2, 2),
                           round(math.hypot(ux, uy), 3)))
     out['length_mm'] = round(out['length_mm'], 1)
-    st = sol.get('stats', {})
+    st = dict(sol.get('stats', {}))
+    tp = path and ((path[:-5] if path.endswith('.json') else path) + '.timing.json')   # route.py: wall times beside
+    if path and os.path.exists(tp):
+        st.update(json.load(open(tp)))
     for k in ('wall_s', 'route_s', 'model_s', 'polish_s', 'cleanup_s', 'smooth_s', 'backend'):
         if k in st:
             out[k] = round(st[k], 1) if isinstance(st[k], float) else st[k]
     out['unrouted'] = len(sol.get('unrouted', []))
     out['conflicts'] = len(sol.get('conflicts', {}))
+    if 'digest' in sol:
+        out['digest'] = sol['digest']
     return out
 
 
@@ -158,7 +163,7 @@ def main():
         pads = PadIndex(Problem(a.problem))
     for p in a.solutions:
         w = []
-        res[p] = stats(json.load(open(p)), w, pads)
+        res[p] = stats(json.load(open(p)), w, pads, p)
         print(p, json.dumps(res[p]))
         if a.where:
             for x in w:
