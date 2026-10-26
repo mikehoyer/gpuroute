@@ -27,6 +27,7 @@ run parity_c24 python3 tests/test_parity.py tests/carrier24/problem.json --backe
 run parity_phys python3 tests/test_parity.py tests/carrier_phys/problem.json --backend hip
 run parity_dir_c24 python3 tests/test_parity_dir.py tests/carrier24/problem.json --backend hip
 run parity_dir_phys python3 tests/test_parity_dir.py tests/carrier_phys/problem.json --backend hip
+run parity_dir_vhead python3 tests/test_parity_dir.py tests/carrier24/problem.json --backend hip --via-head 1
 run determinism python3 tests/test_determinism.py --backend hip
 for t in tests/test_fanout.py tests/test_placecheck.py tests/test_placer.py; do
   [ -f "$t" ] && run "$(basename "$t" .py | sed 's/^test_//')" python3 "$t" --route

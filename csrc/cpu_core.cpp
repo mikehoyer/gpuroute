@@ -665,7 +665,8 @@ int gr_search(int nx, int ny, int ns,
 //                       + bend(d, k): 0 straight, b45 for a 45-degree turn, b90 for 90 degrees, illegal beyond
 //                       + bexit if d == 8 and k is diagonal (leave pads / vias orthogonally)
 //                       + bexit if the entered cell is a target and k is diagonal (enter pads orthogonally)
-//   via / plane:        via_cost (state heading becomes 8); width change: wchange (heading kept)
+//   via / plane:        via_cost (state heading becomes 8, or with via_head the arriving heading carries through
+//                       a via: no hairpins); width change: wchange (heading kept)
 // pres > 0 (shove trials): cells / vias with other nets' copper (cnt > 0) are legal at x (1 + pres * cnt) on the
 // step / via cost instead of forbidden (the width-change cost stays flat).
 // smask[l] (per local state s*lplane + cell, optional): allowed first moves out of a free-heading state there
@@ -677,7 +678,7 @@ int gr_search_dir(int nx, int ny, int ns,
                   const int32_t* state_layer, const float* factor, const float* dirf,
                   const int32_t* own_via, const int32_t* cnt_via, const uint8_t* plane_site,
                   const uint8_t* via_block, int net, float via_cost, float wchange, float g,
-                  float b45, float b90, float bexit, float pres,
+                  float b45, float b90, float bexit, int via_head, float pres,
                   int i0, int j0, int i1, int j1, const int32_t* tbox, int ntbox,
                   int nsrc, const int64_t* src, const uint8_t* src_mask, int ntgt, const int64_t* tgt,
                   const uint8_t* tgt_mask, int64_t* path, int cap, double* out) {
@@ -784,7 +785,9 @@ int gr_search_dir(int nx, int ny, int ns,
             } else {
                 if (!legal_own(own[t][gx], net) || (cnt[t][gx] > 0 && pres <= 0)) continue;
                 if (state_layer[t] == state_layer[s]) { c = wchange; nd2 = d; }
-                else { if (!via_ok) continue; c = vcost; nd2 = 8; }
+                // via: the heading becomes free (any exit), or with via_head it carries through the via, so the next
+                // step pays its turn from the arriving direction and a hairpin (turn >= 135 degrees) is impossible
+                else { if (!via_ok) continue; c = vcost; nd2 = (via_head && d < 8) ? d : 8; }
             }
             int64_t nl = t * lplane + r;
             int64_t NL = nl * ND + nd2;

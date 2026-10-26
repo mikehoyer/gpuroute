@@ -130,7 +130,8 @@ def dir_cost(R, j, path):
                     if not via_ok(cb):
                         return 'via not allowed'
                     tot += via_c(cb)
-                    head = 8
+                    if not p.via_head:
+                        head = 8                         # (via_head: the heading carries through the via)
     last = int(path[-1])
     if last // N == plane_s:
         return tot if ps is not None else 'plane end without plane'
@@ -151,12 +152,13 @@ def main():
     ap.add_argument('--pour-net', action='append', default=['/+5V'])
     ap.add_argument('--pres', type=float, default=0.0, help='soft occupancy (shove trials) instead of hard')
     ap.add_argument('--plane-prob', type=float, default=0.5, help='share of plane nets tested as fan-outs')
+    ap.add_argument('--via-head', type=int, default=0, help='heading carried through vias (Params.via_head)')
     a = ap.parse_args()
     rng = np.random.default_rng(a.seed)
     M = Model(Problem(load_prepared(a.problem, log=lambda s: None)), a.pitch, pour_nets=a.pour_net)
     gpu = GpuCore(a.backend)
     print(f'{a.backend}: {gpu.device}')
-    R = Router(M, gpu, Params(pref='-,v', wrong_way=1.3, diag_cost=1.6, b45=0.8, b90=2.0, bexit=0.8, via_cost=2.0,
+    R = Router(M, gpu, Params(pref='-,v', wrong_way=1.3, diag_cost=1.6, b45=0.8, b90=2.0, bexit=0.8, via_cost=2.0, via_head=a.via_head,
                               pour_penalty=3.0))
     cpu = CpuCore()
     # hard occupancy: sparse blobs of other nets' copper; history on top of the pour floor
@@ -209,7 +211,7 @@ def main():
         vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
         j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, p.via_cost, p.wchange, M.grid.g,
                                            p.b45, p.b90, p.bexit, ps, vb, target_box(R, j), j.smask, j.tmask,
-                                           j.pres)
+                                           j.pres, via_head=p.via_head)
     t1 = time.perf_counter()
     half = len(jobs) // 2
     for k in range(0, half, 8):                # first half in batches of 8 (as plane rounds), the rest one by one

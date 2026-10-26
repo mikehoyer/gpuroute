@@ -117,12 +117,12 @@ class CpuCore:
         L.gr_search_dir.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
                                     i32p, f32p, f32p, i32p, i32p, u8p, u8p,
                                     C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float,
-                                    C.c_float,
+                                    C.c_int, C.c_float,
                                     C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
                                     C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p]
 
     def search_dir(self, S, net, roi, src, tgt, via_cost, wchange, g, b45, b90, bexit, plane_site=None,
-                   via_block=None, tbox=None, smask=None, tmask=None, pres=0.0):
+                   via_block=None, tbox=None, smask=None, tmask=None, pres=0.0, via_head=0):
         """Direction-aware search (polish pass, hard occupancy). Returns (path int64[], cost, expanded)."""
         src = np.ascontiguousarray(src, np.int64)
         tgt = np.ascontiguousarray(tgt, np.int64)
@@ -136,7 +136,7 @@ class CpuCore:
             n = self.lib.gr_search_dir(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
                                        _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
                                        _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(plane_site, u8p),
-                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit, pres,
+                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit, int(via_head), pres,
                                        i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox), len(src), _ptr(src, i64p), _ptr(smask, u8p),
                                        len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap,
                                        _ptr(out, f64p))

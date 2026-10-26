@@ -239,8 +239,10 @@ def main():
                   open(os.path.join(tmp, 'empty.json'), 'w'))
         brd = os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb')
         for tag, sj in (('base', 'empty.json'), ('fo', 'fo.json')):
-            subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'import_solution.py'), brd,
-                            os.path.join(tmp, sj), os.path.join(tmp, tag)], check=True, capture_output=True)
+            sys.path.insert(0, os.path.join(HERE, 'kicad'))
+            import kicad_run                      # retries a KiCad child that dies on a signal (zone-fill segfault)
+            kicad_run.run([sys.executable, os.path.join(HERE, 'kicad', 'import_solution.py'), brd,
+                           os.path.join(tmp, sj), os.path.join(tmp, tag)], check=True, capture_output=True)
         r = subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'drc_diff.py'), os.path.join(tmp, 'base', 'drc.rpt'),
                             os.path.join(tmp, 'fo', 'drc.rpt'), '--json', os.path.join(tmp, 'diff.json')],
                            capture_output=True, text=True)

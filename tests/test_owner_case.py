@@ -27,7 +27,7 @@ ARGS = ('--param max_iter=200 --param hist_inc=3.0 --param pref=-,v --param wron
         '--param b90=2.0 --param bexit=0.8 --param polish=1 --param polish_passes=3 --param polish_via_cost=10 '
         '--param polish_wchange=1.0 --param clean=1 --param chamfer_mm=0.5 --param stair_mm=0.15 '
         '--param via_near_mm=0.8 --param via_far_cost=6 --param repath=1 --param bus_space=1 --param via_pad_gap=0.25 '
-        '--param decap_first=1')
+        '--param decap_first=1 --param via_head=1')
 
 
 def main():

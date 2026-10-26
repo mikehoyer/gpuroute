@@ -458,7 +458,8 @@ __device__ void relax_tile_dir(int jb, int tile, const Job* __restrict__ jobs,
         const int32_t* __restrict__ own_trk, const int32_t* __restrict__ cnt_trk, const float* __restrict__ hist_trk,
         const int32_t* __restrict__ own_via, const int32_t* __restrict__ cnt_via, const uint8_t* __restrict__ plane,
         const uint8_t* __restrict__ vb, u64* st, const uint8_t* __restrict__ tg, const uint8_t* __restrict__ sm,
-        const uint8_t* __restrict__ tm, uint32_t* tkey, u64* best, int nx, float b45, float b90, float bexit) {
+        const uint8_t* __restrict__ tm, uint32_t* tkey, u64* best, int nx, float b45, float b90, float bexit,
+        int via_head) {
     extern __shared__ u64 SD[];                    // [ns * 9][TD + 2][TD + 2]
     __shared__ float C[NSDIR][TD][TD];
     __shared__ float V[TD][TD];
@@ -606,8 +607,11 @@ __device__ void relax_tile_dir(int jb, int tile, const Job* __restrict__ jobs,
                             if (vd == INFINITY) continue;
                             u64 cand = pack(vd + J.wchange, (uint32_t)((t * psz + cell) * NDIR + d));
                             if (cand < bv) bv = cand;
-                        } else if (d == 8 && V[ly][lx] != INFINITY) {
-                            for (int e = 0; e < NDIR; ++e) {
+                        } else if (V[ly][lx] != INFINITY && (via_head ? true : d == 8)) {
+                            // via: free heading after it (any arriving heading e), or with via_head the arriving
+                            // heading carries through (state d <- d; the free state only from free states)
+                            const int e0 = via_head ? (d == 8 ? 8 : d) : 0, e1 = via_head ? e0 : NDIR - 1;
+                            for (int e = e0; e <= e1; ++e) {
                                 u64 v = SDX(t * NDIR + e, ly + 1, lx + 1);
                                 float vd = pdist(v);
                                 if (vd == INFINITY) continue;
@@ -664,11 +668,11 @@ __global__ void __launch_bounds__(TD * TD) k_relax_dir(const Job* __restrict__ j
         const float* __restrict__ hist_trk, const int32_t* __restrict__ own_via, const int32_t* __restrict__ cnt_via,
         const uint8_t* __restrict__ plane, const uint8_t* __restrict__ vb, u64* st, const uint8_t* __restrict__ tg,
         const uint8_t* __restrict__ sm, const uint8_t* __restrict__ tm, uint32_t* tkey, u64* best, int nx,
-        float b45, float b90, float bexit) {
+        float b45, float b90, float bexit, int via_head) {
     const int na = *nact;
     for (int k = blockIdx.x; k < na; k += gridDim.x) {
         relax_tile_dir(act[2 * k], act[2 * k + 1], jobs, own_trk, cnt_trk, hist_trk, own_via, cnt_via, plane, vb, st,
-                       tg, sm, tm, tkey, best, nx, b45, b90, bexit);
+                       tg, sm, tm, tkey, best, nx, b45, b90, bexit, via_head);
         __syncthreads();
     }
 }
@@ -924,7 +928,7 @@ int grc_search_dir_batch(int njobs, const Job* jobs, int64_t st_total, int64_t m
                          const int32_t* src_job, int64_t ntgt, const int64_t* tgt_m, const uint8_t* tgt_mask,
                          int64_t vb_total, const uint8_t* vblock, const int64_t* init_tiles, int64_t ninit,
                          int cap, int64_t* path_out, int32_t* plen_out, float* best_out, int64_t* stats, float delta,
-                         float b45, float b90, float bexit) {
+                         float b45, float b90, float bexit, int via_head) {
     auto now = [] { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     double t_a = now();
     for (int k = 0; k < njobs; ++k) if (jobs[k].ns > NSDIR) return -2;
@@ -1001,7 +1005,7 @@ int grc_search_dir_batch(int njobs, const Job* jobs, int64_t st_total, int64_t m
                                                       D.act_cap / 2, delta);
             k_relax_dir<<<rgrid, TD * TD, shm>>>(D.jobs, D.act, D.counts + step, D.own_trk, D.cnt_trk, D.hist_trk,
                                                  D.own_via, D.cnt_via, D.plane, D.vb, D.st, D.tgt, D.dsm, D.dtm,
-                                                 D.tkey, D.best, D.nx, b45, b90, bexit);
+                                                 D.tkey, D.best, D.nx, b45, b90, bexit, via_head);
         }
         CK(gpuGetLastError());
         int32_t na = 0;

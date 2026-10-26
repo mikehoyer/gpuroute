@@ -58,6 +58,8 @@ class Params:
     b45 = 0.5            # mm-equivalent cost of a 45-degree turn
     b90 = 1.5            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
     bexit = 0.5          # diagonal first step out of a pad / via, or diagonal entry into a target
+    via_head = 0         # 25 Oct (hand routing): the heading carries through a via in the direction-aware search, so
+                         # the step after it pays its turn from the arriving direction: no via hairpins (0 = free exit)
     polish_margin = 3.0  # mm around the net's islands (no full-board fallback in the polish)
     polish_via_cost = -1.0   # polish: via cost (-1 = via_cost); higher = via minimisation (M7)
     polish_wchange = -1.0    # polish: width-change cost (-1 = wchange); higher = fewer neck-down flip-flops (M7)
@@ -99,10 +101,15 @@ class Params:
     repath_hop_mm = 3.0      # ... or a same-layer run between two layer changes shorter than this
     repath_rounds = 2
     repath_max_group = 16
-    repath_iters = 12        # negotiated polish rounds per group
+    repath_iters = 25        # negotiated polish rounds per group (25 Oct: 12 left 9 of 13 carrier24 boxes unconverged)
     repath_pres0 = 0.5       # ... present-cost factor of the first round (x pres_mult per round)
     repath_pres_mult = 1.8
     repath_hist_inc = 0.3    # ... history added on shared cells per round
+    neg_polish = 0           # 25 Oct (hand routing): whole-board negotiated polish (bend-cost PathFinder) after the polish
+    neg_polish_iters = 30
+    repath_accept = 'legacy'  # 'legacy': the 25 Oct rule; 'kinds': no defect kind may grow, lambda mm per unit (26 Oct bench: no gain)
+    repath_lambda = 1.0      # ... acceptance: polish cost + lambda (mm) per defect unit must drop (25 Oct, hand routing)
+    repath_ban = 0           # ... first try with the group's hairpin / hop via sites banned (26 Oct bench: no gain)
     repath_hist_halo = 0.3   # ... on a disc of this radius round each conflict cell
     repath_pres_max = 50.0   # ... cap (x 21 on the other nets' copper, which counts 20 extra: below pres_max)
     bus_space = 0
@@ -1025,6 +1032,11 @@ class Router:
                 self.log(f'polish pass {ps_ + 1}: {nb} of {len(nets)} nets re-routed cleaner, cost {n0:.0f} -> {n1:.0f}')
                 if nb == 0:
                     break
+            if p.neg_polish:
+                from .repath import negotiated_polish
+                st = negotiated_polish(self, nets, iters=p.neg_polish_iters)
+                self.stats.update({f'negpolish_{k}': v for k, v in st.items() if not isinstance(v, list)})
+                self.log(f'negotiated polish: {st}')
             if p.repath:
                 from .repath import repath as _repath
                 st = _repath(self, nets, short_mm=p.repath_short_mm, hop_mm=p.repath_hop_mm, rounds=p.repath_rounds,
@@ -2189,7 +2201,8 @@ class Router:
                     tot += self.pol_via_cost()
                     if near is not None and not near.reshape(-1)[cb]:
                         tot += 0.5 * self.far_units()
-                    head = None
+                    if not (p.via_head and sa < plane and sb < plane):
+                        head = None
         return tot
 
     def polish(self, nets):
@@ -2423,7 +2436,7 @@ class PolishCore:
             j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, router.pol_via_cost(),
                                                     router.pol_wchange(),
                                                     g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
-                                                    j.smask, j.tmask, float(j.pres))
+                                                    j.smask, j.tmask, float(j.pres), via_head=p.via_head)
             exp += e
             if _PLOG:
                 i0, j0, i1, j1 = j.roi

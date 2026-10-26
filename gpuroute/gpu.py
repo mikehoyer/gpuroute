@@ -123,7 +123,7 @@ class GpuCore:
         L.grc_search_dir_batch.argtypes = [C.c_int, C.POINTER(JobC), C.c_int64, C.c_int64, C.c_int64,
                                            C.c_int64, i64p, i64p, u8p, i32p, C.c_int64, i64p, u8p,
                                            C.c_int64, u8p, i64p, C.c_int64, C.c_int, i64p, i32p, f32p, i64p,
-                                           C.c_float, C.c_float, C.c_float, C.c_float]
+                                           C.c_float, C.c_float, C.c_float, C.c_float, C.c_int]
         L.grc_device_info.argtypes = [C.c_char_p, C.c_int]
         buf = C.create_string_buffer(256)
         L.grc_device_info(buf, 256)
@@ -426,7 +426,7 @@ def run_jobs_dir(core, router, jobs):
                                           _ptr(tmk if len(tmk) else np.zeros(1, np.uint8), u8p), vb_off, _ptr(vb, u8p),
                                           _ptr(init if len(init) else one, i64p), len(init), cap, _ptr(path, i64p),
                                           _ptr(plen, i32p), _ptr(best, f32p), _ptr(stats, i64p), p.delta, p.b45,
-                                          p.b90, p.bexit)
+                                          p.b90, p.bexit, int(p.via_head))
         if r:
             raise RuntimeError(f'grc_search_dir_batch failed ({r})')
         if (plen >= 0).all():

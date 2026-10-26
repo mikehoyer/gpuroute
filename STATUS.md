@@ -481,3 +481,28 @@ nothing; pricing it needs a heading-carrying via state in both direction-aware k
 | after (d8937a8d; board 3 mm wider, +7 parts, compact MDI) | 910 | 215 | 1610.8 mm | 3 | 32 (8) | 21 | 7 (49) | 0 | 4 / 45 |
 Length is not comparable 1:1 (new parts and nets, wider board). gpuroute wall for the 3 best-of-N runs: 1105 s on
 GPU 1 alone, 666 s on GPU 1 + 0 (1.66 x); whole route_pcb 19.3 -> 12.0 min.
+
+## 26 Oct 2026: hand-routing loop (owner: "keep improving the GPU route algorithm until the finished product looks like it was made by hand routing")
+Bench: `tools/bench_hand.py TAG [--drc]` routes carrier26 (the 25 Oct real stage-2 board, new fixture), carrier25,
+carrier24 and carrier_phys with route_pcb's settings on the free GPUs and scores the tells in one penalty (lower =
+more hand-like; weights in the tool's docstring), KiCad DRC as new errors vs an empty-solution import; results in
+tests/metrics/hand_TAG.json. `route_quality.py` gained a hairpin count; `kicad/kicad_run.py` retries KiCad children
+that die on a signal (the test_fanout zone-fill segfault); `gpuroute/devices.py` = the GPU auto-selection.
+
+| iteration | change | carrier26 | carrier25 | carrier24 | total (3 converging boards) |
+|---|---|---|---|---|---|
+| it0 | master 468f237 | 410.2 | 249.8 | 654.4 | 1314.4 |
+| it1 | repath bans hairpin / hop via sites, accepts on cost + lambda x defects | 410.2 | 278.9 | 665.7 | 1354.8 |
+| it2 | + acceptance per defect kind, 25 box rounds, bus spacing on edge gaps / spread-between-ends | 405.2 | 273.9 | 649.6 | 1328.7 |
+| it3 | `via_head=1` (heading carried through vias in both direction-aware kernels) | 378.6 | 274.5 | 359.4 | 1012.5 |
+| it4 | via_head + the 25 Oct repath acceptance, no bans (defaults) | **378.6** | **252.9** | **353.3** | **984.8** |
+it4 vs it0: hairpins 5 / 9 / 4 -> 0 / 0 / 0; carrier24 right angles 62 -> 3, stair segments 169 -> 59, tiny jogs
+69 -> 12, vias 142 -> 134; carrier26 hops 12 -> 10, worst bus spread 1.15 -> 0.62 mm; length within +-0.2 %;
+carrier25 trades its hairpins for stair segments (17 -> 40). carrier_phys does not converge at any of 5 hist values
+before or after (negotiation: 4-5 nets stuck at pres_max): open.
+Dropped: the whole-board negotiated polish (`neg_polish`, off): converges on carrier26 but +15 % length; repath
+bans / per-kind acceptance (`repath_ban`, `repath_accept='kinds'`, off): no gain.
+`via_head`: CPU gr_search_dir / GPU relax_tile_dir: a via keeps the arriving heading (state d -> d; the free state 8
+only from free states), so the next step pays b45 / b90 from it and a turn >= 135 degrees is impossible; no new
+states (the GPU tile's shared memory stays ns x 9). parity_dir with via_head: 0 failures (tests/run_tests.sh
+parity_dir_vhead); determinism, devices (byte-identical on both GPUs, now with via_head) and owner_case pass.

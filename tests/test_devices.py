@@ -18,7 +18,8 @@ REPO = os.path.dirname(HERE)
 ARGS = ('--param max_iter=200 --param hist_inc=3.5 --param pref=-,v --param wrong_way=1.3 --param diag_cost=1.6 '
         '--param pour_penalty=3.0 --pour-net /+5V --param via_cost=4.0 --param b45=0.8 --param b90=2.0 '
         '--param bexit=0.8 --param polish=1 --param polish_passes=2 --param polish_via_cost=10 --param clean=1 '
-        '--param chamfer_mm=0.5 --param stair_mm=0.15 --param repath=1 --param bus_space=1 --param decap_first=1')
+        '--param chamfer_mm=0.5 --param stair_mm=0.15 --param repath=1 --param bus_space=1 --param decap_first=1 '
+        '--param via_head=1')
 
 
 def gpu0_free():

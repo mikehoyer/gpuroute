@@ -196,7 +196,7 @@ def survey(P, win=None):
     O = Obstacles(P)
     tr = P['tracks']
     names = {n['id']: n['name'] for n in P['nets']}
-    res = dict(stairs=[], zjogs=[], hops=[], detours=[])
+    res = dict(stairs=[], zjogs=[], hops=[], detours=[], hairpins=[])
     rvias = defaultdict(set)
     for v in P['vias']:
         if not v.get('locked'):
@@ -205,6 +205,26 @@ def survey(P, win=None):
     def inwin(p):
         return win is None or (win[0] <= p[0] <= win[2] and win[1] <= p[1] <= win[3])
     CH = chains(P)
+    # hairpins: a router via where the copper arriving on one layer and leaving on the other run back the same way
+    # (the path overshoots the via's target and returns on the other side of the board): the two segments' directions
+    # away from the via within 45 degrees of each other, the shorter one < 3 mm
+    at_via = defaultdict(list)
+    for t in tr:
+        if t['locked']:
+            continue
+        for e, o in ((t['a'], t['b']), (t['b'], t['a'])):
+            kv = k(e)
+            if kv in rvias[t['net']]:
+                L_ = math.hypot(o[0] - e[0], o[1] - e[1])
+                if L_ > 1e-6:
+                    at_via[(t['net'], kv)].append((t['layer'], ((o[0] - e[0]) / L_, (o[1] - e[1]) / L_), L_))
+    for (net, kv), segs in sorted(at_via.items()):
+        lays = {s_[0] for s_ in segs}
+        if len(segs) != 2 or len(lays) != 2:
+            continue
+        (l1, d1, L1), (l2, d2, L2) = segs
+        if d1[0] * d2[0] + d1[1] * d2[1] > math.cos(math.radians(45)) and min(L1, L2) < 3.0 and inwin(kv):
+            res['hairpins'].append(dict(net=names[net], at=kv, legs=(round(L1, 3), round(L2, 3))))
     ends_on = defaultdict(set)                  # (net, frozenset(ends)) -> layers with a chain between them
     for net, L, segs, nodes in CH:
         ends_on[(net, frozenset((nodes[0], nodes[-1])))].add(L)
@@ -317,14 +337,14 @@ def main():
           f"buses {r['bus']['buses']} (uneven {r['bus']['buses_uneven']}, pitch spread max {r['bus']['spread_max']} mm, "
           f"mean {r['bus']['spread_mean']}), wiggles {r['bus']['wiggles']} ({r['bus']['wiggles_in_bus']} in buses)")
     print(f"{a[0]}: stairs {len(r['stairs'])} (segments {sum(x['n'] for x in r['stairs'])}), "
-          f"z-jogs {len(r['zjogs'])}, short hops {len(r['hops'])} (free on other layer "
+          f"z-jogs {len(r['zjogs'])}, hairpins {len(r['hairpins'])}, short hops {len(r['hops'])} (free on other layer "
           f"{sum(x['free_on_other'] for x in r['hops'])}), detours {len(r['detours'])}")
     if '--list' in a:
         for x in r['viapad']:
             print('viapad', x)
         for x in r['wiggles']:
             print('wiggle', names_of(P, x))
-        for kk in ('stairs', 'zjogs', 'hops', 'detours'):
+        for kk in ('stairs', 'zjogs', 'hops', 'detours', 'hairpins'):
             for x in r[kk]:
                 print(kk, {q: v for q, v in x.items() if q not in ('bbox', 'alt')})
     if '--json' in a:

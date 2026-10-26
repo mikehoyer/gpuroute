@@ -243,13 +243,52 @@ class Cleaner:
                     if any((li, cells[t]) in pin for t in range(ia + 1, ib)):
                         continue
                     pa, pb = cells[ia], cells[ib]
-                    for variant in (0, 1):
-                        seg = [j * nx + i for (i, j) in self.R.octi_cells((pa % nx, pa // nx), (pb % nx, pb // nx), variant)]
+                    # 2-segment octilinear paths first, then 3-segment ones (straight / diagonal / straight with the
+                    # diagonal at a few positions, diagonal / straight / diagonal): 25 Oct, a staircase hugging a
+                    # round via clearance often has no legal 2-segment replacement but a 3-segment one a little off
+                    for seg in self.octi_candidates(pa, pb):
                         new = cells[:ia + 1] + seg + cells[ib + 1:]
                         # only edits that remove bends (else destair / chamfer can trade pieces forever)
                         if len(pieces(new, nx)) < len(P) and self.contiguous(new) and self.legal(net, s, seg):
                             yield new
             q = max(r, q + 1)
+
+    def octi_candidates(self, pa, pb):
+        """Cell lists from pa (exclusive) to pb (inclusive): the two 2-segment octilinear paths, then 3-segment
+        straight-diagonal-straight paths (diagonal at 1/4, 1/2, 3/4 of the straight run) and diagonal-straight-diagonal
+        paths (diagonal split 1/2 and at the ends' 1/4)."""
+        nx = self.nx
+        x0, y0, x1, y1 = pa % nx, pa // nx, pb % nx, pb // nx
+        dx, dy = x1 - x0, y1 - y0
+        sx, sy = (dx > 0) - (dx < 0), (dy > 0) - (dy < 0)
+        m = min(abs(dx), abs(dy))
+        r = max(abs(dx), abs(dy)) - m
+        st = (sx, 0) if abs(dx) > abs(dy) else (0, sy)
+        dg = (sx, sy)
+        seqs = [[(dg, m), (st, r)], [(st, r), (dg, m)]]
+        if r >= 2 and m >= 1:
+            for f in (0.5, 0.25, 0.75):
+                a = int(round(r * f))
+                if 0 < a < r:
+                    seqs.append([(st, a), (dg, m), (st, r - a)])
+        if m >= 2 and r >= 1:
+            for f in (0.5, 0.25, 0.75):
+                a = int(round(m * f))
+                if 0 < a < m:
+                    seqs.append([(dg, a), (st, r), (dg, m - a)])
+        out, seen = [], set()
+        for sq in seqs:
+            i, j, c = x0, y0, []
+            for (u, v), n in sq:
+                for _ in range(n):
+                    i += u
+                    j += v
+                    c.append(j * nx + i)
+            t = tuple(c)
+            if c and t not in seen:
+                seen.add(t)
+                out.append(c)
+        return out
 
     # ------------------------------------------------------------------ per net
     def clean_net(self, net, jog_cells, cmax, stair_cells=3):
@@ -497,16 +536,52 @@ def space_buses(router, nets, overlap_mm=3.0, gap_mm=1.0, min_piece_mm=1.0, max_
             na, nb = P.nets[a[0]], P.nets[b[0]]
             need.append((na['track_width'] + nb['track_width']) / 2 + float(P.cmat[na['cclass'], nb['cclass']]))
         from .model import MARGIN
-        pitch_steps = int(math.ceil((max(need) + MARGIN) / unit - 1e-6))     # the count maps' legality margin
+        # evenness is judged on the edge gaps (25 Oct, hand routing: tracks of different widths sit at different
+        # centre pitches); offsets are in lattice units of `unit` mm
+        ws = [P.nets[it[0]]['track_width'] for it in grp]
+        half = [(ws[i] + ws[i + 1]) / 2 for i in range(len(grp) - 1)]
+        gmin = max(nd - hw for nd, hw in zip(need, half)) + MARGIN          # smallest legal uniform edge gap (mm)
         offs = [it[4] for it in grp]
-        spread0 = max(offs[i + 1] - offs[i] for i in range(len(offs) - 1)) - min(
-            offs[i + 1] - offs[i] for i in range(len(offs) - 1))
-        if spread0 <= 0:
+
+        def gaps_of(o):
+            return [(o[i + 1] - o[i]) * unit - half[i] for i in range(len(o) - 1)]
+
+        def place(o0, gap, start, sign):
+            """Offsets from member `start` at o0 outwards (sign +1 up the list, -1 down) at edge gap `gap`."""
+            out_ = {start: o0}
+            i = start
+            while 0 <= i + sign < len(grp):
+                j = i + sign
+                hw = half[min(i, j)]
+                out_[j] = out_[i] + sign * int(round((hw + gap) / unit))
+                i = j
+            return out_
+        g0 = gaps_of(offs)
+        spread0 = max(g0) - min(g0)
+        if spread0 <= 0.051:
             continue
         old = {n: [np.array(p, np.int64) for p in R.routes[n]] for n in nets_g}
         best = None
+        targets = []
+        # (a) compact to the smallest legal gap, anchored on each member
+        gc = math.ceil(gmin / unit - 1e-6) * unit
         for anchor in range(len(grp)):
-            tgt = [offs[anchor] + (i - anchor) * pitch_steps for i in range(len(grp))]
+            t_ = place(offs[anchor], gc, anchor, +1)
+            t_.update(place(offs[anchor], gc, anchor, -1))
+            targets.append((anchor, [t_[i] for i in range(len(grp))]))
+        # (b) the outer members stay, the inner ones are spread evenly between them (no compaction)
+        if len(grp) >= 3:
+            span = (offs[-1] - offs[0]) * unit - sum(half)
+            ge = span / (len(grp) - 1)
+            if ge >= gmin - 1e-9:
+                t_ = [offs[0]]
+                acc = offs[0] * unit
+                for i in range(len(grp) - 1):
+                    acc += half[i] + ge
+                    t_.append(int(round(acc / unit)))
+                t_[-1] = offs[-1]
+                targets.append((0, t_))
+        for anchor, tgt in targets:
             ok_moves = 0
             # members closest to the anchor first when compressing, farthest first when spreading
             order = sorted(range(len(grp)), key=lambda i: (abs(i - anchor) * (1 if abs(tgt[i] - offs[anchor]) <
@@ -561,7 +636,7 @@ def space_buses(router, nets, overlap_mm=3.0, gap_mm=1.0, min_piece_mm=1.0, max_
                 ok_moves += 1
                 grp = grp[:i] + [(net, pi, a, q, offs_i) + grp[i][5:]] + grp[i + 1:]
             new_offs = [it[4] for it in grp]
-            gaps = [new_offs[i + 1] - new_offs[i] for i in range(len(new_offs) - 1)]
+            gaps = gaps_of(new_offs)
             spread = max(gaps) - min(gaps)
             if ok_moves and R.pour_ok() and min(gaps) > 0:
                 if best is None or (spread, anchor) < (best[0], best[1]):
