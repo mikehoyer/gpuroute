@@ -506,3 +506,18 @@ bans / per-kind acceptance (`repath_ban`, `repath_accept='kinds'`, off): no gain
 only from free states), so the next step pays b45 / b90 from it and a turn >= 135 degrees is impossible; no new
 states (the GPU tile's shared memory stays ns x 9). parity_dir with via_head: 0 failures (tests/run_tests.sh
 parity_dir_vhead); determinism, devices (byte-identical on both GPUs, now with via_head) and owner_case pass.
+
+it5 (26 Oct, real carrier): master d59dfe4 + via_head regenerated on a scratch copy, then installed:
+real board d8937a8d -> 840f5336 (twice the same bytes; DRC 0/0/0; via-to-pad gate 0). Board-level hand-routing
+penalty (same weights, from the KiCad file) 302.4 -> 269.8: hairpins 5 -> 0, short hops 12 -> 10, worst bus spread
+1.15 -> 0.62 mm, signal vias 119 -> 111, length 1610.8 -> 1605.0 mm; worse: staircase segments 49 -> 56, z-jogs 22 -> 24.
+Fixes on the way: (1) return vias (physroute.add_return_vias) now try rings out to return_via_max (1.0 mm) when none
+within return_via_gap (0.5) has room (a far return via beats none; `far` count in the log); the carrier's PPS via at
+(177.70, 105.00) still has none within 1 mm (F.Cu bus above, U10 below: every ring cell blocked by routed copper) -
+sign-off S7 'fast nets' FAIL (the old board had one at 0.65 mm = WARN): needs a route-time return-via site
+reservation (open). (2) physics sidecar `via_pad_exempt` [{pos, min_gap, reason}]: owner-approved vias (the carrier's
+two GPS fence vias in the can, 0.240 / 0.244 mm) are listed by sign-off / route_quality as approved exemptions
+instead of failures; one position, one floor each. (3) route_pcb's canonical fill moved to a child process: in the
+routing process two load-fill-save rounds were not a fixed point (two identical routes, digest b43dbe6e, saved
+different fills: d0ed620f vs 1979b859); a fresh process reaches it in one round. (4) bench_hand --save-ckpt /
+--resume-from (post-route experiments from the smoothed routes); BusSpacer counts why a shift is impossible.
