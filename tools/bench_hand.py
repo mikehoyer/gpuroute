@@ -105,6 +105,10 @@ def main():
     ap.add_argument('--extra', default='')
     ap.add_argument('--gpuroute', default=REPO, help='gpuroute tree to route with (default: this one)')
     ap.add_argument('--reuse', action='store_true', help='re-measure the solutions of an earlier run of this tag')
+    ap.add_argument('--save-ckpt', action='store_true', help='also write each board\'s smoothed routes checkpoint '
+                    '(<tmp>/gpuroute-hand-TAG/NAME.npz) for --resume-from')
+    ap.add_argument('--resume-from', help='TAG of a --save-ckpt run: start from its checkpoints (post-route passes only, '
+                    'its hist_inc); for quick experiments on the post-route passes')
     a = ap.parse_args()
     from gpuroute.devices import devices
     devs, why = devices()
@@ -120,11 +124,18 @@ def main():
             dev = free.pop(0)
         try:
             t0 = time.time()
+            if a.resume_from:
+                src = os.path.join(tempfile.gettempdir(), f'gpuroute-hand-{a.resume_from}')
+                hists = (json.load(open(os.path.join(REPO, 'tests', 'metrics', f'hand_{a.resume_from}.json')))
+                         ['boards'][name]['hist'],)
             for h in (() if a.reuse and os.path.exists(os.path.join(out, f'{name}.json')) else hists):
                 sol = os.path.join(out, f'{name}.json')
+                ck = (['--save-routes', os.path.join(out, f'{name}.npz')] if a.save_ckpt else []) + \
+                    (['--resume', os.path.join(src, f'{name}.npz')] if a.resume_from else [])
                 cmd = (['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=40G', '-E', f'HIP_VISIBLE_DEVICES={dev}',
                         'nice', sys.executable, '-m', 'gpuroute.route', prob, sol, '--backend', 'hip', '--param',
-                        f'hist_inc={h}'] + sum((['--pour-net', p] for p in pours), []) + CARRIER.split() + a.extra.split())
+                        f'hist_inc={h}'] + sum((['--pour-net', p] for p in pours), []) + CARRIER.split() + a.extra.split()
+                       + ck)
                 r = subprocess.run(cmd, cwd=a.gpuroute, capture_output=True, text=True)
                 open(os.path.join(out, f'{name}.log'), 'w').write(r.stdout + r.stderr)
                 if r.returncode == 0:
