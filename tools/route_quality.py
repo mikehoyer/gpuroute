@@ -307,7 +307,7 @@ def extra_metrics(P, win=None):
     outer = (P['layers'][0]['name'], P['layers'][-1]['name'])
     vias = [dict(pos=v['pos'], diameter=v['diameter'], layers=[L for L in v['layers'] if L in outer],
                  locked=v.get('locked')) for v in P['vias'] if inwin(v['pos'])]
-    vp = [x for x in viapad.violations(P, vias) if not x[3]]
+    vp = [x for x in viapad.violations(P, vias) if not x[3] and viapad.exempt(P, vias[x[0]]['pos'], x[2]) is None]
     pad = P['pads']
     vp_list = [dict(pad=f"{pad[k]['ref']}.{pad[k]['num']}", net=names.get(pad[k]['net'], ''), d=d,
                     at=vias[vi]['pos'], fixed=bool(vias[vi]['locked'])) for (vi, k, d, _) in vp]

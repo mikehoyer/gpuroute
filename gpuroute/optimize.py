@@ -426,11 +426,13 @@ class BusSpacer(Cleaner):
         nx = self.nx
         P = pieces(cells, nx)
         if q < 1 or q + 1 >= len(P):
+            self.why['bus shift: end piece'] += 1
             return None
         kA, aA, _ = P[q - 1]
         kq, aq, bq = P[q]
         kB, _, bB = P[q + 1]
         if kA in (kq, REV[kq]) or kB in (kq, REV[kq]):
+            self.why['bus shift: collinear neighbour'] += 1
             return None
         nxv, nyv = self.SHIFTV[kq]
         S = (cells[aq] % nx + d * nxv, cells[aq] // nx + d * nyv)
@@ -439,11 +441,13 @@ class BusSpacer(Cleaner):
         X1 = _line_meet(A, kA, S, kq, +1)
         X2 = _line_meet(B, kB, S, kq, -1)
         if X1 is None or X2 is None:
+            self.why['bus shift: neighbour too short / off grid'] += 1
             return None
         from .router import DI, DJ
         # X2 must lie ahead of X1 along kq
         along = (X2[0] - X1[0]) * DI[kq] + (X2[1] - X1[1]) * DJ[kq]
         if along < 1:
+            self.why['bus shift: piece vanishes'] += 1
             return None
         seg = []
         for (p0, p1) in ((A, X1), (X1, X2), (X2, B)):

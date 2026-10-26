@@ -438,7 +438,7 @@ def add_return_vias(prob_d, sol, log=print):
         a = ph.net(n['name'])
         if a.get('pair') in nid:
             partner[n['id']] = nid[a['pair']]
-    added, needed, failed, fails = 0, 0, 0, []
+    added, needed, failed, fails, far = 0, 0, 0, [], 0
     todo = []
     for v in sorted(allv, key=lambda v: (v['net'], v['pos'])):
         n = v['net']
@@ -481,10 +481,16 @@ def add_return_vias(prob_d, sol, log=print):
                 L_ = math.hypot(dx, dy)
                 if L_ > 1e-6:
                     away = (dx / L_, dy / L_)
-        got = 0
+        got, got_near = 0, 0
         cl = LG.clear(rnet, n, False)
-        for gap in np.arange(max(cl, 0.15), D['return_via_gap'] + 1e-9, 0.05):
+        # 26 Oct: rings out to return_via_gap first; when none of them has room, on out to return_via_max (S7's absolute
+        # limit) unless a reference via is already that close - a far return via beats none (PPS on the carrier)
+        near_max = sum(1 for g in ref_vias if math.dist(g['pos'], v['pos']) - g['diameter'] / 2 - v['diameter'] / 2
+                       <= D['return_via_max'] + 1e-6)
+        for gap in np.arange(max(cl, 0.15), D['return_via_max'] + 1e-9, 0.05):
             if have + got >= need:
+                break
+            if gap > D['return_via_gap'] + 1e-9 and near_max + got >= need:
                 break
             rho = v['diameter'] / 2 + rv_d / 2 + gap
             angs = [a for a in range(0, 360, 15)]
@@ -503,13 +509,18 @@ def add_return_vias(prob_d, sol, log=print):
                     LG.add_via(rnet, pos, rv_d, rv_h)
                     ref_vias.append(dict(net=rnet, pos=pos, diameter=rv_d, drill=rv_h))
                     got += 1
+                    got_near += gap <= D['return_via_gap'] + 1e-9
                     added += 1
-        if have + got < need:
+        if have + got_near >= need:
+            continue
+        if near_max + got >= need:
+            far += 1
+        else:
             failed += 1
             fails.append(f"{P.nets[n]['name']} ({v['pos'][0]:.2f}, {v['pos'][1]:.2f}): {have + got} of {need}")
     log(f'physics: return vias: {needed} reference-changing signal vias, {added} GND vias added, {failed} without '
-        f'one within {D["return_via_gap"]} mm')
-    return dict(added=added, needed=needed, failed=failed, fails=fails)
+        f'one within {D["return_via_gap"]} mm' + (f' ({far} only within {D["return_via_max"]} mm)' if far else ''))
+    return dict(added=added, needed=needed, failed=failed, fails=fails, far=far)
 
 
 def expand_via_arrays(prob_d, sol, log=print):

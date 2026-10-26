@@ -66,6 +66,17 @@ def violations(prob_d, vias, gap=None):
     return out
 
 
+def exempt(prob_d, vpos, d_edge):
+    """26 Oct 2026: the reason when a via is on the owner-approved exemption list (physics sidecar 'via_pad_exempt':
+    [{"pos": [x, y], "min_gap": mm, "reason": "..."}], board mm), it sits within 0.02 mm of the listed position and its
+    copper edge is still >= min_gap from the pad; else None. Narrow on purpose: one listed via, one floor."""
+    for e in (prob_d.get('physics') or {}).get('via_pad_exempt', []):
+        if abs(vpos[0] - e['pos'][0]) <= 0.02 and abs(vpos[1] - e['pos'][1]) <= 0.02 and \
+                d_edge >= float(e.get('min_gap', 0.0)) - 1e-6:
+            return e.get('reason', 'exempt')
+    return None
+
+
 def block_mask(grid, prob_d, rv, gap):
     """[ny, nx] bool: via centres (radius rv) whose copper edge would be closer than gap to an SMD pad (any net)."""
     m = np.zeros((grid.ny, grid.nx), bool)

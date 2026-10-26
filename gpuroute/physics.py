@@ -157,7 +157,7 @@ def merge(prob_d, sidecar=None, stackup=None):
                 d['src'] = 'sidecar'
         ph['parts'] = copy.deepcopy(sidecar.get('parts', {}))
         ph['loops'] = copy.deepcopy(sidecar.get('loops', []))
-        for k in ('notes',):
+        for k in ('notes', 'via_pad_exempt'):
             if k in sidecar:
                 ph[k] = sidecar[k]
     return ph

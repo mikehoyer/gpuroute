@@ -1383,13 +1383,18 @@ def check_dfm(B, R, log):
     gap = gap_of(B.d)
     vv = [dict(pos=v['pos'], diameter=v['d'], layers=[L for L in v['layers'] if L in B.outer]) for v in B.vias]
     wick = [x for x in violations(B.d, vv, gap) if not x[3]]
-    det = []
+    from .viapad import exempt as vp_exempt
+    exm = [(x, vp_exempt(B.d, B.vias[x[0]]['pos'], x[2])) for x in wick]
+    wick = [x for x, why in exm if why is None]
+    det = [f"exempt: {B.d['pads'][x[1]]['ref']}.{B.d['pads'][x[1]]['num']} via ({B.vias[x[0]]['pos'][0]:.2f}, "
+           f"{B.vias[x[0]]['pos'][1]:.2f}) {x[2]:.3f} mm - {why}" for x, why in exm if why is not None]
     for (vi, k, d, _) in sorted(wick, key=lambda x: x[2]):
         v, p = B.vias[vi], B.d['pads'][k]
         det.append(f"{p['ref']}.{p['num']} {B.net_name.get(v['net'], '')} via ({v['pos'][0]:.2f}, {v['pos'][1]:.2f}) "
                    f"{d:.3f} mm{'' if v['routed'] else ' (fixed)'}")
     R.add('dfm', 'via-to-pad wicking (via copper to SMD pad copper, own net too)', 'FAIL' if wick else 'PASS',
-          f"{len(wick)} vias under {gap} mm ({sum(1 for x in wick if B.vias[x[0]]['routed'])} routed)",
+          f"{len(wick)} vias under {gap} mm ({sum(1 for x in wick if B.vias[x[0]]['routed'])} routed)"
+          + (f", {len(exm) - len(wick)} approved exemption(s)" if len(exm) > len(wick) else ''),
           f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66)', det)
     # M9 copper balance
     h = 0.2

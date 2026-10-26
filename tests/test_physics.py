@@ -142,17 +142,26 @@ def main():
     ok(r and r[0]['status'] == 'PASS', f"return via check passes after the pass: {r[0]['value'] if r else None}")
     r = rows(R2, 'trace width vs current', '/PWR')
     ok(r and r[0]['status'] == 'PASS', f"1.0 mm at 2 A passes: {r[0]['value'] if r else None}")
-    # a via that the fixed copper makes impossible is reported, not forced
+    # a ring of fixed copper closes 0.15 .. 0.5 mm (pad edge) around the via: the return via goes further out
     d3 = board()
     for k in range(24):
         ang = math.radians(15 * k)
-        d3['pads'].append(dict(ref='X', num=str(k), net=4, pos=[20 + 0.95 * math.cos(ang), 10 + 0.95 * math.sin(ang)],
-                               layers=['F.Cu'], shape=dict(pts=[[20 + 0.95 * math.cos(ang), 10 + 0.95 * math.sin(ang)]],
+        d3['pads'].append(dict(ref='X', num=str(k), net=4, pos=[20 + 0.85 * math.cos(ang), 10 + 0.85 * math.sin(ang)],
+                               layers=['F.Cu'], shape=dict(pts=[[20 + 0.85 * math.cos(ang), 10 + 0.85 * math.sin(ang)]],
                                                           r=0.15), shapes=None, hole=None, plated=False, zone_conn=-1,
                                spoke_angle=0, kind='smd', local_clearance=0.0, mask_margin=0.05, fp_value=''))
     sol3 = dict(tracks=[], vias=[])
     st3 = physroute.add_return_vias(d3, sol3, log=lambda s: None)
-    ok(st3['added'] == 0 and st3['failed'] == 1, f'blocked return via reported ({st3["fails"]})')
+    g3 = math.dist(sol3['vias'][0]['pos'], (20.0, 10.0)) - 0.6 if sol3['vias'] else None
+    ok(st3['added'] == 1 and st3['failed'] == 0 and st3['far'] == 1 and 0.5 < g3 <= 1.0 + 1e-6,
+       f'no room within 0.5 mm: one return via out to return_via_max instead of none ({g3})')
+    for k in range(24):      # a second ring closes the 0.5 .. 1.0 band too
+        ang = math.radians(15 * k)
+        d3['pads'].append(dict(d3['pads'][-1], num=str(100 + k), pos=[20 + 1.45 * math.cos(ang), 10 + 1.45 * math.sin(ang)],
+                               shape=dict(pts=[[20 + 1.45 * math.cos(ang), 10 + 1.45 * math.sin(ang)]], r=0.15)))
+    sol3 = dict(tracks=[], vias=[])
+    st3 = physroute.add_return_vias(d3, sol3, log=lambda s: None)
+    ok(st3['added'] == 0 and st3['failed'] == 1, f'blocked return via reported, not forced ({st3["fails"]})')
 
     # ---------------------------------------------------------------- router cost profiles
     from gpuroute.core import CpuCore
