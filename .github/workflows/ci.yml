@@ -37,3 +37,4 @@ jobs:
           python3 tests/test_placecheck.py
           python3 tests/test_placer.py
           python3 tests/test_kicad_parsers.py
+          python3 tests/test_pcb_regressions.py

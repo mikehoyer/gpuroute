@@ -2510,18 +2510,28 @@ class PolishCore:
                     print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), 0,
                           round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=plog, flush=True)
             return
-        exp = 0
-        for j in jobs:
+        via_c, wch_c = router.pol_via_cost(), router.pol_wchange()
+        def _one(j):
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
             t0 = time.perf_counter()
-            j.path, j.cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, router.pol_via_cost(),
-                                                    router.pol_wchange(),
-                                                    g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
-                                                    j.smask, j.tmask, float(j.pres), via_head=p.via_head)
+            path, cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, via_c, wch_c,
+                                                g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
+                                                j.smask, j.tmask, float(j.pres), via_head=p.via_head)
+            j.path, j.cost = path, cost
+            return e, time.perf_counter() - t0
+
+        if len(jobs) > 1 and getattr(self.cpu, 'threads', 1) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(len(jobs), self.cpu.threads)) as ex:
+                res = list(ex.map(_one, jobs))
+        else:
+            res = [_one(j) for j in jobs]
+        exp = 0
+        for j, (e, dt) in zip(jobs, res):
             exp += e
             if plog:
                 i0, j0, i1, j1 = j.roi
                 print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), e,
-                      round((time.perf_counter() - t0) * 1e3, 1), len(j.path), file=plog, flush=True)
+                      round(dt * 1e3, 1), len(j.path), file=plog, flush=True)
         router.stats['expanded'] += exp

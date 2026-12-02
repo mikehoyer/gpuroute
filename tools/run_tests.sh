@@ -31,6 +31,7 @@ run() {
 
 run rules_doc python3 tools/rules_doc.py --check
 run kicad_parsers python3 tests/test_kicad_parsers.py
+run pcb_regressions python3 tests/test_pcb_regressions.py
 run capsule python3 tests/test_capsule.py
 run stamp python3 tests/test_stamp.py
 run model_native python3 tests/test_model_native.py

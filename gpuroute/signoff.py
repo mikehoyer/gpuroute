@@ -41,7 +41,7 @@ class Board:
         self.vias = []            # dict(net, pos, d, drill, layers, routed)
         for t in prob_d['tracks']:
             self.tracks.append(dict(net=t['net'], layer=t['layer'], a=tuple(t['a']), b=tuple(t['b']), w=t['width'],
-                                    routed=False))
+                                    routed=False, physics=t.get('physics')))
         for v in prob_d['vias']:
             if v.get('layers'):
                 vlays = list(v['layers'])
@@ -55,7 +55,7 @@ class Board:
         if sol:
             for t in sol['tracks']:
                 self.tracks.append(dict(net=self.net_id[t['net_name']], layer=t['layer'], a=tuple(t['a']),
-                                        b=tuple(t['b']), w=t['width'], routed=True))
+                                        b=tuple(t['b']), w=t['width'], routed=True, physics=t.get('physics')))
             for v in sol['vias']:
                 span = v.get('span') or [self.layers[0], self.layers[-1]]
                 i0, i1 = self.layers.index(span[0]), self.layers.index(span[-1])
@@ -234,10 +234,34 @@ def check_current(B, R, ir_pitch, backend, log):
         tr = [t for t in B.tracks if t['net'] == n]
         if not tr:
             continue
+        nvs = [v for v in B.vias if v['net'] == n]
+        v_boxes = []
+        if len(nvs) >= 2:
+            for cl in cluster_points([v['pos'] for v in nvs], 1.5):
+                if len(cl) >= 2:
+                    xs = [nvs[i]['pos'][0] for i in cl]
+                    ys = [nvs[i]['pos'][1] for i in cl]
+                    pad = max(nvs[i]['d'] for i in cl) / 2.0 + 0.05
+                    min_d = min(nvs[i]['d'] for i in cl)
+                    v_boxes.append((min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad, min_d))
+
+        def _is_via_array_tie(t):
+            if t.get('physics') == 'array':
+                return True
+            if not v_boxes or seg_len(t) > 1.5:
+                return False
+            ax, ay = t['a']
+            bx, by = t['b']
+            for x0, y0, x1, y1, min_d in v_boxes:
+                if (x0 <= ax <= x1 and y0 <= ay <= y1 and x0 <= bx <= x1 and y0 <= by <= y1
+                        and t['w'] + 1e-6 >= min_d):
+                    return True
+            return False
+
         bad, necks = [], []
         for t in tr:
             req = ph.width_req(name, t['layer'])
-            if t['w'] + 1e-6 >= req or B.in_own_fill(t):
+            if t['w'] + 1e-6 >= req or B.in_own_fill(t) or _is_via_array_tie(t):
                 continue
             L = seg_len(t)
             if neck_len_ok(B, t, D['neck_max_mm']):

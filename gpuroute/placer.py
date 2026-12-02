@@ -548,6 +548,10 @@ class Placer:
                     if lab > 0 and same.any():
                         px, py, ii, jj = px[same], py[same], ii[same], jj[same]
                     near = (px - fp['pos'][0]) ** 2 + (py - fp['pos'][1]) ** 2 <= max_move ** 2
+                    if r in dec:
+                        # High-frequency decoupling caps assigned by decap_owners() may travel across the board to
+                        # reach their IC power pin (PL-DECAP-1).
+                        near |= (px - tx) ** 2 + (py - ty) ** 2 <= max_move ** 2
                     if not near.any():
                         continue
                     px, py, ii, jj = px[near], py[near], ii[near], jj[near]

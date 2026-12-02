@@ -703,6 +703,18 @@ class Fanout:
         K = 1
         while K < 4 and K / (opt["pad"] + (K - 1) * self.neck_w + K * s_) < 1.25 * dens:
             K += 1
+        # If two consecutive via-pins have surface-escape pins between them and sit too close for those
+        # surface traces to pass between their via pads on the same tier, stagger them across >= 2 tiers.
+        if K < 2:
+            pos_in_row = {p_idx: idx for idx, p_idx in enumerate(row['pads'])}
+            for ka, kb in zip(ks, ks[1:]):
+                m = pos_in_row[kb] - pos_in_row[ka] - 1
+                if m > 0:
+                    c2c = (pos_in_row[kb] - pos_in_row[ka]) * row['pitch']
+                    need_c2c = opt['pad'] + m * self.neck_w + (m + 1) * (s_ + 0.015)
+                    if c2c < need_c2c:
+                        K = 2
+                        break
         step = opt['pad'] + s_ + 0.05
         return {k: (i % K) * step for i, k in enumerate(ks)}
 

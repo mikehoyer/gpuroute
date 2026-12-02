@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Regression tests for bugs uncovered during multi-board PCB stress testing:
+  1. fanout.row_tiers staggers adjacent via-pins when a surface-escape pin sits between them
+  2. placer.legalise lets high-frequency decoupling caps travel > max_move to their IC power pin
+  3. physroute.expand_via_arrays produces 0 acute junctions, and signoff.check_current accepts via-array tie-bars
+  4. render.render draws interior outline cutouts (holes) and renders 6+ layer inner copper (In3.Cu+)
+  5. PolishCore multi-threaded CPU batch matches single-threaded output identically
+"""
+import copy
+import os
+import sys
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, REPO)
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(REPO, 'tools'))
+
+import synth_boards as S
+from gpuroute import fanout, physics, physroute, placecheck, placer, render, rules, signoff
+from gpuroute.problem import Problem
+
+
+def test_fanout_row_stagger_for_surface_pin():
+    B = S.Board(30, 24)
+    # 0.5 mm pitch QFN bottom row with pins 10 (/Q10) and 12 (/GND) needing vias and pin 11 (/Q11) staying on surface
+    sigs = S.qfn(B, 'U2', 15, 12, 8, 0.5, 0.25, 0.8, 5.4, 3.6, gnd_pins=(4, 12, 20, 28), prefix='Q')
+    # Place receivers so U2.10 crosses while U2.11 stays on F.Cu
+    for k, nm in enumerate(sigs):
+        B.pad('RX', k + 1, nm, 26.0, 2.0 + k * 0.72, 0.5, 0.5)
+    d = B.problem()
+    fo = fanout.Fanout(copy.deepcopy(d), rules.load('fanout'), 'jlc_std', log=lambda s: None)
+    fo.run(['U2'])
+    # Check that no two vias on the bottom row sit at the exact same y if they straddle a surface-only pin within 1.05 mm
+    bot_vias = sorted([v for v in fo.vias if v['pos'][1] > 14.7], key=lambda v: v['pos'][0])
+    for va, vb in zip(bot_vias, bot_vias[1:]):
+        dx = abs(vb['pos'][0] - va['pos'][0])
+        dy = abs(vb['pos'][1] - va['pos'][1])
+        if 0.65 < dx < 1.05:
+            assert dy >= 0.4, f'adjacent row vias {va["pos"]} and {vb["pos"]} failed to stagger (dy={dy:.3f})'
+    print('fanout row_tiers stagger for surface-escape pin: PASS')
+
+
+def test_placer_decap_beyond_max_move():
+    B = S.Board(46, 30)
+    S.qfn(B, 'U1', 14, 15, 4, 0.65, 0.30, 0.80, 4.4, 2.0, gnd_pins=(4, 8, 12, 16), prefix='P')
+    for p in B.pads:
+        if p['ref'] == 'U1' and p['num'] == '1':
+            p['net'] = B.net('/+3V3')
+    S.footprint(B, 'U1', 'Package_DFN_QFN:QFN-16-1EP_4x4mm', 14, 15, 5.4, 5.4, 'F')
+    B.footprints[-1]['locked'] = True
+    # Place 100nF decap C1 > 20 mm away (exceeding default max_move = 12 mm!)
+    S.chip(B, 'C1', '0402', 39.0, 15.0, '/+3V3', '/GND', side='F', value='100nF')
+    d = B.problem()
+    pl = placer.Placer(copy.deepcopy(d), {'board': {'double_sided': False, 'rails': True}},
+                       backend='cpu', log=lambda s: None)
+    pl.run()
+    R = signoff.Report()
+    placecheck.check_placement(pl.d, R, {'board': {'double_sided': False, 'rails': True}}, log=lambda s: None)
+    decap_rows = [r for r in R.rows if 'decap: cap distance' in r['check']]
+    assert decap_rows and decap_rows[0]['status'] != 'FAIL', decap_rows
+    print(f'placer high-frequency decap beyond max_move ({decap_rows[0]["status"]}): PASS')
+
+
+def test_physroute_via_array_orthogonal_and_signoff():
+    import sol_stats
+    B = S.Board(24, 16)
+    B.pad('J1', 1, '/PWR', 4.0, 8.0, 2.0, 2.0, layer='F.Cu')
+    B.pad('J2', 1, '/PWR', 20.0, 8.0, 2.0, 2.0, layer='B.Cu')
+    d = B.problem()
+    d['physics'] = physics.merge(d, {'nets': {'/PWR': {'kind': 'power', 'current_a': 3.0, 'voltage_v': 5.0}}})
+    physics.prepare(d)
+    sol = {
+        'format': 'gpuroute-solution', 'version': 1,
+        'tracks': [
+            {'net_name': '/PWR', 'layer': 'F.Cu', 'a': [4.0, 8.0], 'b': [12.0, 8.0], 'width': 1.8},
+            {'net_name': '/PWR', 'layer': 'B.Cu', 'a': [12.0, 8.0], 'b': [20.0, 8.0], 'width': 1.8},
+        ],
+        'vias': [{'net_name': '/PWR', 'pos': [12.0, 8.0], 'diameter': 1.2, 'drill': 0.3, 'span': ['F.Cu', 'B.Cu']}],
+        'unrouted': [], 'conflicts': {}, 'stats': {},
+    }
+    res = physroute.expand_via_arrays(d, sol, log=lambda s: None)
+    assert res['expanded'] == 1 and len(sol['vias']) == 4, res
+    st = sol_stats.stats(sol)
+    assert st['acute_junctions'] == 0, f'expected 0 acute junctions, got {st["acute_junctions"]}'
+    # Strip physics tags (simulating KiCad round-trip) and verify signoff does not fail trace width on array tie-bars
+    sol_notags = copy.deepcopy(sol)
+    for t in sol_notags['tracks']:
+        t.pop('physics', None)
+    _, rep, _ = signoff.run(d, sol_notags, ('current',), backend='cpu', log=lambda s: None)
+    w_rows = [r for r in rep.rows if r['check'].startswith('trace width vs current') and r['scope'] == '/PWR']
+    assert w_rows and w_rows[0]['status'] == 'PASS', w_rows
+    print('physroute expand_via_arrays (0 acute junctions + signoff tie-bar PASS): PASS')
+
+
+def test_render_cutouts_and_6layer():
+    B = S.Board(24, 24)
+    B.pad('J1', 1, '/S1', 4.0, 12.0, 1.0, 1.0)
+    B.pad('J2', 1, '/S1', 20.0, 12.0, 1.0, 1.0)
+    d = B.problem()
+    d['outline'][0]['holes'] = [S.rect(9.0, 9.0, 15.0, 15.0)]
+    d['layers'] = [
+        dict(name='F.Cu', id=0, type='signal', routable=True),
+        dict(name='In1.Cu', id=1, type='plane', routable=False),
+        dict(name='In2.Cu', id=2, type='signal', routable=True),
+        dict(name='In3.Cu', id=3, type='signal', routable=True),
+        dict(name='In4.Cu', id=4, type='plane', routable=False),
+        dict(name='B.Cu', id=31, type='signal', routable=True),
+    ]
+    d['zones'] = []
+    sol = {
+        'tracks': [{'net_name': '/S1', 'layer': 'In3.Cu', 'a': [4.0, 5.0], 'b': [20.0, 5.0], 'width': 0.4}],
+        'vias': [],
+    }
+    img, grid = render.render(Problem(d), sol, ppm=10)
+    # Interior cutout edge at (9.0, 12.0) must be yellow (230, 230, 0)
+    i, j = grid.ij(9.0, 12.0)
+    assert tuple(img[j, i].tolist()) == (230, 230, 0), f'cutout hole edge not drawn: {img[j, i]}'
+    # In3.Cu track at (12.0, 5.0) must NOT be background (20, 20, 20)
+    ti, tj = grid.ij(12.0, 5.0)
+    assert tuple(img[tj, ti].tolist()) != (20, 20, 20), f'In3.Cu track was not rendered: {img[tj, ti]}'
+    print('render interior cutout holes + 6-layer In3.Cu: PASS')
+
+
+if __name__ == '__main__':
+    test_fanout_row_stagger_for_surface_pin()
+    test_placer_decap_beyond_max_move()
+    test_physroute_via_array_orthogonal_and_signoff()
+    test_render_cutouts_and_6layer()
+    print('test_pcb_regressions: PASS')

@@ -585,21 +585,44 @@ def expand_via_arrays(prob_d, sol, log=print):
             out_v.append(dict(net_name=v['net_name'], pos=pos[g], diameter=d1, drill=v['drill'], span=v.get('span'),
                               physics='array'))
         links = [(a_, b_) for a_ in grid for b_ in grid if a_ < b_ and abs(a_[0] - b_[0]) + abs(a_[1] - b_[1]) == 1]
+        center_on_via = any(math.hypot(pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]) <= 1e-6 for g in grid)
         for L in routable:
-            for a_, b_ in links:
-                out_t.append(dict(net_name=v['net_name'], layer=L, a=pos[a_], b=pos[b_], width=d1, physics='array'))
             dirs = ends.get((v['net_name'], L, round(v['pos'][0], 4), round(v['pos'][1], 4)), [])
-            if not dirs:
-                continue
-
-            def worst(g):
-                dx, dy = pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]
-                ln = math.hypot(dx, dy) or 1.0
-                return min(math.degrees(math.acos(max(-1.0, min(1.0, (dx * ux + dy * uy) / ln)))) for ux, uy in dirs)
-            g = max(grid, key=lambda g: (worst(g), -g[1], -g[0]))
-            if math.hypot(pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]) > 1e-9:
-                out_t.append(dict(net_name=v['net_name'], layer=L, a=list(v['pos']), b=pos[g], width=d1,
+            split_link = None
+            spoke_mid = None
+            if dirs and not center_on_via and links:
+                # Connect v['pos'] orthogonally to the best via-array link midpoint (splitting that link) so every
+                # junction is 90/180 degrees with no 45-degree acute corners at the array vias.
+                cands = []
+                for a_, b_ in links:
+                    mid = [round(0.5 * (pos[a_][0] + pos[b_][0]), 4), round(0.5 * (pos[a_][1] + pos[b_][1]), 4)]
+                    dx, dy = mid[0] - v['pos'][0], mid[1] - v['pos'][1]
+                    ln = math.hypot(dx, dy)
+                    if ln > 1e-6:
+                        worst = min(math.degrees(math.acos(max(-1.0, min(1.0, (dx * ux + dy * uy) / ln))))
+                                    for ux, uy in dirs)
+                        cands.append((worst, -ln, (a_, b_), mid))
+                if cands:
+                    cands.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                    _, _, split_link, spoke_mid = cands[0]
+            for a_, b_ in links:
+                if split_link == (a_, b_):
+                    out_t.append(dict(net_name=v['net_name'], layer=L, a=pos[a_], b=spoke_mid, width=d1, physics='array'))
+                    out_t.append(dict(net_name=v['net_name'], layer=L, a=spoke_mid, b=pos[b_], width=d1, physics='array'))
+                else:
+                    out_t.append(dict(net_name=v['net_name'], layer=L, a=pos[a_], b=pos[b_], width=d1, physics='array'))
+            if spoke_mid is not None:
+                out_t.append(dict(net_name=v['net_name'], layer=L, a=list(v['pos']), b=spoke_mid, width=d1,
                                   physics='array'))
+            elif dirs and not center_on_via:
+                def worst(g):
+                    dx, dy = pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]
+                    ln = math.hypot(dx, dy) or 1.0
+                    return min(math.degrees(math.acos(max(-1.0, min(1.0, (dx * ux + dy * uy) / ln)))) for ux, uy in dirs)
+                g = max(grid, key=lambda g: (worst(g), -g[1], -g[0]))
+                if math.hypot(pos[g][0] - v['pos'][0], pos[g][1] - v['pos'][1]) > 1e-9:
+                    out_t.append(dict(net_name=v['net_name'], layer=L, a=list(v['pos']), b=pos[g], width=d1,
+                                      physics='array'))
         n_exp += 1
     sol['vias'] = out_v
     sol['tracks'] += out_t

@@ -18,7 +18,21 @@ from . import geom
 from .grid import Grid
 from .problem import Problem, load_solution
 
-COLORS = {'F.Cu': (200, 52, 52), 'B.Cu': (77, 127, 196), 'In1.Cu': (127, 200, 127), 'In2.Cu': (206, 125, 44)}
+COLORS = {
+    'F.Cu': (200, 52, 52),
+    'B.Cu': (77, 127, 196),
+    'In1.Cu': (127, 200, 127),
+    'In2.Cu': (206, 125, 44),
+    'In3.Cu': (184, 172, 64),
+    'In4.Cu': (158, 102, 196),
+    'In5.Cu': (64, 184, 184),
+    'In6.Cu': (210, 120, 165),
+}
+_EXTRA_COLORS = ((120, 180, 90), (210, 150, 80), (140, 140, 210), (190, 110, 140))
+
+
+def _layer_color(name, idx=0):
+    return COLORS.get(name, _EXTRA_COLORS[idx % len(_EXTRA_COLORS)])
 
 
 def write_png(path, rgb):
@@ -89,6 +103,8 @@ def _hatch_keepouts(img, grid, keepouts, layers=None, period=3, alpha=0.6):
                 continue
             X, Y = grid.coords(i0, j0, i1, j1)
             inside = geom.inside_polygon(X, Y, reg['outer'])
+            for h in reg.get('holes', ()):
+                inside &= ~geom.inside_polygon(X, Y, h)
             hatch = ((np.round(X * 4) + np.round(Y * 4)) % period) == 0
             m = inside & hatch
             sub = img[j0:j1, i0:i1]
@@ -106,19 +122,20 @@ def render(prob, sol, ppm, layer=None, mono=False, box=None):
         return img, grid
     img = np.zeros((grid.ny, grid.nx, 3), dtype=np.float32) + 20
     order = [l for l in reversed(prob.layer_names)]
-    for lay in order:
+    for idx, lay in enumerate(order):
         if layer and lay != layer:
             continue
-        if lay not in COLORS:
-            continue
         m = layer_mask(prob, grid, lay, sol)
-        a = 0.85 if lay in ('F.Cu', 'B.Cu') else 0.35
-        img[m] = img[m] * (1 - a) + np.array(COLORS[lay]) * a
+        a = 0.85 if lay in ('F.Cu', 'B.Cu') else 0.45
+        img[m] = img[m] * (1 - a) + np.array(_layer_color(lay, idx)) * a
     _hatch_keepouts(img, grid, prob.d['keepouts'], period=3, alpha=0.6)
     X, Y = grid.coords(0, 0, grid.nx, grid.ny)
     for reg in prob.d['outline']:
         d = geom.boundary_dist(X, Y, reg['outer'])
         img[d < 1.5 * g] = (230, 230, 0)
+        for h in reg.get('holes', ()):
+            dh = geom.boundary_dist(X, Y, h)
+            img[dh < 1.5 * g] = (230, 230, 0)
     return img.clip(0, 255).astype(np.uint8), grid
 
 
@@ -171,6 +188,9 @@ def side_view(prob, sol, ppm, side, box=None):
     for reg in prob.d['outline']:
         d = geom.boundary_dist(X, Y, reg['outer'])
         img[d < 1.5 * g] = (230, 230, 0)
+        for h in reg.get('holes', ()):
+            dh = geom.boundary_dist(X, Y, h)
+            img[dh < 1.5 * g] = (230, 230, 0)
     img = img.clip(0, 255).astype(np.uint8)
     if me == 'B.Cu':
         img = img[:, ::-1]
