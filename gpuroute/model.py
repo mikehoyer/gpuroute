@@ -75,6 +75,19 @@ def poly_poly_dist(pa, ra, pb, rb):
     return best - ra - rb
 
 
+def _pt_seg_dist(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    if L2 <= 0.0:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / L2
+    if t < 0.0:
+        t = 0.0
+    elif t > 1.0:
+        t = 1.0
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
 def seg_seg(a0, a1, b0, b1):
     def cross(o, p, q):
         return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
@@ -82,10 +95,10 @@ def seg_seg(a0, a1, b0, b1):
     d3, d4 = cross(a0, a1, b0), cross(a0, a1, b1)
     if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 != 0 and d2 != 0 and d3 != 0 and d4 != 0:
         return 0.0
-    return min(float(geom.seg_dist(np.array(a0[0]), np.array(a0[1]), *b0, *b1)),
-               float(geom.seg_dist(np.array(a1[0]), np.array(a1[1]), *b0, *b1)),
-               float(geom.seg_dist(np.array(b0[0]), np.array(b0[1]), *a0, *a1)),
-               float(geom.seg_dist(np.array(b1[0]), np.array(b1[1]), *a0, *a1)))
+    return min(_pt_seg_dist(a0[0], a0[1], b0[0], b0[1], b1[0], b1[1]),
+               _pt_seg_dist(a1[0], a1[1], b0[0], b0[1], b1[0], b1[1]),
+               _pt_seg_dist(b0[0], b0[1], a0[0], a0[1], a1[0], a1[1]),
+               _pt_seg_dist(b1[0], b1[1], a0[0], a0[1], a1[0], a1[1]))
 
 
 class Model:
@@ -157,14 +170,15 @@ class Model:
                 it = items[i]
                 uf.union(i, ('src', it['kind'], it['src']))
             # geometric overlap on a shared layer
+            bboxes = [geom.bbox(items[i]['pts'], items[i]['r']) for i in idx]
             for a_ in range(len(idx)):
                 ia = items[idx[a_]]
-                ba = geom.bbox(ia['pts'], ia['r'])
+                ba = bboxes[a_]
                 for b_ in range(a_ + 1, len(idx)):
                     ib = items[idx[b_]]
                     if ia['layer'] != ib['layer']:
                         continue
-                    bb = geom.bbox(ib['pts'], ib['r'])
+                    bb = bboxes[b_]
                     if ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]:
                         continue
                     if poly_poly_dist(ia['pts'], ia['r'], ib['pts'], ib['r']) <= 1e-6:
@@ -182,7 +196,8 @@ class Model:
                         if L == it['layer']:
                             x, y = it['pos']
                             if geom.inside_polygon(np.array(x), np.array(y), reg['outer']) and \
-                                    not any(geom.inside_polygon(np.array(x), np.array(y), h) for h in reg['holes']):
+                                    not any(geom.inside_polygon(np.array(x), np.array(y), h)
+                                            for h in reg.get('holes', [])):
                                 uf.union(i, ('plane', net))
         self.net_islands = {}                 # net -> list of islands; island = dict(items=[i..], plane=bool)
         for net, idx in by_net.items():
@@ -248,6 +263,15 @@ class Model:
         nrc = len(self.rcs)
         self.own_trk = np.full((nrc, self.nr, G.ny, G.nx), -1, dtype=np.int32)
         self.own_via = np.full((nrc, G.ny, G.nx), -1, dtype=np.int32)
+        if nrc == 0:
+            inside = np.zeros((G.ny, G.nx), bool)
+            for reg in P.d['outline']:
+                _, ins, _ = self.region_dist((0, 0, G.nx, G.ny), reg)
+                inside |= ins
+            self.inside = inside
+            from . import viapad
+            self.via_pad_gap = viapad.gap_of(P.d)
+            return
         cm, cm_pad = P.cmat, P.cmat_pad
         sig = [k[0] for k in self.rcs]
         maxc = float(max(cm.max(), cm_pad.max()))
@@ -320,8 +344,7 @@ class Model:
             merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + R.get('via_edge_clearance', ec) + MARGIN
                                                     + EDGE_GRID), -1)
         self.inside = inside
-        # 25 Oct (owner, solder wicking): no via copper within via_pad_gap of any SMD pad's copper, same net included
-        # (a tented via beside a pad's mask opening loses its tent and wicks the joint; gpuroute/viapad.py)
+        # Solder-wicking prevention: no via copper within via_pad_gap of any SMD pad's copper, same net included
         from . import viapad
         self.via_pad_gap = viapad.gap_of(P.d)
         if self.via_pad_gap > 0:
@@ -421,7 +444,6 @@ class Model:
         G = self.grid
         N = G.nx * G.ny
         self.attach = {}
-        self.cell_island = {}
         for net in self.route_nets:
             lst = []
             for k, isl in enumerate(self.net_islands[net]):

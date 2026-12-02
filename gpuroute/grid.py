@@ -10,6 +10,10 @@ class Grid:
 
     @classmethod
     def around(cls, xmin, ymin, xmax, ymax, g, pad=0.0):
+        if g <= 0:
+            raise ValueError(f'grid pitch g must be > 0 (got {g})')
+        if xmax < xmin or ymax < ymin:
+            raise ValueError(f'invalid bounding box: ({xmin}, {ymin})..({xmax}, {ymax})')
         x0 = math.floor((xmin - pad) / g) * g
         y0 = math.floor((ymin - pad) / g) * g
         nx = int(math.ceil((xmax + pad - x0) / g)) + 1
@@ -18,10 +22,10 @@ class Grid:
 
     def window(self, xmin, ymin, xmax, ymax):
         """Index box (i0, j0, i1, j1) clipped to the grid (half-open) covering the rectangle."""
-        i0 = max(0, int(math.floor((xmin - self.x0) / self.g)))
-        j0 = max(0, int(math.floor((ymin - self.y0) / self.g)))
-        i1 = min(self.nx, int(math.ceil((xmax - self.x0) / self.g)) + 1)
-        j1 = min(self.ny, int(math.ceil((ymax - self.y0) / self.g)) + 1)
+        i0 = max(0, min(self.nx, int(math.floor((xmin - self.x0) / self.g))))
+        j0 = max(0, min(self.ny, int(math.floor((ymin - self.y0) / self.g))))
+        i1 = max(i0, min(self.nx, int(math.ceil((xmax - self.x0) / self.g)) + 1))
+        j1 = max(j0, min(self.ny, int(math.ceil((ymax - self.y0) / self.g)) + 1))
         return i0, j0, i1, j1
 
     def coords(self, i0, j0, i1, j1):

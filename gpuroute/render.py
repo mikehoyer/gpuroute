@@ -22,15 +22,20 @@ COLORS = {'F.Cu': (200, 52, 52), 'B.Cu': (77, 127, 196), 'In1.Cu': (127, 200, 12
 
 
 def write_png(path, rgb):
-    h, w, _ = rgb.shape
-    raw = b''.join(b'\x00' + rgb[y].astype(np.uint8).tobytes() for y in range(h))
+    arr = np.ascontiguousarray(rgb, dtype=np.uint8)
+    h, w, _ = arr.shape
+    rows = np.empty((h, w * 3 + 1), dtype=np.uint8)
+    rows[:, 0] = 0
+    rows[:, 1:] = arr.reshape(h, w * 3)
+    raw = rows.tobytes()
 
     def chunk(t, data):
         c = struct.pack('>I', len(data)) + t + data
         return c + struct.pack('>I', zlib.crc32(t + data) & 0xffffffff)
     png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
     png += chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
-    open(path, 'wb').write(png)
+    with open(path, 'wb') as f:
+        f.write(png)
 
 
 def stamp(mask, grid, pts, r):
@@ -64,11 +69,38 @@ def layer_mask(prob, grid, layer, sol=None, holes=True):
     return m
 
 
-def render(prob, sol, ppm, layer=None, mono=False, box=None):
+def _make_grid(prob, ppm, box):
+    if ppm <= 0:
+        raise ValueError(f'ppm must be > 0 (got {ppm})')
     x0, y0, x1, y1 = box or prob.outline_bbox()
+    if x1 <= x0 or y1 <= y0:
+        raise ValueError(f'invalid render box: ({x0}, {y0})..({x1}, {y1})')
     g = 1.0 / ppm
-    grid = Grid(x0 + g / 2, y0 + g / 2, int(round((x1 - x0) * ppm)), int(round((y1 - y0) * ppm)), g)
+    return Grid(x0 + g / 2, y0 + g / 2, max(1, int(round((x1 - x0) * ppm))), max(1, int(round((y1 - y0) * ppm))), g)
+
+
+def _hatch_keepouts(img, grid, keepouts, layers=None, period=3, alpha=0.6):
+    for k in keepouts:
+        if layers is not None and not any(L in k['layers'] for L in layers):
+            continue
+        for reg in k['outline']:
+            i0, j0, i1, j1 = grid.window(*geom.bbox(reg['outer']))
+            if i1 <= i0 or j1 <= j0:
+                continue
+            X, Y = grid.coords(i0, j0, i1, j1)
+            inside = geom.inside_polygon(X, Y, reg['outer'])
+            hatch = ((np.round(X * 4) + np.round(Y * 4)) % period) == 0
+            m = inside & hatch
+            sub = img[j0:j1, i0:i1]
+            sub[m] = sub[m] * (1.0 - alpha) + np.array([200, 200, 200]) * alpha
+
+
+def render(prob, sol, ppm, layer=None, mono=False, box=None):
+    grid = _make_grid(prob, ppm, box)
+    g = grid.g
     if mono:
+        if not layer:
+            raise ValueError('--mono requires --layer')
         m = layer_mask(prob, grid, layer, sol)
         img = np.where(m[..., None], 0, 255).astype(np.uint8) * np.ones(3, dtype=np.uint8)
         return img, grid
@@ -82,12 +114,8 @@ def render(prob, sol, ppm, layer=None, mono=False, box=None):
         m = layer_mask(prob, grid, lay, sol)
         a = 0.85 if lay in ('F.Cu', 'B.Cu') else 0.35
         img[m] = img[m] * (1 - a) + np.array(COLORS[lay]) * a
+    _hatch_keepouts(img, grid, prob.d['keepouts'], period=3, alpha=0.6)
     X, Y = grid.coords(0, 0, grid.nx, grid.ny)
-    for k in prob.d['keepouts']:
-        for reg in k['outline']:
-            inside = geom.inside_polygon(X, Y, reg['outer'])
-            hatch = ((np.round(X * 4) + np.round(Y * 4)) % 3) == 0
-            img[inside & hatch] = img[inside & hatch] * 0.4 + np.array([200, 200, 200]) * 0.6
     for reg in prob.d['outline']:
         d = geom.boundary_dist(X, Y, reg['outer'])
         img[d < 1.5 * g] = (230, 230, 0)
@@ -97,9 +125,8 @@ def render(prob, sol, ppm, layer=None, mono=False, box=None):
 def side_view(prob, sol, ppm, side, box=None):
     """Review render of one side: (rgb uint8, grid). Colours: routed tracks = layer colour, fixed copper (pads,
     pre-routes) lighter, other routing layer faint, vias white rings, rule areas hatched."""
-    x0, y0, x1, y1 = box or prob.outline_bbox()
-    g = 1.0 / ppm
-    grid = Grid(x0 + g / 2, y0 + g / 2, int(round((x1 - x0) * ppm)), int(round((y1 - y0) * ppm)), g)
+    grid = _make_grid(prob, ppm, box)
+    g = grid.g
     me = 'F.Cu' if side.upper().startswith('F') else 'B.Cu'
     other = 'B.Cu' if me == 'F.Cu' else 'F.Cu'
     img = np.zeros((grid.ny, grid.nx, 3), dtype=np.float32) + 18
@@ -118,21 +145,14 @@ def side_view(prob, sol, ppm, side, box=None):
 
     pads, fixed, routed = masks(other)
     m = pads | fixed | routed
-    img[m] = img[m] * 0.75 + np.array(COLORS[other]) * 0.25
+    img[m] = img[m] * 0.75 + np.array(COLORS.get(other, (120, 120, 180))) * 0.25
     pads, fixed, routed = masks(me)
-    base = np.array(COLORS[me], np.float32)
+    base = np.array(COLORS.get(me, (200, 80, 80)), np.float32)
     light = base * 0.45 + 255 * 0.55
     img[fixed] = img[fixed] * 0.15 + light * 0.85
     img[routed] = img[routed] * 0.1 + base * 0.9
     img[pads] = img[pads] * 0.1 + np.array((214, 180, 90)) * 0.9
-    X, Y = grid.coords(0, 0, grid.nx, grid.ny)
-    for k in prob.d['keepouts']:
-        if me not in k['layers'] and other not in k['layers']:
-            continue
-        for reg in k['outline']:
-            inside = geom.inside_polygon(X, Y, reg['outer'])
-            hatch = ((np.round(X * 4) + np.round(Y * 4)) % 4) == 0
-            img[inside & hatch] = img[inside & hatch] * 0.5 + np.array([200, 200, 200]) * 0.5
+    _hatch_keepouts(img, grid, prob.d['keepouts'], layers=(me, other), period=4, alpha=0.5)
     vias = [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in prob.d['vias']]
     if sol:
         vias += [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in sol['vias']]
@@ -143,10 +163,11 @@ def side_view(prob, sol, ppm, side, box=None):
         stamp(hole, grid, [pos], dr)
     img[ring] = (235, 235, 235)
     img[hole] = (30, 30, 30)
+    hm = np.zeros_like(ring)
     for h in prob.holes():
-        hm = np.zeros_like(ring)
         stamp(hm, grid, h['pts'], h['r'])
-        img[hm] = (30, 30, 30)
+    img[hm] = (30, 30, 30)
+    X, Y = grid.coords(0, 0, grid.nx, grid.ny)
     for reg in prob.d['outline']:
         d = geom.boundary_dist(X, Y, reg['outer'])
         img[d < 1.5 * g] = (230, 230, 0)

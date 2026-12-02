@@ -12,7 +12,8 @@ from collections import Counter
 
 
 def parse(path):
-    txt = open(path).read()
+    with open(path) as f:
+        txt = f.read()
     sections = re.split(r'\n\*\* ', txt)
     out = []
     for sec in sections:
@@ -52,7 +53,9 @@ def main():
     PAIR = ('diff_pair_uncoupled_length_too_long', 'diff_pair_gap_out_of_range', 'skew_out_of_range',
             'length_out_of_range')
     for v in base:
-        if bk[key(v)] > 0 and v['type'] in PAIR:
+        k = key(v)
+        if bk[k] > 0 and v['type'] in PAIR:
+            bk[k] -= 1
             bm[(v['type'], v['msg'])] += 1
     new = []
     for v in left:
@@ -79,7 +82,8 @@ def main():
     for v in unc[:a.show]:
         print(f"  UNCONNECTED: {' | '.join(v['items'])}")
     if a.json:
-        json.dump(dict(summary=res, new_errors=new_err, unconnected=unc), open(a.json, 'w'), indent=1, default=list)
+        with open(a.json, 'w') as f:
+            json.dump(dict(summary=res, new_errors=new_err, unconnected=unc), f, indent=1, default=list)
 
 
 if __name__ == '__main__':

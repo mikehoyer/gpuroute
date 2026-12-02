@@ -406,9 +406,10 @@ class Fanout:
         self._sb = defaultdict(list)
         for it in self.smd_pads:
             x0, y0, x1, y1 = geom.bbox(it[1], it[2])
-            for i in range(int(x0) - 1, int(x1) + 2):
-                for j in range(int(y0) - 1, int(y1) + 2):
+            for i in range(math.floor(x0) - 1, math.floor(x1) + 2):
+                for j in range(math.floor(y0) - 1, math.floor(y1) + 2):
                     self._sb[(i, j)].append(it)
+        self._reach = self.L._reach
         self._prep_fast()
         self._cur_kind = None
         self.parts = []
@@ -510,8 +511,9 @@ class Fanout:
         cls = P.nets[net]['cclass']
         m = 0.005
         for L in self.layers:
-            for (n2, pts, r2, ispad, lc, smd) in self._near(self._cu[L], x, y, r + 1.0):
-                dd = pt_prim(x, y, pts, r2) - r
+            for (n2, pts, r2, ispad, lc, smd) in self._near(self._cu[L], x, y, r + self._reach):
+                d_raw = pt_prim(x, y, pts, r2)
+                dd = d_raw - r
                 if n2 == net and n2 > 0:
                     if smd and dd < 0 and not in_pad:
                         return False
@@ -520,9 +522,9 @@ class Fanout:
                 need = max(float((P.cmat_pad if ispad else P.cmat)[cls, c2]), lc)
                 if dd < need + m:
                     return False
-                if n2 != net and pt_prim(x, y, pts, r2) - rh < Rr['hole_clearance'] + m:
+                if n2 != net and d_raw - rh < Rr['hole_clearance'] + m:
                     return False
-        for (n2, pts, r2) in self._near(self._holes, x, y, rh + 1.0):
+        for (n2, pts, r2) in self._near(self._holes, x, y, rh + self._reach):
             if pt_prim(x, y, pts, r2) - rh < Rr['hole_to_hole'] + m:
                 return False
         for (n2, vx, vy, vr, vrh) in self._fv:
@@ -546,9 +548,17 @@ class Fanout:
                 if ins or db < r:
                     return False
         if need_plane is not None:
-            for L in self._plane_layers:
-                if not any(region_dist(x, y, reg)[0] and region_dist(x, y, reg)[1] >= r + 0.3
-                           for reg in self._pzones[need_plane].get(L, [])):
+            owned = [L for L in self._plane_layers if self._pzones[need_plane].get(L)]
+            if not owned:
+                return False
+            for L in owned:
+                ok_p = False
+                for reg in self._pzones[need_plane].get(L, []):
+                    ins, db = region_dist(x, y, reg)
+                    if ins and db >= r + 0.3:
+                        ok_p = True
+                        break
+                if not ok_p:
                     return False
         return True
 
@@ -782,7 +792,7 @@ class Fanout:
         inset = self.R.v('fanout.ep.inset')
         opt = dict(name='thermal', drill=tv['drill'], pad=tv['pad'], cost=0)
         pitch = tv['pitch']
-        bx, by = (sx if ax[0] else sy) - 2 * inset - opt['pad'], (sy if ax[0] else sx) - 2 * inset - opt['pad']
+        bx, by = sx - 2 * inset - opt['pad'], sy - 2 * inset - opt['pad']
         nx = max(1, int(math.floor(bx / pitch + 1e-9)) + 1)
         ny = max(1, int(math.floor(by / pitch + 1e-9)) + 1)
         out = []
@@ -1037,7 +1047,7 @@ def prune(prob_d, sol, log=print):
                 # the router continued on the neck's layer: drop the via, bridge its centre to the track ends that
                 # landed on the via disk so nothing is cut off
                 state = 'same-layer'
-                w = min(t['width'] for t in g['tracks'])
+                w = min((t['width'] for t in g['tracks']), default=v['diameter'])
                 for L, es in sorted(at.items()):
                     for e in es:
                         if math.dist(e, v['pos']) > 1e-6:
@@ -1194,13 +1204,16 @@ def _offset_poly(q, r, n=6):
 # ====================================================================== CLI
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'prune':
-        # python3 -m gpuroute.fanout prune problem_fanned.json solution.json fanout_kept.json
-        d = json.load(open(sys.argv[2]))
-        sol = json.load(open(sys.argv[3]))
+        if len(sys.argv) < 5:
+            raise SystemExit('usage: python3 -m gpuroute.fanout prune problem_fanned.json solution.json fanout_kept.json')
+        with open(sys.argv[2]) as f:
+            d = json.load(f)
+        with open(sys.argv[3]) as f:
+            sol = json.load(f)
         with open(sys.argv[4], 'w') as f:
             json.dump(prune(d, sol, log=lambda s: print(s, file=sys.stderr)), f)
         return 0
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description='Rules-driven SMD/BGA/connector fanout generator.')
     ap.add_argument('problem')
     ap.add_argument('out')
     ap.add_argument('--ref', action='append', default=[])
@@ -1213,7 +1226,8 @@ def main():
     ap.add_argument('--png', help='directory for one zoom image per fanned-out part')
     ap.add_argument('--solution', help='also write the fanout copper as a gpuroute-solution (KiCad import)')
     a = ap.parse_args()
-    d = json.load(open(a.problem))
+    with open(a.problem) as f:
+        d = json.load(f)
     R = rules_mod.load('fanout', a.rules_override)
     fo = Fanout(d, R, a.fab, a.signals, log=lambda s: print(s, file=sys.stderr))
     fo.run(a.ref or None)
@@ -1225,7 +1239,8 @@ def main():
             json.dump(fo.solution(), f)
     md = fo.report_md()
     if a.md:
-        open(a.md, 'w').write(md)
+        with open(a.md, 'w') as f:
+            f.write(md)
     print(md)
     if a.png:
         os.makedirs(a.png, exist_ok=True)

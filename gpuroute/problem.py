@@ -1,13 +1,19 @@
 """problem.json / solution.json access helpers: copper primitives per layer, nets, islands."""
 import json
+import os
 
 import numpy as np
 
 
 class Problem:
     def __init__(self, path_or_dict):
-        d = json.load(open(path_or_dict)) if isinstance(path_or_dict, str) else path_or_dict
-        assert d.get('format') == 'gpuroute-problem', 'not a gpuroute problem file'
+        if isinstance(path_or_dict, (str, os.PathLike)):
+            with open(path_or_dict) as f:
+                d = json.load(f)
+        else:
+            d = path_or_dict
+        if d.get('format') != 'gpuroute-problem':
+            raise ValueError('not a gpuroute problem file')
         self.d = d
         self.layers = d['layers']
         self.layer_names = [l['name'] for l in self.layers]
@@ -20,7 +26,9 @@ class Problem:
         self.rules = d['rules']
 
     def outline_bbox(self):
-        pts = np.concatenate([np.asarray(p['outer']) for p in self.d['outline']])
+        if not self.d.get('outline'):
+            raise ValueError('problem has no board outline')
+        pts = np.concatenate([np.asarray(p['outer'], dtype=np.float64) for p in self.d['outline']])
         return pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()
 
     def clearance(self, net_a, net_b):
@@ -58,6 +66,8 @@ class Problem:
 
 
 def load_solution(path):
-    d = json.load(open(path))
-    assert d.get('format') == 'gpuroute-solution'
+    with open(path) as f:
+        d = json.load(f)
+    if d.get('format') != 'gpuroute-solution':
+        raise ValueError('not a gpuroute solution file')
     return d

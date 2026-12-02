@@ -1,4 +1,4 @@
-"""Bundle metrics (25 Oct 2026, owner: "a lot of unnecessary wiggles. They should also be evenly spaced").
+"""Bundle metrics: bus spacing uniformity and trace wiggle detection.
 
 Buses: groups of track segments of different nets on one layer that run in the same direction (0 / 45 / 90 / 135
 degrees) side by side, overlapping along that direction by >= min_overlap mm, with an edge gap <= max_gap mm between
@@ -8,8 +8,6 @@ neighbour pitches (centre to centre), the edge gaps, and the gaps' spread (max -
 Wiggles: lateral offsets in a net's run: two parallel pieces of one net joined by short pieces (a Z / S jog) whose
 lateral offset is below 2 x the net's pitch (track width + clearance): the run could have been straight. Counted
 overall and inside buses (either parallel piece belongs to a bus).
-
-Used by the sign-off (group 'si', bus spacing / wiggles), by tools/route_quality.py and the repath tests.
 """
 import math
 from collections import defaultdict
@@ -59,14 +57,15 @@ def buses(tracks, min_overlap=3.0, max_gap=1.0, min_len=1.0, skip=frozenset()):
                 parent[a] = parent[parent[a]]
                 a = parent[a]
             return a
+        max_w = max(it[4] for it in items)
         for x in range(n):
             ix, s0, s1, o, w, net = items[x]
             for y in range(x + 1, n):
                 iy, t0, t1, p, w2, net2 = items[y]
-                gap = p - o - (w + w2) / 2
-                if gap > max_gap:
+                if p - o - (w + max_w) / 2 > max_gap:
                     break
-                if net2 == net or gap < -1e-6:
+                gap = p - o - (w + w2) / 2
+                if gap > max_gap or net2 == net or gap < -1e-6:
                     continue
                 if min(s1, t1) - max(s0, t0) >= min_overlap:
                     parent[find(x)] = find(y)

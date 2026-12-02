@@ -56,11 +56,16 @@ def _bb_gap(a, b):
 
 
 def parse_value(v):
-    """'100n' / '10u' / '4.7uF' / '1n 2kV' -> farads (None if not a capacitance)."""
-    m = re.match(r'\s*([0-9]*\.?[0-9]+)\s*([pnuµm]?)', v or '')
+    """'100n' / '10u' / '4.7uF' / '4u7' / '1n 2kV' -> farads (None if not a capacitance)."""
+    s = (v or '').strip()
+    m = re.match(r'^([0-9]+)\s*([pnuµm])([0-9]+)\b', s)
+    if m:
+        mult = {'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'µ': 1e-6, 'm': 1e-3}[m.group(2)]
+        return float(f'{m.group(1)}.{m.group(3)}') * mult
+    m = re.match(r'^([0-9]*\.?[0-9]+)\s*([pnuµm])(?:F|\b)', s, re.IGNORECASE)
     if not m:
         return None
-    mult = {'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'µ': 1e-6, 'm': 1e-3, '': 1.0}[m.group(2)]
+    mult = {'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'µ': 1e-6, 'm': 1e-3}[m.group(2).lower()]
     return float(m.group(1)) * mult
 
 
@@ -118,6 +123,7 @@ class Placement:
             P = Part(fp, by_ref.get(fp['ref'], []))
             s = sp.get(fp['ref'], {})
             name = fp['lib'].split(':')[-1]
+            P.cls, h0, m0 = 'other', 1.0, 0.1
             for rx, c, h, m in cls_rules:
                 if rx.search(name):
                     P.cls, h0, m0 = c, h, m
@@ -198,12 +204,12 @@ class Placement:
     def edge_dist(self, P):
         c = np.vstack(P.court)
         best = math.inf
-        inside = True
+        inside = False
         for reg in self.outline:
             d, ins, db = geom.poly_region_dist(c[:, 0], c[:, 1], reg)
-            inside &= bool(np.all(ins))
+            if bool(np.all(ins)):
+                inside = True
             best = min(best, float(np.min(db)))
-        # edges of the outline that cut through the courtyard polygon itself
         return best if inside else -best
 
     def cite(self, key):

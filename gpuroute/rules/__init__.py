@@ -23,7 +23,8 @@ class Rules:
         for r in d['rules']:
             self.by_id[r['id']] = r
             if r.get('key'):
-                assert r['key'] not in self.by_key, f"duplicate rule key {r['key']}"
+                if r['key'] in self.by_key:
+                    raise ValueError(f"duplicate rule key {r['key']!r}")
                 self.by_key[r['key']] = r
         self.profiles = d.get('profiles', {})
         self.sources = d.get('sources', {})
@@ -51,18 +52,25 @@ class Rules:
                 self.by_key[o['key']].update({k: v for k, v in o.items() if k != 'id'})
             else:
                 self.d['rules'].append(o)
-                self.by_id[o['id']] = o
+                if 'id' in o:
+                    self.by_id[o['id']] = o
                 if o.get('key'):
                     self.by_key[o['key']] = o
 
 
 def load(area, override=None):
     """area: 'placement' | 'fanout'."""
-    d = json.load(open(os.path.join(HERE, f'{area}.json')))
-    assert d.get('format') == 'gpuroute-rules' and d.get('area') == area, f'{area}.json is not a rules file'
+    with open(os.path.join(HERE, f'{area}.json')) as f:
+        d = json.load(f)
+    if d.get('format') != 'gpuroute-rules' or d.get('area') != area:
+        raise ValueError(f'{area}.json is not a valid gpuroute-rules file for {area!r}')
     R = Rules(d)
     if override:
-        o = json.load(open(override)) if isinstance(override, str) else override
+        if isinstance(override, (str, os.PathLike)):
+            with open(override) as f:
+                o = json.load(f)
+        else:
+            o = override
         R.override(o.get('rules', []))
     return R
 

@@ -23,13 +23,14 @@ def FM(v):
 
 
 def summarize_drc(rpt):
-    txt = open(rpt).read()
+    with open(rpt) as f:
+        txt = f.read()
     out = {}
-    m = re.search(r'\*\* Found (\d+) DRC violations \*\*', txt)
+    m = re.search(r'\*\* Found (\d+) DRC violations \*\*', txt, re.IGNORECASE)
     out['violations'] = int(m.group(1)) if m else None
-    m = re.search(r'\*\* Found (\d+) unconnected pads \*\*', txt)
+    m = re.search(r'\*\* Found (\d+) unconnected (?:pads|items) \*\*', txt, re.IGNORECASE)
     out['unconnected'] = int(m.group(1)) if m else None
-    m = re.search(r'\*\* Found (\d+) Footprint errors \*\*', txt)
+    m = re.search(r'\*\* Found (\d+) Footprint errors \*\*', txt, re.IGNORECASE)
     out['footprint_errors'] = int(m.group(1)) if m else None
     types = {}
     for t in re.findall(r'^\[(\w+)\]', txt, re.M):
@@ -38,11 +39,17 @@ def summarize_drc(rpt):
     return out
 
 
+def _copy_if_diff(src, dst):
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        return
+    shutil.copy(src, dst)
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('pcb')
-    ap.add_argument('solution')
-    ap.add_argument('outdir')
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('pcb', help='input .kicad_pcb file')
+    ap.add_argument('solution', help='input gpuroute solution.json')
+    ap.add_argument('outdir', help='output directory')
     ap.add_argument('--no-fill', action='store_true')
     ap.add_argument('--no-drc', action='store_true')
     ap.add_argument('--also', action='append', default=[],
@@ -55,22 +62,28 @@ def main():
     out = os.path.join(a.outdir, name + '.kicad_pcb')
     for ext in ('.kicad_pro', '.kicad_dru', '.kicad_prl'):
         if os.path.exists(base + ext):
-            shutil.copy(base + ext, os.path.join(a.outdir, name + ext))
-    shutil.copy(a.pcb, out)
+            _copy_if_diff(base + ext, os.path.join(a.outdir, name + ext))
+    _copy_if_diff(a.pcb, out)
 
-    sol = json.load(open(a.solution))
-    assert sol.get('format') == 'gpuroute-solution'
+    with open(a.solution) as f:
+        sol = json.load(f)
+    if sol.get('format') != 'gpuroute-solution':
+        raise ValueError(f'{a.solution}: not a gpuroute-solution file')
     for extra in a.also:
-        e = json.load(open(extra))
-        assert e.get('format') == 'gpuroute-solution'
+        with open(extra) as f:
+            e = json.load(f)
+        if e.get('format') != 'gpuroute-solution':
+            raise ValueError(f'{extra}: not a gpuroute-solution file')
         sol = dict(sol, tracks=sol['tracks'] + e['tracks'], vias=sol['vias'] + e['vias'])
     board = pcbnew.LoadBoard(out)
-    # deterministic UUIDs for the added tracks / vias (KiCad draws them from a random generator, and saves items in
-    # UUID order): seeded from the input board and the routed copper (not the solution's timing stats), so the same
-    # inputs give a byte-identical board
-    h = hashlib.sha256(open(a.pcb, 'rb').read() + json.dumps([sol['tracks'], sol['vias']]).encode()).digest()
-    pcbnew.KIID.SeedGenerator(int.from_bytes(h[:4], 'little'))
+    # Deterministic UUIDs for added tracks/vias so identical inputs yield byte-identical boards.
+    with open(a.pcb, 'rb') as f:
+        pcb_bytes = f.read()
+    h = hashlib.sha256(pcb_bytes + json.dumps([sol['tracks'], sol['vias']]).encode()).digest()
+    if hasattr(pcbnew, 'KIID') and hasattr(pcbnew.KIID, 'SeedGenerator'):
+        pcbnew.KIID.SeedGenerator(int.from_bytes(h[:4], 'little'))
     lid = {board.GetLayerName(l): l for l in board.GetEnabledLayers().CuStack()}
+    f_name, b_name = board.GetLayerName(pcbnew.F_Cu), board.GetLayerName(pcbnew.B_Cu)
     nets = {}
     missing = set()
 
@@ -100,11 +113,16 @@ def main():
             continue
         x = pcbnew.PCB_VIA(board)
         x.SetPosition(pcbnew.VECTOR2I(FM(v['pos'][0]), FM(v['pos'][1])))
-        x.SetWidth(FM(v['diameter']))
+        try:
+            x.SetWidth(FM(v['diameter']))
+        except TypeError:
+            x.SetWidth(pcbnew.F_Cu, FM(v['diameter']))
         x.SetDrill(FM(v['drill']))
-        span = v.get('span') or [board.GetLayerName(pcbnew.F_Cu), board.GetLayerName(pcbnew.B_Cu)]
+        span = v.get('span') or [f_name, b_name]
         x.SetLayerPair(lid[span[0]], lid[span[-1]])
-        x.SetViaType(pcbnew.VIATYPE_THROUGH if (span[0], span[-1]) == ('F.Cu', 'B.Cu') else pcbnew.VIATYPE_BLIND_BURIED)
+        vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
+        vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
+        x.SetViaType(vt_through if (span[0], span[-1]) == (f_name, b_name) else vt_blind)
         x.SetNet(n)
         board.Add(x)
         nv += 1
@@ -120,9 +138,11 @@ def main():
     if not a.no_drc:
         b3 = pcbnew.LoadBoard(out)
         rpt = os.path.join(a.outdir, 'drc.rpt')
-        pcbnew.WriteDRCReport(b3, rpt, pcbnew.EDA_UNITS_MILLIMETRES, True)
+        units_mm = getattr(pcbnew, 'EDA_UNITS_MILLIMETRES', getattr(pcbnew, 'EDA_UNITS_MM', 1))
+        pcbnew.WriteDRCReport(b3, rpt, units_mm, True)
         s = summarize_drc(rpt)
-        json.dump(s, open(os.path.join(a.outdir, 'drc.json'), 'w'), indent=1)
+        with open(os.path.join(a.outdir, 'drc.json'), 'w') as f:
+            json.dump(s, f, indent=1)
         print('DRC:', json.dumps(s))
 
 

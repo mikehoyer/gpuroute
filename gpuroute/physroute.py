@@ -155,11 +155,12 @@ def build_profiles(router, log=print):
         key = ('hot',) + tuple(refs)
         if key not in fields:
             f = np.zeros((M.nr, G.ny, G.nx), np.float32)
+            masks = [Rr.blank(win) for _ in range(M.nr)]
             for ref in refs:
                 for (li, pts, r) in hot[ref][1]:
-                    m = Rr.blank(win)
-                    Rr.add_prim(m, win, pts, r + D['hot_keep_mm'])
-                    f[li] = np.maximum(f[li], m * np.float32(D['hot_cost']))
+                    Rr.add_prim(masks[li], win, pts, r + D['hot_keep_mm'])
+            for li in range(M.nr):
+                f[li] = masks[li] * np.float32(D['hot_cost'])
             fields[key] = f
         return key
 
@@ -174,12 +175,12 @@ def build_profiles(router, log=print):
             base.append(ref_field(w))
             stats['ref'] += 1
         if k in SENSITIVE and sw_nets and D['sw_cost'] > 0:
-            base.append(keep_field(('sw',), sw_nets, lambda c: D['sw_keep_w'] * max(2 * c['r'], 0.5) + w / 2,
+            base.append(keep_field(('sw', round(w, 6)), sw_nets, lambda c, w=w: D['sw_keep_w'] * max(2 * c['r'], 0.5) + w / 2,
                                    D['sw_cost']))
             stats['sw'] += 1
         if k in ('signal', 'fast') and has_pair_tracks and D['pair_keep_cost'] > 0:
-            base.append(keep_field(('pair',), pair_nets, lambda c: D['pair_keep_mm'] + w / 2, D['pair_keep_cost'],
-                                   tracks_only=True))
+            base.append(keep_field(('pair', round(w, 6)), pair_nets, lambda c, w=w: D['pair_keep_mm'] + w / 2,
+                                   D['pair_keep_cost'], tracks_only=True))
             stats['pair'] += 1
         refs = tuple(sorted(hot))      # own nets too: they must enter the zone anyway, but not wander in it
         if refs and D['hot_cost'] > 0:
@@ -244,6 +245,9 @@ class Legal:
         self.keep_t = [k for k in P.d['keepouts'] if k['no_tracks']]
         self.zones = P.d['zones']
         self.plane_layers = {l['name'] for l in P.layers if l['type'] == 'plane'}
+        max_c = float(max(P.cmat.max(), P.cmat_pad.max())) if P.cmat.size else 0.0
+        max_lc = max([p['local_clearance'] for p in P.d['pads']] + [0.0])
+        self._reach = max(max_c, max_lc, self.via_pad_gap, self.R['hole_clearance'], self.R['hole_to_hole'], 0.5) + 0.1
 
     def _add(self, L, net, pts, r, kind, lc, smd):
         it = (net, pts, r, kind, lc, smd)
@@ -269,18 +273,45 @@ class Legal:
         m = P.cmat_pad if pad else P.cmat
         return float(m[ca, cb])
 
+    @staticmethod
+    def _seg_ring_dist(pts, ring):
+        from .model import seg_seg
+        a0, a1 = pts[0], pts[1]
+        n = len(ring)
+        best = math.inf
+        for i in range(n):
+            d = seg_seg(a0, a1, ring[i], ring[(i + 1) % n])
+            if d < best:
+                best = d
+        return best
+
+    def _region_clear(self, pts, r, reg, need_inside=False):
+        X, Y = pts[:, 0], pts[:, 1]
+        d, ins, db = geom.poly_region_dist(X, Y, reg)
+        if need_inside:
+            if not np.all(ins) or float(np.min(db)) < r:
+                return False
+            if len(pts) >= 2:
+                for ring in [reg['outer']] + list(reg.get('holes', [])):
+                    if self._seg_ring_dist(pts, ring) < r - 1e-9:
+                        return False
+            return True
+        if float(np.min(d)) < r:
+            return False
+        if len(pts) >= 2:
+            if self._seg_ring_dist(pts, reg['outer']) < r - 1e-9:
+                return False
+        return True
+
     def _edge_ok(self, pts, r, via=False):
         ec = self.R.get('via_edge_clearance', self.R['edge_clearance']) if via else self.R['edge_clearance']
-        X, Y = pts[:, 0], pts[:, 1]
-        inside = False
         for reg in self.outline:
-            d, ins, db = geom.poly_region_dist(X, Y, reg)
-            if np.all(ins) and float(np.min(db)) >= r + ec:
-                inside = True
-        return inside
+            if self._region_clear(pts, r + ec, reg, need_inside=True):
+                return True
+        return False
 
     def copper_ok(self, net, L, pts, r, margin=0.005, no_smd=False):
-        bb = geom.bbox(pts, r + 1.0)
+        bb = geom.bbox(pts, r + self._reach)
         for (n2, q, r2, kind, lc, smd) in self.bk[L].near(bb):
             d = poly_poly_dist(pts, r, q, r2)
             # no_smd (a via): its copper >= via_pad_gap from every SMD pad, own net included (viapad.py)
@@ -302,13 +333,13 @@ class Legal:
         for L in self.layers:
             if not self.copper_ok(net, L, pts, d / 2, no_smd=True):
                 return False
-        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, drill / 2 + 1.0)):
+        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, drill / 2 + self._reach)):
             dd = poly_poly_dist(pts, drill / 2, q, r2)
             if dd < R['hole_to_hole'] + 0.005:
                 return False
         # hole to other-net copper
         for L in self.layers:
-            for (n2, q, r2, kind, lc, smd) in self.bk[L].near(geom.bbox(pts, drill / 2 + 1.0)):
+            for (n2, q, r2, kind, lc, smd) in self.bk[L].near(geom.bbox(pts, drill / 2 + self._reach)):
                 if n2 != net and poly_poly_dist(pts, drill / 2, q, r2) < R['hole_clearance'] + 0.005:
                     return False
         if not self._edge_ok(pts, d / 2, via=True):
@@ -317,9 +348,13 @@ class Legal:
             for reg in k['outline']:
                 if float(geom.poly_region_dist(pts[:, 0], pts[:, 1], reg)[0][0]) < d / 2:
                     return False
-        # plane layers: well inside a zone of the plane net it stitches
+        # plane layers: well inside a zone of the plane net on every plane layer that net owns
         if need_plane_net is not None:
-            for L in self.plane_layers:
+            owned = {L for z in self.zones if z['net'] == need_plane_net
+                     for L in z['layers'] if L in self.plane_layers}
+            if not owned:
+                return False
+            for L in owned:
                 ok = False
                 for z in self.zones:
                     if L in z['layers'] and z['net'] == need_plane_net:
@@ -349,7 +384,7 @@ class Legal:
         pts = np.array([a, b], float)
         if not self.copper_ok(net, L, pts, w / 2):
             return False
-        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, w / 2 + 1.0)):
+        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, w / 2 + self._reach)):
             if n2 != net and poly_poly_dist(pts, w / 2, q, r2) < self.R['hole_clearance'] + 0.005:
                 return False
         if not self._edge_ok(pts, w / 2):
@@ -357,7 +392,7 @@ class Legal:
         for k in self.keep_t:
             if L in k['layers']:
                 for reg in k['outline']:
-                    if float(np.min(geom.poly_region_dist(pts[:, 0], pts[:, 1], reg)[0])) < w / 2:
+                    if not self._region_clear(pts, w / 2, reg, need_inside=False):
                         return False
         return True
 
@@ -427,11 +462,7 @@ def add_return_vias(prob_d, sol, log=print):
     allv = [dict(net=v['net'], pos=v['pos'], diameter=v['diameter'], drill=v['drill']) for v in prob_d['vias']]
     allv += [dict(net=nid[v['net_name']], pos=v['pos'], diameter=v['diameter'], drill=v['drill']) for v in sol['vias']]
     ref_vias = [v for v in allv if v['net'] in refnets]
-    rv_d, rv_h = None, None
-    for n in prob_d['nets']:
-        if n['id'] in refnets:
-            rv_d, rv_h = n['via_diameter'], n['via_drill']
-            break
+    ref_via_size = {n['id']: (n['via_diameter'], n['via_drill']) for n in prob_d['nets'] if n['id'] in refnets}
     # pair partners (for 'outside the pair')
     partner = {}
     for n in prob_d['nets']:
@@ -448,20 +479,15 @@ def add_return_vias(prob_d, sol, log=print):
         refs = {tuple(ph.ref_planes(L)) for L in lays}
         if len(lays) < 2 or len(refs) < 2:
             continue
-        todo.append(v)
-    for v in todo:
+        todo.append((v, {pl for r in refs for pl in r}))
+    for v, ref_layers in todo:
         n = v['net']
         k = ph.kind(P.nets[n]['name'])
         need = 2 if k == 'diff' else 1
-        have = sum(1 for g in ref_vias
-                   if math.dist(g['pos'], v['pos']) - g['diameter'] / 2 - v['diameter'] / 2 <= D['return_via_gap'] + 1e-6)
-        needed += 1
-        if have >= need:
-            continue
         # reference net under the via: the plane zone that contains it on its reference layers
         rnet = None
         for z in prob_d['zones']:
-            if z['net'] in refnets and set(z['layers']) & plane_layers:
+            if z['net'] in refnets and (set(z['layers']) & (ref_layers or plane_layers)):
                 for reg in z['outline']:
                     if bool(geom.poly_region_dist(np.array([v['pos'][0]]), np.array([v['pos'][1]]), reg)[1][0]):
                         rnet = z['net']
@@ -469,8 +495,16 @@ def add_return_vias(prob_d, sol, log=print):
             if rnet:
                 break
         if rnet is None:
+            needed += 1
             failed += 1
             fails.append(f"{P.nets[n]['name']} ({v['pos'][0]:.2f}, {v['pos'][1]:.2f}): no reference plane under it")
+            continue
+        rv_d, rv_h = ref_via_size[rnet]
+        rnet_vias = [g for g in ref_vias if g['net'] == rnet]
+        have = sum(1 for g in rnet_vias
+                   if math.dist(g['pos'], v['pos']) - g['diameter'] / 2 - v['diameter'] / 2 <= D['return_via_gap'] + 1e-6)
+        needed += 1
+        if have >= need:
             continue
         away = None
         if n in partner:
@@ -483,9 +517,8 @@ def add_return_vias(prob_d, sol, log=print):
                     away = (dx / L_, dy / L_)
         got, got_near = 0, 0
         cl = LG.clear(rnet, n, False)
-        # 26 Oct: rings out to return_via_gap first; when none of them has room, on out to return_via_max (S7's absolute
-        # limit) unless a reference via is already that close - a far return via beats none (PPS on the carrier)
-        near_max = sum(1 for g in ref_vias if math.dist(g['pos'], v['pos']) - g['diameter'] / 2 - v['diameter'] / 2
+        # Try rings out to return_via_gap first; if none fits, fall back to return_via_max unless one already exists.
+        near_max = sum(1 for g in rnet_vias if math.dist(g['pos'], v['pos']) - g['diameter'] / 2 - v['diameter'] / 2
                        <= D['return_via_max'] + 1e-6)
         for gap in np.arange(max(cl, 0.15), D['return_via_max'] + 1e-9, 0.05):
             if have + got >= need:
@@ -524,13 +557,12 @@ def add_return_vias(prob_d, sol, log=print):
 
 
 def expand_via_arrays(prob_d, sol, log=print):
-    """Replace every routed via of a net with `via_array` (physics.prepare) by its k x k array of single vias
-    centred on the footprint, joined by stubs (via-pad width) on the outer layers. The footprint was reserved by the
-    router, so the array is legal by construction (checked anyway; a failed member is dropped and reported)."""
+    """Replace every routed via of a net with ``via_array`` (physics.prepare) by its k x k array of single vias
+    centred on the footprint, joined by stubs (via-pad width) on every routable layer."""
     nets = {n['name']: n for n in prob_d['nets'] if n.get('via_array')}
     if not nets:
         return dict(expanded=0)
-    layers = [l['name'] for l in prob_d['layers']]
+    routable = [l['name'] for l in prob_d['layers'] if l['routable']]
     ends = defaultdict(list)          # (net, layer, pos) -> unit directions of the tracks leaving that point
     for t in sol['tracks']:
         for e, o in ((t['a'], t['b']), (t['b'], t['a'])):
@@ -552,10 +584,8 @@ def expand_via_arrays(prob_d, sol, log=print):
         for g in grid:
             out_v.append(dict(net_name=v['net_name'], pos=pos[g], diameter=d1, drill=v['drill'], span=v.get('span'),
                               physics='array'))
-        # array copper: links between grid neighbours (joints at via centres), and one stub from the footprint
-        # centre (where the routed tracks end) to the member most opposite to them (no acute joint)
         links = [(a_, b_) for a_ in grid for b_ in grid if a_ < b_ and abs(a_[0] - b_[0]) + abs(a_[1] - b_[1]) == 1]
-        for L in (layers[0], layers[-1]):
+        for L in routable:
             for a_, b_ in links:
                 out_t.append(dict(net_name=v['net_name'], layer=L, a=pos[a_], b=pos[b_], width=d1, physics='array'))
             dirs = ends.get((v['net_name'], L, round(v['pos'][0], 4), round(v['pos'][1], 4)), [])
@@ -579,18 +609,16 @@ def expand_via_arrays(prob_d, sol, log=print):
 
 def add_current_vias(prob_d, sol, log=print):
     """C6: every routed via of a current net becomes an array of vias_needed(I) vias, each joined to the original by
-    stubs of the net's width on both outer layers (chain around the original). Returns stats."""
+    stubs of the net's width on every routable layer. Returns stats."""
     ph = Physics(prob_d)
-    D = ph.defaults
     LG = Legal(prob_d, sol)
     P = LG.P
     layers = P.layer_names
+    routable = P.routable or [layers[0], layers[-1]]
     nid = {n['name']: n['id'] for n in prob_d['nets']}
     added, short, groups = 0, [], 0
     vias = list(sol['vias'])
     for v in sorted(vias, key=lambda v: (v['net_name'], v['pos'])):
-        if v.get('physics') == 'array':
-            continue
         if v.get('physics'):
             continue
         name = v['net_name']
@@ -614,11 +642,11 @@ def add_current_vias(prob_d, sol, log=print):
                        round(v['pos'][1] + ring * rho * math.sin(math.radians(a)), 4))
                 if not LG.via_ok(n, pos, v['diameter'], v['drill'], anchor=v['pos']):
                     continue
-                if not all(LG.track_ok(n, L, v['pos'], pos, w) for L in (layers[0], layers[-1])):
+                if not all(LG.track_ok(n, L, v['pos'], pos, w) for L in routable):
                     continue
                 sol['vias'].append(dict(net_name=name, pos=list(pos), diameter=v['diameter'], drill=v['drill'],
                                         span=[layers[0], layers[-1]], physics='current'))
-                for L in (layers[0], layers[-1]):
+                for L in routable:
                     sol['tracks'].append(dict(net_name=name, layer=L, a=list(v['pos']), b=list(pos), width=w,
                                               physics='current'))
                     LG.add_track(n, L, v['pos'], pos, w)
@@ -638,16 +666,18 @@ def main():
     import json
     from .physics import prepare
     from .route import digest
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=main.__doc__)
     ap.add_argument('problem')
     ap.add_argument('solution')
     ap.add_argument('out')
     ap.add_argument('--no-return', action='store_true')
     ap.add_argument('--no-current', action='store_true')
     a = ap.parse_args()
-    d = json.load(open(a.problem))
+    with open(a.problem) as f:
+        d = json.load(f)
     prepare(d, log=lambda s: None)
-    sol = json.load(open(a.solution))
+    with open(a.solution) as f:
+        sol = json.load(f)
     sol['vias'] = [v for v in sol['vias'] if not v.get('physics')]
     sol['tracks'] = [t for t in sol['tracks'] if not t.get('physics')]
     if not a.no_current:
@@ -658,7 +688,8 @@ def main():
     if not a.no_return:
         add_return_vias(d, sol)
     sol['digest'] = digest(sol)
-    json.dump(sol, open(a.out, 'w'))
+    with open(a.out, 'w') as f:
+        json.dump(sol, f)
 
 
 if __name__ == '__main__':

@@ -5,13 +5,15 @@ The static maps are uploaded once (attach); count-map stamps are mirrored as spa
 per PathFinder iteration (on_hist). Every batch of jobs runs in one call (one set of sweeps over all jobs' tiles).
 
 Device: the runtime's visible devices (CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES), then
-$GPUROUTE_DEVICE (index among the visible ones, default 0). Toolchains: $NVCC (default /usr/local/cuda/bin/nvcc),
-$GPUROUTE_CUDA_ARCH (sm_120); $HIPCC (default: the first of ~/opt/openEMS-gpu/rocm, /opt/rocm, /usr), 
-$GPUROUTE_HIP_ARCH (gfx1100). The HIP library gets an rpath to its ROCm's lib directory, so a private ROCm is used
-even when the distribution's (older) one is installed.
+$GPUROUTE_DEVICE (index among the visible ones, default 0). Toolchains: $NVCC (default nvcc on PATH or
+/usr/local/cuda/bin/nvcc), $GPUROUTE_CUDA_ARCH (auto-detected or native); $HIPCC (default $ROCM_PATH/bin/hipcc,
+/opt/rocm/bin/hipcc, or hipcc on PATH), $GPUROUTE_HIP_ARCH (auto-detected via amdgpu-arch/rocminfo). The HIP
+library gets an rpath to its ROCm lib directory so non-default ROCm installs resolve cleanly.
 """
 import ctypes as C
 import os
+import re
+import shutil
 import subprocess
 
 import numpy as np
@@ -27,14 +29,60 @@ def _stale(so):
     return not os.path.exists(so) or os.path.getmtime(so) < max(os.path.getmtime(f) for f in SRC)
 
 
+def find_nvcc():
+    if os.environ.get('NVCC'):
+        return os.environ['NVCC']
+    found = shutil.which('nvcc')
+    if found:
+        return found
+    default = '/usr/local/cuda/bin/nvcc'
+    if os.path.exists(default):
+        return default
+    raise FileNotFoundError('nvcc not found (set $NVCC or add CUDA to PATH)')
+
+
 def find_hipcc():
     if os.environ.get('HIPCC'):
         return os.environ['HIPCC']
-    for root in (os.path.expanduser('~/opt/openEMS-gpu/rocm'), '/opt/rocm', '/usr'):
-        h = os.path.join(root, 'bin', 'hipcc')
+    candidates = []
+    if os.environ.get('ROCM_PATH'):
+        candidates.append(os.path.join(os.environ['ROCM_PATH'], 'bin', 'hipcc'))
+    candidates.append('/opt/rocm/bin/hipcc')
+    found = shutil.which('hipcc')
+    if found:
+        candidates.append(found)
+    candidates.append('/usr/bin/hipcc')
+    for h in candidates:
         if os.path.exists(h):
             return h
-    raise FileNotFoundError('hipcc not found (set $HIPCC)')
+    raise FileNotFoundError('hipcc not found (set $HIPCC or $ROCM_PATH)')
+
+
+def detect_cuda_arch():
+    if os.environ.get('GPUROUTE_CUDA_ARCH'):
+        return os.environ['GPUROUTE_CUDA_ARCH']
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=compute_cap', '--format=csv,noheader'],
+                             capture_output=True, text=True, timeout=5).stdout.strip().splitlines()
+        if out and re.fullmatch(r'\d+\.\d+', out[0].strip()):
+            return 'sm_' + out[0].strip().replace('.', '')
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return 'native'
+
+
+def detect_hip_arch():
+    if os.environ.get('GPUROUTE_HIP_ARCH'):
+        return os.environ['GPUROUTE_HIP_ARCH']
+    for cmd in (['amdgpu-arch'], ['rocminfo']):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        m = re.search(r'\bgfx[0-9a-f]+\b', out)
+        if m:
+            return m.group(0)
+    return 'native'
 
 
 def build_gpu(backend='cuda', arch=None):
@@ -45,30 +93,51 @@ def build_lib(backend, src_name, lib_name, arch=None):
     """Compile csrc/<src_name> (+ gpu_runtime.h) into <BUILD>/lib<lib_name>_<backend>.so when stale."""
     os.makedirs(BUILD, exist_ok=True)
     so = os.path.join(BUILD, f'lib{lib_name}_{backend}.so')
+    meta_path = so + '.meta'
     src = [os.path.join(REPO, 'csrc', src_name), SRC[1]]
-    if os.path.exists(so) and os.path.getmtime(so) >= max(os.path.getmtime(f) for f in src):
-        return so
     if backend == 'cuda':
-        nvcc = os.environ.get('NVCC', '/usr/local/cuda/bin/nvcc')
-        arch = arch or os.environ.get('GPUROUTE_CUDA_ARCH', 'sm_120')
-        cmd = [nvcc, '-O3', f'-arch={arch}', '-std=c++17', '-shared', '-Xcompiler', '-fPIC', '-o', so, src[0]]
+        compiler = find_nvcc()
+        arch = arch or detect_cuda_arch()
+        cmd = [compiler, '-O3', f'-arch={arch}', '-std=c++17', '-shared', '-Xcompiler', '-fPIC', '-o', None, src[0]]
     elif backend == 'hip':
-        hipcc = find_hipcc()
-        root = os.path.dirname(os.path.dirname(os.path.realpath(hipcc)))
-        arch = arch or os.environ.get('GPUROUTE_HIP_ARCH', 'gfx1100')
-        cmd = [hipcc, '-O3', f'--offload-arch={arch}', '-std=c++17', '-shared', '-fPIC', '-o', so, src[0]]
+        compiler = find_hipcc()
+        root = os.path.dirname(os.path.dirname(os.path.realpath(compiler)))
+        arch = arch or detect_hip_arch()
+        cmd = [compiler, '-O3', f'--offload-arch={arch}', '-std=c++17', '-shared', '-fPIC', '-o', None, src[0]]
         if root != '/usr':
             # clang searches /usr/include before the ROCm headers: a distribution HIP there would shadow this one
             lib = os.path.join(root, 'lib')
             cmd[1:1] = [f'--rocm-path={root}', '-isystem', os.path.join(root, 'include'), f'-L{lib}',
                         f'-Wl,-rpath,{lib}']
     else:
-        raise ValueError(backend)
-    subprocess.run(cmd, check=True)
+        raise ValueError(f'unknown GPU backend: {backend!r}')
+    meta = f'{os.path.realpath(compiler)}|{arch}'
+    if os.path.exists(so) and os.path.getmtime(so) >= max(os.path.getmtime(f) for f in src):
+        try:
+            with open(meta_path) as f:
+                if f.read().strip() == meta:
+                    return so
+        except OSError:
+            pass
+    tmp = f'{so}.tmp.{os.getpid()}'
+    cmd[cmd.index(None)] = tmp
+    try:
+        subprocess.run(cmd, check=True)
+        os.replace(tmp, so)
+        tmp_meta = f'{meta_path}.tmp.{os.getpid()}'
+        with open(tmp_meta, 'w') as f:
+            f.write(meta + '\n')
+        os.replace(tmp_meta, meta_path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     return so
 
 
-def build_cuda(arch='sm_120'):
+def build_cuda(arch=None):
     return build_gpu('cuda', arch)
 
 
@@ -82,17 +151,6 @@ class JobC(C.Structure):
                 ('vblock_off', C.c_int64), ('st_off', C.c_int64), ('tgt_off', C.c_int64), ('tile_off', C.c_int64),
                 ('pres', C.c_float), ('via_cost', C.c_float), ('wchange', C.c_float), ('g', C.c_float),
                 ('tbox', C.c_int32 * 4), ('osub_off', C.c_int64)]
-
-
-def build_cuda(arch='sm_120'):
-    os.makedirs(BUILD, exist_ok=True)
-    src = os.path.join(REPO, 'csrc', 'cuda_core.cu')
-    so = os.path.join(BUILD, 'libgpuroute_cuda.so')
-    if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-        nvcc = os.environ.get('NVCC', '/usr/local/cuda/bin/nvcc')
-        subprocess.run([nvcc, '-O3', f'-arch={arch}', '-std=c++17', '-shared', '-Xcompiler', '-fPIC', '-o', so, src],
-                       check=True)
-    return so
 
 
 class GpuCore:
@@ -135,6 +193,9 @@ class GpuCore:
 
     def capsule_spans(self, grid, caps):
         return self.cpu.capsule_spans(grid, caps)
+
+    def capsule_hit(self, grid, caps, cells):
+        return self.cpu.capsule_hit(grid, caps, cells)
 
     def smooth_run(self, *a):
         return self.cpu.smooth_run(*a)

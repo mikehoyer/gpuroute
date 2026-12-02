@@ -111,7 +111,7 @@ def infer(prob_d):
         base = name.lstrip('/').upper()
         d = {}
         m = re.match(r'^(DIFF|LINE|USB|ETH|LVDS)?(\d+)$', nc.upper())
-        if re.match(r'^(D?GND|AGND|PGND|GND\w*|VSS)$', base) and (n['id'] in plane_nets or base.startswith('GND')):
+        if re.match(r'^(D?GND|AGND|PGND|GND\w*|VSS)$', base):
             d['kind'] = 'ground'
         elif nc.upper().startswith('RF'):
             d['kind'] = 'rf'
@@ -145,7 +145,7 @@ def merge(prob_d, sidecar=None, stackup=None):
               defaults={}, nets=infer(prob_d), parts={}, loops=[])
     if sidecar:
         if 'stackup' in sidecar:
-            ph['stackup'] = sidecar['stackup']
+            ph['stackup'] = copy.deepcopy(sidecar['stackup'])
         ph['defaults'].update(sidecar.get('defaults', {}))
         names = [n['name'] for n in prob_d['nets'] if n['name']]
         for key, val in sidecar.get('nets', {}).items():
@@ -159,7 +159,7 @@ def merge(prob_d, sidecar=None, stackup=None):
         ph['loops'] = copy.deepcopy(sidecar.get('loops', []))
         for k in ('notes', 'via_pad_exempt'):
             if k in sidecar:
-                ph[k] = sidecar[k]
+                ph[k] = copy.deepcopy(sidecar[k])
     return ph
 
 
@@ -204,6 +204,8 @@ class Physics:
         return float(self.net(net).get('max_dt_c', self.defaults['max_dt_c']))
 
     def is_inner(self, layer):
+        if len(self.layer_order) < 2:
+            return False
         return layer not in (self.layer_order[0], self.layer_order[-1])
 
     def width_req(self, net, layer):
@@ -245,14 +247,13 @@ class Physics:
 
 
 def prepare(prob_d, log=print):
-    """Apply the physics section to a problem dict in place, before the Model is built (see section 2.2 of the
-    design): widths from current, crosstalk spacing. Returns a list of report lines. No-op without `physics`."""
-    if not prob_d.get('physics'):
+    """Apply the physics section to a problem dict in place, before the Model is built: widths from current,
+    via-array footprints, crosstalk spacing. Idempotent; returns a list of report lines. No-op without `physics`."""
+    if not prob_d.get('physics') or prob_d['physics'].get('_prepared'):
         return []
     ph = Physics(prob_d)
     rep = []
     routable = [l['name'] for l in prob_d['layers'] if l['routable']]
-    min_track = prob_d['rules'].get('min_track_width', 0.1)
     for n in prob_d['nets']:
         if not n['name'] or n['id'] == 0:
             continue
@@ -263,11 +264,8 @@ def prepare(prob_d, log=print):
                        f"(I {ph.current(n['name']):.2f} A design, dT {ph.dt(n['name']):.0f} C)")
             n['track_width'] = round(w, 6)
         n['phys_kind'] = ph.kind(n['name'])
-        # C6: a layer change of a current net is an array of nv vias; the router places it as one via whose pad is
-        # the array's footprint (k x k at pitch p), so the space is reserved during negotiation; the post-route pass
-        # (physroute.expand_via_arrays) puts the real vias in
         nv = ph.vias_needed(n['name'], n['via_drill']) if ph.current(n['name']) > 0 else 1
-        if nv > 1 and ph.defaults.get('via_arrays', True):
+        if nv > 1 and ph.defaults.get('via_arrays', True) and 'via_array' not in n:
             k = math.ceil(math.sqrt(nv) - 1e-9)
             pitch = round(max(2 * n['via_drill'], n['via_drill'] + prob_d['rules']['hole_to_hole'] + 0.01), 4)
             d1 = n['via_diameter']
@@ -281,7 +279,8 @@ def prepare(prob_d, log=print):
     fast = [n for n in prob_d['nets'] if n.get('phys_kind') == 'fast']
     if fast and D['xtalk_edge_w'] > 0:
         C = prob_d['clearance']
-        sigs, mat, matp = C['signatures'], C['matrix'], C['matrix_pad']
+        sigs, mat = C['signatures'], C['matrix']
+        matp = C.setdefault('matrix_pad', [list(row) for row in mat])
         sig_kinds = {}
         for n in prob_d['nets']:
             sig_kinds.setdefault(n['cclass'], set()).add(n.get('phys_kind', 'signal'))
@@ -305,6 +304,7 @@ def prepare(prob_d, log=print):
                 mat[new][j] = mat[j][new] = round(v, 6)
             mat[new][new] = mat[old][old]
             rep.append(f"xtalk {n['name']}: edge gap {gap:.3f} mm to other signal tracks / vias")
+    prob_d['physics']['_prepared'] = True
     for line in rep:
         log('physics: ' + line)
     return rep
@@ -313,6 +313,7 @@ def prepare(prob_d, log=print):
 def load_prepared(path, log=print):
     """problem.json -> dict with prepare() applied (what route.py routes)."""
     import json
-    d = json.load(open(path))
+    with open(path) as f:
+        d = json.load(f)
     prepare(d, log)
     return d

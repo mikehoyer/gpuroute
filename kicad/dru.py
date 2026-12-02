@@ -9,31 +9,63 @@ conservative, never less.
 import re
 
 
+def _strip_comments(text):
+    """Strip '#' comments outside double-quoted strings."""
+    out, q, i, n = [], False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if q:
+            out.append(c)
+            if c == '\\' and i + 1 < n:
+                i += 1
+                out.append(text[i])
+            elif c == '"':
+                q = False
+        elif c == '"':
+            q = True
+            out.append(c)
+        elif c == '#':
+            while i < n and text[i] != '\n':
+                i += 1
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return ''.join(out)
+
+
+def _unescape(s):
+    return re.sub(r'\\(.)', r'\1', s)
+
+
 def sexp(text):
-    """Parse s-expressions into nested lists of str (quoted strings keep a leading '"' marker removed)."""
-    tokens = re.findall(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()]+', re.sub(r'(?m)#.*$', '', text))
+    """Parse s-expressions into nested lists of str (quoted strings unescaped with quotes removed)."""
+    tokens = re.findall(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()]+', _strip_comments(text))
     stack, cur = [], []
     for t in tokens:
         if t == '(':
             stack.append(cur)
             cur = []
         elif t == ')':
+            if not stack:
+                raise ValueError('unmatched closing parenthesis in .kicad_dru')
             done = cur
             cur = stack.pop()
             cur.append(done)
         else:
-            cur.append(t[1:-1] if t.startswith('"') else t)
+            cur.append(_unescape(t[1:-1]) if t.startswith('"') else t)
     return cur
 
 
-UNITS = {'mm': 1.0, 'mil': 0.0254, 'in': 25.4, 'um': 1e-3}
+UNITS = {'mm': 1.0, 'mil': 0.0254, 'th': 0.0254, 'in': 25.4, 'um': 1e-3, 'µm': 1e-3}
 
 
 def length(s):
-    m = re.fullmatch(r'([-+]?[\d.]+)\s*(mm|mil|in|um)?', s)
+    m = re.fullmatch(r'([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(mm|mil|th|in|um|µm)?', s.strip(), re.IGNORECASE)
     if not m:
         raise ValueError(s)
-    return float(m.group(1)) * UNITS[m.group(2) or 'mm']
+    unit = (m.group(2) or 'mm').lower()
+    return float(m.group(1)) * UNITS[unit]
 
 
 class Unknown(Exception):
@@ -41,7 +73,7 @@ class Unknown(Exception):
 
 
 def _tokens(expr):
-    return re.findall(r"'[^']*'|\"[^\"]*\"|&&|\|\||==|!=|!|\(|\)|[A-Za-z_][\w.]*(?:\([^)]*\))?", expr)
+    return re.findall(r"'[^']*'|\"[^\"]*\"|&&|\|\||==|!=|<=|>=|<|>|!|\(|\)|[A-Za-z_][\w.]*(?:\([^)]*\))?", expr)
 
 
 def evaluate(expr, A, B):
@@ -61,13 +93,23 @@ def evaluate(expr, A, B):
         t = take()
         if t == '(':
             v = orx()
-            assert take() == ')'
+            if take() != ')':
+                raise ValueError('expected closing paren')
             return v
         if t == '!':
             v = atom()
             return None if (v is None or v is Unknown) else not v    # not (undecidable) stays undecidable
         if t[0] in '\'"':
             return t[1:-1]
+        mc = re.fullmatch(r"([AB])\.hasNetclass\(\s*['\"]([^'\"]*)['\"]\s*\)", t, re.IGNORECASE)
+        if mc:
+            d = A if mc.group(1) == 'A' else B
+            nc = d.get('NetClass', Unknown)
+            if nc is Unknown:
+                return Unknown
+            ncs = nc if isinstance(nc, (list, tuple, set)) else [nc]
+            target = mc.group(2).lower()
+            return any(str(x).lower() == target for x in ncs)
         m = re.fullmatch(r'([AB])\.(\w+)', t)
         if m:
             d = A if m.group(1) == 'A' else B
@@ -82,8 +124,15 @@ def evaluate(expr, A, B):
             right = atom()
             if left is Unknown or right is Unknown:
                 return None
-            eq = str(left).lower() == str(right).lower()
+            if isinstance(left, (list, tuple, set)):
+                eq = any(str(x).lower() == str(right).lower() for x in left)
+            else:
+                eq = str(left).lower() == str(right).lower()
             return eq if op == '==' else not eq
+        if op in ('<', '<=', '>', '>='):
+            take()
+            _ = atom()
+            return None
         if left is Unknown:
             return None
         return bool(left) if left is not None else None
@@ -111,31 +160,45 @@ def evaluate(expr, A, B):
     return True if v is None else bool(v)
 
 
+def _is_copper_layer_spec(spec):
+    if not spec:
+        return True
+    for part in str(spec).split(','):
+        p = part.strip()
+        if p in ('outer', 'inner', 'F.Cu', 'B.Cu', '?.Cu', '*.Cu') or p.endswith('.Cu'):
+            return True
+    return False
+
+
 def load(path):
-    """Returns a list of rules: dict(name, condition or None, layer or None, constraints={type: {min/opt/max}})."""
-    tree = sexp(open(path).read())
+    """Returns a list of rules: dict(name, condition or None, layer or None, severity, constraints={type: {min/opt/max}})."""
+    with open(path) as f:
+        tree = sexp(f.read())
     rules = []
     for node in tree:
-        if not isinstance(node, list) or not node or node[0] != 'rule':
+        if not isinstance(node, list) or len(node) < 2 or node[0] != 'rule':
             continue
-        r = dict(name=node[1], condition=None, layer=None, constraints={})
+        r = dict(name=node[1], condition=None, layer=None, severity='error', constraints={})
         for item in node[2:]:
-            if not isinstance(item, list):
+            if not isinstance(item, list) or len(item) < 2:
                 continue
             if item[0] == 'condition':
                 r['condition'] = item[1]
             elif item[0] == 'layer':
                 r['layer'] = item[1]
+            elif item[0] == 'severity':
+                r['severity'] = item[1]
             elif item[0] == 'constraint':
                 c = {}
                 for sub in item[2:]:
-                    if isinstance(sub, list) and sub[0] in ('min', 'opt', 'max'):
+                    if isinstance(sub, list) and len(sub) >= 2 and sub[0] in ('min', 'opt', 'max'):
                         try:
                             c[sub[0]] = length(sub[1])
                         except ValueError:
                             pass
                 r['constraints'][item[1]] = c
-        rules.append(r)
+        if r['severity'] != 'ignore':
+            rules.append(r)
     return rules
 
 
@@ -146,7 +209,7 @@ def matching_min(rules, ctype, A, B, both_orders=True):
         c = r['constraints'].get(ctype)
         if not c or 'min' not in c:
             continue
-        if r['layer'] and r['layer'] not in ('outer', 'F.Cu', 'B.Cu', '?.Cu', 'inner'):
+        if not _is_copper_layer_spec(r['layer']):
             continue                        # silkscreen etc.
         ok = r['condition'] is None or evaluate(r['condition'], A, B) or \
             (both_orders and evaluate(r['condition'], B, A))
@@ -160,7 +223,7 @@ def matching_opt(rules, ctype, A, B=None):
     out = None
     for r in rules:
         c = r['constraints'].get(ctype)
-        if not c:
+        if not c or not _is_copper_layer_spec(r['layer']):
             continue
         if r['condition'] is None or evaluate(r['condition'], A, B or {}):
             out = c

@@ -105,15 +105,21 @@ def pad_shape(pad, layer, max_err):
         return place([(-a, -b), (a, -b), (a, b), (-a, b)]), r
     # trapezoid / chamfered / custom: KiCad polygon (may be concave: emitted as polygon with r = max_err)
     buf = pcbnew.SHAPE_POLY_SET()
-    pad.TransformShapeToPolygon(buf, layer, 0, int(max_err / NM))
+    try:
+        pad.TransformShapeToPolygon(buf, layer, 0, int(max_err / NM),
+                                    pcbnew.ERROR_INSIDE if hasattr(pcbnew, 'ERROR_INSIDE') else 0)
+    except TypeError:
+        pad.TransformShapeToPolygon(buf, layer, 0, int(max_err / NM))
     ps = poly_set(buf)
+    if not ps:
+        return [xy(pad.GetPosition())], 0.0
     return ps[0]['outer'], max_err
 
 
 def hole_shape(pad):
     ds = pad.GetDrillSize()
     dx, dy = mm(ds.x), mm(ds.y)
-    if dx <= 0:
+    if dx <= 0 or dy <= 0:
         return None
     pos = pad.GetPosition()
     ang = pad.GetOrientationDegrees()
@@ -134,11 +140,60 @@ def hole_shape(pad):
 
 def netclass_for(name, classes, patterns, assignments):
     if assignments and name in assignments:
-        return assignments[name]
+        v = assignments[name]
+        return v[0] if isinstance(v, list) and v else (v or 'Default')
     for p in patterns:
         if fnmatch.fnmatchcase(name, p['pattern']):
             return p['netclass']
     return 'Default'
+
+
+def _flash_layer(item, l):
+    if hasattr(item, 'FlashLayer'):
+        return bool(item.FlashLayer(l))
+    return True
+
+
+def _pad_local_clearance(p):
+    if hasattr(p, 'GetLocalClearanceOverrides'):
+        return p.GetLocalClearanceOverrides(None)
+    if hasattr(p, 'GetLocalClearance'):
+        try:
+            return p.GetLocalClearance(None)
+        except TypeError:
+            return p.GetLocalClearance()
+    return 0
+
+
+def _pad_mask_margin(p):
+    if hasattr(p, 'GetSolderMaskExpansion'):
+        try:
+            return p.GetSolderMaskExpansion()
+        except TypeError:
+            return p.GetSolderMaskExpansion(p.GetLayer())
+    return 0
+
+
+def _via_width(t, cu):
+    try:
+        return t.GetWidth()
+    except TypeError:
+        return t.GetWidth(cu[0])
+
+
+def _via_drill(t):
+    if hasattr(t, 'GetDrillValue'):
+        return t.GetDrillValue()
+    return t.GetDrill()
+
+
+def _nc_val(classes, name, field, fallback=0.0):
+    c = classes.get(name) or {}
+    v = c.get(field)
+    if v is not None:
+        return v
+    v = (classes.get('Default') or {}).get(field)
+    return fallback if v is None else v
 
 
 def export_footprints(board):
@@ -191,22 +246,32 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     outline = poly_set(ol)
 
     # ---------------- netclasses and rules ----------------
-    pro = json.load(open(pro_path))
-    ns = pro['net_settings']
-    classes = {c['name']: c for c in ns['classes']}
-    patterns = ns.get('netclass_patterns') or []
-    assignments = ns.get('netclass_assignments') or {}
-    rules = dru.load(dru_path) if os.path.exists(dru_path) else []
+    import re
+    if pro_path and os.path.exists(pro_path):
+        with open(pro_path) as f:
+            pro = json.load(f)
+        ns = pro.get('net_settings', {})
+        classes = {c['name']: c for c in ns.get('classes', [])}
+        patterns = ns.get('netclass_patterns') or []
+        assignments = ns.get('netclass_assignments') or {}
+        rules_pro = pro.get('board', {}).get('design_settings', {}).get('rules', {})
+    else:
+        print(f'note: no project file ({pro_path}), using board design settings defaults', file=sys.stderr)
+        classes, patterns, assignments, rules_pro = {}, [], {}, {}
+    if 'Default' not in classes:
+        classes['Default'] = dict(name='Default', clearance=mm(ds.GetBiggestClearanceValue()),
+                                  track_width=mm(ds.GetCurrentTrackWidth()), via_diameter=mm(ds.GetCurrentViaSize()),
+                                  via_drill=mm(ds.GetCurrentViaDrill()))
+    rules = dru.load(dru_path) if dru_path and os.path.exists(dru_path) else []
     if not rules:
         print(f'note: no custom rules ({dru_path} absent or empty)', file=sys.stderr)
-    rules_pro = pro['board']['design_settings'].get('rules', {})
 
     nets = []
     netinfo = board.GetNetInfo()
     names_in_rules = set()
     for r in rules:
         if r['condition']:
-            names_in_rules.update(x.strip("'\"") for x in __import__('re').findall(r"NetName\s*[!=]=\s*('[^']*'|\"[^\"]*\")", r['condition']))
+            names_in_rules.update(x.strip("'\"") for x in re.findall(r"NetName\s*[!=]=\s*('[^']*'|\"[^\"]*\")", r['condition']))
     for code, ni in netinfo.NetsByNetcode().items():
         name = ni.GetNetname()
         ncn = netclass_for(name, classes, patterns, assignments) if code else 'Default'
@@ -220,13 +285,12 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     # two matrices: routed copper (track / via) against tracks and vias, and against pads - a rule that excludes pads
     # (e.g. a pair keep-out from other signals' tracks) must not keep the router off the fine-pitch pads next to it
     mat, mat_pad = [], []
-    via_smd = 0.0          # 25 Oct: a via-to-SMD-pad rule (carrier 'fab: via to SMD pad') -> rules.via_pad_gap, not the
-                           # matrix (one matrix serves tracks and vias; the router keeps vias off SMD pads separately)
+    via_smd = 0.0          # via-to-SMD-pad rules -> rules.via_pad_gap (vias kept off SMD pads separately)
     for sa in sigs:
         row, row_p = [], []
         for sb in sigs:
-            c0 = max(classes.get(sa[0], classes['Default'])['clearance'],
-                     classes.get(sb[0], classes['Default'])['clearance'], min_clear)
+            c0 = max(_nc_val(classes, sa[0], 'clearance', min_clear),
+                     _nc_val(classes, sb[0], 'clearance', min_clear), min_clear)
             c, cp = c0, c0
             for ta in ('Track', 'Via'):
                 for tb in ('Pad', 'Track', 'Via'):
@@ -259,7 +323,6 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         return max(default, m) if m is not None else default
 
     edge_cl = glob_min('edge_clearance', max(mm(ds.m_CopperEdgeClearance), rules_pro.get('min_copper_edge_clearance', 0)))
-    # 25 Oct: a custom rule may hold vias further off the edge (their inner-layer pads; carrier: 'vias to edge' 0.4)
     m_v = dru.matching_min(rules, 'edge_clearance', dict(Type='Via'), dict(Type='Track'))
     via_edge_cl = max(edge_cl, m_v) if m_v is not None else edge_cl
     hole_cl = glob_min('hole_clearance', max(mm(ds.m_HoleClearance), rules_pro.get('min_hole_clearance', 0)))
@@ -272,16 +335,16 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
             min_track = max(min_track, c['min'])
 
     for n in nets:
-        nc = classes.get(n['netclass'], classes['Default'])
         A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
-        w = nc['track_width']
+        w = _nc_val(classes, n['netclass'], 'track_width', 0.2)
         tw = dru.matching_opt(rules, 'track_width', A)
         if tw:
             w = tw.get('opt', max(w, tw.get('min', w)))
             if 'max' in tw:
                 w = min(w, tw['max'])
         V = dict(NetClass=n['netclass'], NetName=n['name'], Type='Via')
-        vd, vh = nc['via_diameter'], nc['via_drill']
+        vd = _nc_val(classes, n['netclass'], 'via_diameter', 0.6)
+        vh = _nc_val(classes, n['netclass'], 'via_drill', 0.3)
         m = dru.matching_opt(rules, 'via_diameter', V)
         if m and 'min' in m:
             vd = max(vd, m['min'])
@@ -297,13 +360,17 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                       for r in rules if set(r['constraints']) & {'skew', 'length', 'diff_pair_gap',
                                                                  'diff_pair_uncoupled'})
         n.update(cclass=sig_index[sig(n)], track_width=round(w, 6), via_diameter=round(vd, 6),
-                 via_drill=round(vh, 6), clearance=nc['clearance'], matched=bool(matched))
+                 via_drill=round(vh, 6), clearance=_nc_val(classes, n['netclass'], 'clearance', min_clear),
+                 matched=bool(matched))
 
     # ---------------- pads ----------------
+    pad_kind_map = {pcbnew.PAD_ATTRIB_PTH: 'pth', pcbnew.PAD_ATTRIB_SMD: 'smd', pcbnew.PAD_ATTRIB_CONN: 'conn',
+                    pcbnew.PAD_ATTRIB_NPTH: 'npth'}
+    zc_inh = getattr(pcbnew, 'ZONE_CONNECTION_INHERITED', -1)
     pads = []
     for fp in board.GetFootprints():
         for p in fp.Pads():
-            lays = [lname[int(l)] for l in cu if p.IsOnLayer(l) and p.FlashLayer(l)]
+            lays = [lname[int(l)] for l in cu if p.IsOnLayer(l) and _flash_layer(p, l)]
             shapes = {}
             for l in cu:
                 if lname[int(l)] in lays:
@@ -311,23 +378,18 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                     shapes[lname[int(l)]] = dict(pts=pts, r=round(r, 6))
             uniq = {json.dumps(s) for s in shapes.values()}
             attr = p.GetAttribute()
+            pzc = p.GetZoneConnection()
             pads.append(dict(
                 ref=fp.GetReference(), num=p.GetNumber(), net=int(p.GetNetCode()), pos=xy(p.GetPosition()),
                 layers=lays,
                 shape=next(iter(shapes.values())) if len(uniq) == 1 else None,
                 shapes=None if len(uniq) == 1 else shapes,
                 hole=hole_shape(p), plated=attr == pcbnew.PAD_ATTRIB_PTH,
-                # zone connection: the pad's own, else its footprint's, -1 = the zone's (0 none, 1 thermal, 2 full,
-                # 3 thermal for THT only); thermal spoke angle in board degrees (pad angle + orientation)
-                zone_conn=int(p.GetZoneConnection() if p.GetZoneConnection() >= 0 else fp.GetZoneConnection()),
+                zone_conn=int(pzc if pzc != zc_inh else fp.GetZoneConnection()),
                 spoke_angle=round((p.GetThermalSpokeAngleDegrees() + p.GetOrientationDegrees()) % 180.0, 3),
-                kind={pcbnew.PAD_ATTRIB_PTH: 'pth', pcbnew.PAD_ATTRIB_SMD: 'smd', pcbnew.PAD_ATTRIB_CONN: 'conn',
-                      pcbnew.PAD_ATTRIB_NPTH: 'npth'}[attr],
-                # the pad's own override, else its footprint's (KiCad 7 resolves it this way; GetLocalClearance() is the
-                # pad's field alone and returned 0 for a footprint-level clearance, so tracks were routed at netclass)
-                local_clearance=round(mm(p.GetLocalClearanceOverrides(None)), 6),
-                # resolved solder-mask expansion per side (pad, footprint or board setting; physics sign-off M7)
-                mask_margin=round(mm(p.GetSolderMaskExpansion()), 6),
+                kind=pad_kind_map.get(attr, 'smd'),
+                local_clearance=round(mm(_pad_local_clearance(p)), 6),
+                mask_margin=round(mm(_pad_mask_margin(p)), 6),
                 fp_value=fp.GetValue()))
 
     # ---------------- tracks / vias ----------------
@@ -335,10 +397,10 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     for t in board.GetTracks():
         c = t.GetClass()
         if c == 'PCB_VIA':
-            lays = [lname[int(l)] for l in cu if t.IsOnLayer(l) and t.FlashLayer(l)]
+            lays = [lname[int(l)] for l in cu if t.IsOnLayer(l) and _flash_layer(t, l)]
             span = [lname[int(l)] for l in cu if t.IsOnLayer(l)]
-            vias.append(dict(net=int(t.GetNetCode()), pos=xy(t.GetPosition()), diameter=mm(t.GetWidth()),
-                             drill=mm(t.GetDrillValue()), layers=lays, span=span, locked=bool(t.IsLocked())))
+            vias.append(dict(net=int(t.GetNetCode()), pos=xy(t.GetPosition()), diameter=mm(_via_width(t, cu)),
+                             drill=mm(_via_drill(t)), layers=lays, span=span, locked=bool(t.IsLocked())))
         elif c == 'PCB_TRACK':
             tracks.append(dict(net=int(t.GetNetCode()), layer=lname[int(t.GetLayer())], a=xy(t.GetStart()),
                                b=xy(t.GetEnd()), width=mm(t.GetWidth()), locked=bool(t.IsLocked())))
@@ -368,7 +430,7 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                               spoke_width=mm(z.GetThermalReliefSpokeWidth()),
                               thermal=z.GetPadConnection() == pcbnew.ZONE_CONNECTION_THERMAL,
                               outline=poly_set(z.Outline())))
-            if z.IsTeardropArea():
+            if hasattr(z, 'IsTeardropArea') and z.IsTeardropArea():
                 zones[-1]['teardrop'] = True
             if with_fill:
                 # as-built copper of the zone (the board's fill as saved / refilled by the caller), per layer
@@ -382,7 +444,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         items += [g for g in fp.GraphicalItems()]
     for g in items:
         for l in cu:
-            if g.IsOnLayer(l) and g.GetClass() in ('PCB_SHAPE', 'FP_SHAPE', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX'):
+            if g.IsOnLayer(l) and g.GetClass() in ('PCB_SHAPE', 'FP_SHAPE', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX',
+                                                   'PCB_FIELD'):
                 buf = pcbnew.SHAPE_POLY_SET()
                 try:
                     g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE
@@ -402,12 +465,12 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     keepouts.sort(key=lambda k: (k['name'], k['layers'], jkey(k)))
     graphics.sort(key=lambda g: (g['layer'], g['net'], jkey(g)))
     prob = dict(
-        format='gpuroute-problem', version=1, source=os.path.abspath(pcb_path), units='mm',
+        format='gpuroute-problem', version=1, source=os.path.basename(pcb_path), units='mm',
         layers=layers, outline=outline,
         rules=dict(min_track_width=round(min_track, 6), edge_clearance=round(edge_cl, 6),
                    via_edge_clearance=round(via_edge_cl, 6), **({'via_pad_gap': round(via_smd, 6)} if via_smd else {}),
                    hole_clearance=round(hole_cl, 6), hole_to_hole=round(h2h, 6),
-                   min_clearance=min_clear, max_error=max_err, dru=os.path.abspath(dru_path) if rules else None),
+                   min_clearance=min_clear, max_error=max_err, dru=os.path.basename(dru_path) if rules else None),
         clearance=dict(signatures=[list(s) for s in sigs], matrix=mat, matrix_pad=mat_pad,
                        note='clearance[i][j] (mm) between copper of nets with signature i and j; '
                             'max of netclass clearances, board minimum and every matching custom rule'),
@@ -418,57 +481,89 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     if physics_path is not None:
         # per-net physics (docs/physics-aware-routing.md 2.1): inferred < sidecar; stack-up from the board file
         from gpuroute import physics as phys
-        side = json.load(open(physics_path)) if physics_path and os.path.exists(physics_path) else None
+        if physics_path and os.path.exists(physics_path):
+            with open(physics_path) as f:
+                side = json.load(f)
+        else:
+            side = None
         st = read_stackup(pcb_path, [l['name'] for l in layers])
         prob['physics'] = phys.merge(prob, side, st)
-        prob['physics']['sidecar'] = os.path.abspath(physics_path) if side else None
+        prob['physics']['sidecar'] = os.path.basename(physics_path) if side else None
     return prob
 
 
 def read_stackup(pcb_path, cu_names):
-    """The board's (stackup ...) block (KiCad 7's BOARD_STACKUP is not usable from Python): copper thicknesses,
+    """Parse the board's (stackup ...) block (KiCad 7 single-line or KiCad 8/9 multi-line): copper thicknesses,
     dielectric heights and er, mask; None when the board has no stack-up."""
-    import re
     try:
-        txt = open(pcb_path).read()
+        with open(pcb_path) as f:
+            txt = f.read()
     except OSError:
         return None
     k = txt.find('(stackup')
     if k < 0:
         return None
-    depth, e = 0, k
+    depth, e, q = 0, k, False
     while e < len(txt):
-        if txt[e] == '(':
+        c = txt[e]
+        if q:
+            if c == '\\':
+                e += 1
+            elif c == '"':
+                q = False
+        elif c == '"':
+            q = True
+        elif c == '(':
             depth += 1
-        elif txt[e] == ')':
+        elif c == ')':
             depth -= 1
             if depth == 0:
+                e += 1
                 break
         e += 1
-    blk = txt[k:e]
-    rows = re.findall(r'\(layer "([^"]+)" \(type "([^"]+)"\)([^\n]*)', blk)
+    tree = dru.sexp(txt[k:e])
+    if not tree or not isinstance(tree[0], list):
+        return None
 
-    def num(rest, key):
-        m = re.search(r'\(' + key + r' ([-0-9.eE]+)\)', rest)
-        return float(m.group(1)) if m else None
+    def child_num(node, key):
+        for sub in node[2:]:
+            if isinstance(sub, list) and len(sub) >= 2 and sub[0] == key:
+                try:
+                    return float(sub[1])
+                except ValueError:
+                    return None
+        return None
+
+    def child_str(node, key):
+        for sub in node[2:]:
+            if isinstance(sub, list) and len(sub) >= 2 and sub[0] == key:
+                return sub[1]
+        return None
+
     layers, diel, mask = [], [], None
     prev_cu, pend = None, []
-    for name, typ, rest in rows:
+    for item in tree[0][1:]:
+        if not isinstance(item, list) or len(item) < 2 or item[0] != 'layer':
+            continue
+        name = item[1]
+        typ = child_str(item, 'type') or ''
+        t_val = child_num(item, 'thickness')
+        er_val = child_num(item, 'epsilon_r')
         if typ == 'copper':
-            layers.append(dict(name=name, t_cu=num(rest, 'thickness') or 0.035))
+            layers.append(dict(name=name, t_cu=0.035 if t_val is None else t_val))
             for d in pend:
                 d['below'] = name
             diel += pend
             pend = []
             prev_cu = name
         elif typ in ('prepreg', 'core'):
-            pend.append(dict(above=prev_cu, below=None, h=num(rest, 'thickness') or 0.2, er=num(rest, 'epsilon_r') or 4.5,
-                             kind=typ))
+            pend.append(dict(above=prev_cu, below=None, h=0.2 if t_val is None else t_val,
+                             er=4.5 if er_val is None else er_val, kind=typ))
         elif 'Solder Mask' in typ and mask is None:
-            mask = dict(t=num(rest, 'thickness') or 0.015, er=num(rest, 'epsilon_r') or 3.8)
+            mask = dict(t=0.015 if t_val is None else t_val, er=3.8 if er_val is None else er_val)
     if [l['name'] for l in layers] != list(cu_names):
         return None
-    # several dielectric sub-layers between two coppers: one equivalent (sum h, h-weighted er; CI p.17)
+    # several dielectric sub-layers between two coppers: one equivalent (sum h, h-weighted er)
     merged = []
     for d in diel:
         if merged and merged[-1]['above'] == d['above'] and merged[-1]['below'] == d['below']:
@@ -488,11 +583,11 @@ def write_problem(prob, path):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('pcb')
-    ap.add_argument('out')
-    ap.add_argument('--pro')
-    ap.add_argument('--dru')
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('pcb', help='input .kicad_pcb file')
+    ap.add_argument('out', help='output problem.json path')
+    ap.add_argument('--pro', help='override .kicad_pro path')
+    ap.add_argument('--dru', help='override .kicad_dru path')
     ap.add_argument('--physics', nargs='?', const='', default=None,
                     help='add the physics section (docs/physics-aware-routing.md); optional sidecar path, default '
                          '<board>.physics.json when it exists')
@@ -508,14 +603,16 @@ def main():
     side = None
     if a.physics is not None:
         side = a.physics or base + '.physics.json'
-    prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', a.dru or base + '.kicad_dru',
+    dru_path = a.dru or base + '.kicad_dru'
+    prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', dru_path,
                          with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
+    n_rules = len(dru.load(dru_path)) if prob['rules']['dru'] and os.path.exists(dru_path) else 0
     print(f"{a.out}: {len(prob['layers'])} layers, {len(prob['nets'])} nets, {len(prob['pads'])} pads, "
           f"{len(prob['tracks'])} tracks, {len(prob['vias'])} vias, {len(prob['zones'])} zones, "
           f"{len(prob['keepouts'])} rule areas, {len(prob['graphics'])} copper graphics, {len(c)} clearance signatures, "
-          f"{len(dru.load(prob['rules']['dru'])) if prob['rules']['dru'] else 0} custom rules")
+          f"{n_rules} custom rules")
 
 
 def arc_points(s, m, e, err):
@@ -533,6 +630,7 @@ def arc_points(s, m, e, err):
     sweep = norm(a3 - a1)
     if not (norm(a2 - a1) < sweep):
         sweep -= 2 * math.pi
+    err = max(err, 1e-6)
     step = 2 * math.acos(max(-1.0, min(1.0, 1 - err / R))) if R > err else math.pi / 4
     n = max(1, int(math.ceil(abs(sweep) / step)))
     return [[ux + R * math.cos(a1 + sweep * k / n), uy + R * math.sin(a1 + sweep * k / n)] for k in range(n + 1)]

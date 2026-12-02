@@ -35,10 +35,10 @@ class Network:
         d[1:] += self.gz[:-1]
         return d
 
-    def apply(self, x):
+    def apply(self, x, diag=None):
         """A x (x must be 0 on inactive cells)."""
         gx, gy, gz = self.gx, self.gy, self.gz
-        y = self.diag() * x
+        y = (self.diag() if diag is None else diag) * x
         y[:, :, :-1] -= gx[:, :, :-1] * x[:, :, 1:]
         y[:, :, 1:] -= gx[:, :, :-1] * x[:, :, :-1]
         y[:, :-1, :] -= gy[:, :-1, :] * x[:, 1:, :]
@@ -106,7 +106,7 @@ def solve(net, tol=1e-10, maxit=20000, backend='auto', x0=None):
         return x, dict(iters=int(info[0]), rel_res=float(info[1]), backend=backend)
     # numpy PCG (same algorithm as the GPU)
     b = np.where(net.active, net.b, 0.0)
-    r = b - net.apply(x)
+    r = b - net.apply(x, d)
     z = r * invd
     p = z.copy()
     rz = float((r * z).sum())
@@ -114,9 +114,9 @@ def solve(net, tol=1e-10, maxit=20000, backend='auto', x0=None):
     rel = float(np.sqrt((r * r).sum())) / bn
     it = 0
     while it < maxit and rel > tol:
-        q = net.apply(p)
+        q = net.apply(p, d)
         pq = float((p * q).sum())
-        if not pq > 0:
+        if not pq > 0 or rz == 0.0:
             break
         alpha = rz / pq
         x += alpha * p
@@ -137,8 +137,11 @@ def _direct(net):
     L, ny, nx = net.shape
     n = L * ny * nx
     act = net.active.reshape(-1)
+    nact = int(act.sum())
+    if nact == 0:
+        return np.zeros(net.shape)
     idx = np.full(n, -1, np.int64)
-    idx[act] = np.arange(act.sum())
+    idx[act] = np.arange(nact)
     full = np.arange(n).reshape(net.shape)
     d = net.diag().reshape(-1)
     rows, cols, vals = [idx[act]], [idx[act]], [d[act]]
@@ -151,7 +154,7 @@ def _direct(net):
         cols += [idx[b[m]], idx[a[m]]]
         vals += [-g[m], -g[m]]
     A = coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-                   shape=(int(act.sum()),) * 2).tocsc()
+                   shape=(nact, nact)).tocsc()
     x = np.zeros(n)
     x[act] = spsolve(A, net.b.reshape(-1)[act])
     return x.reshape(net.shape)
@@ -164,14 +167,18 @@ def _gpu_lib(backend):
     if backend not in _LIBS:
         from .gpu import build_lib
         L = C.CDLL(build_lib(backend, 'gpu_sheet.cu', 'gpuroute_sheet'))
+        L.gsh_device_count.restype = C.c_int
+        L.gsh_set_device.argtypes = [C.c_int]
+        L.gsh_set_device.restype = C.c_int
         L.gsh_solve.restype = C.c_int
         L.gsh_solve.argtypes = [C.c_int, C.c_int, C.c_int] + [f64p] * 5 + [u8p, f64p, f64p, C.c_double, C.c_int,
                                                                            f64p]
-        dev = int(os.environ.get('GPUROUTE_DEVICE', '0'))
-        if L.gsh_device_count() <= dev or L.gsh_set_device(dev):
-            raise RuntimeError(f'{backend}: no GPU device {dev}')
         _LIBS[backend] = L
-    return _LIBS[backend]
+    L = _LIBS[backend]
+    dev = int(os.environ.get('GPUROUTE_DEVICE', '0'))
+    if L.gsh_device_count() <= dev or L.gsh_set_device(dev):
+        raise RuntimeError(f'{backend}: no GPU device {dev}')
+    return L
 
 
 def _gpu_ok(backend):
@@ -184,9 +191,9 @@ def _gpu_ok(backend):
 
 def edge_flux(net, x):
     """Per-cell magnitude of the in-plane flux (A or W) through the cell: 0.5 * (|f_left| + |f_right|) along x and the
-    same along y, combined as sqrt(fx^2 + fy^2) (fx, fy = mean flux through the two faces)."""
-    fx = net.gx[:, :, :-1] * (x[:, :, :-1] - x[:, :, 1:])
-    fy = net.gy[:, :-1, :] * (x[:, :-1, :] - x[:, 1:, :])
+    same along y, combined as sqrt(fx^2 + fy^2)."""
+    fx = np.abs(net.gx[:, :, :-1] * (x[:, :, :-1] - x[:, :, 1:]))
+    fy = np.abs(net.gy[:, :-1, :] * (x[:, :-1, :] - x[:, 1:, :]))
     Fx = np.zeros(net.shape)
     Fy = np.zeros(net.shape)
     Fx[:, :, :-1] += 0.5 * fx

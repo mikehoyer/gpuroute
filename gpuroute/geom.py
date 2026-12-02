@@ -68,4 +68,6 @@ def poly_region_dist(X, Y, region):
 
 def bbox(pts, r=0.0):
     pts = np.asarray(pts, dtype=np.float64)
+    if pts.size == 0:
+        raise ValueError('bbox requires at least one point')
     return pts[:, 0].min() - r, pts[:, 1].min() - r, pts[:, 0].max() + r, pts[:, 1].max() + r

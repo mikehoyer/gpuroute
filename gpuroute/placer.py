@@ -458,8 +458,6 @@ class Placer:
         for k in self.d['keepouts']:
             if not (k['no_pads'] or (k['no_tracks'] and k['no_vias'] and k['no_pour'])):
                 continue
-            if k['name'].lower().startswith('fiducial'):
-                pass
             for reg in k['outline']:
                 dd, ins, db = geom.poly_region_dist(X, Y, reg)
                 walls |= ins
@@ -473,13 +471,17 @@ class Placer:
                 if P.side != sd and not P.tht:
                     continue
                 for c in P.court:
-                    i0, i1 = int((c[:, 0].min() - x0) / g), int(math.ceil((c[:, 0].max() - x0) / g)) + 1
-                    j0, j1 = int((c[:, 1].min() - y0) / g), int(math.ceil((c[:, 1].max() - y0) / g)) + 1
-                    sub = geom.inside_polygon(X[max(0, j0):j1, max(0, i0):i1], Y[max(0, j0):j1, max(0, i0):i1], c)
-                    o[max(0, j0):j1, max(0, i0):i1] |= sub
-                    # rectangle courtyards: the polygon test misses the boundary cells
-                    if len(c) == 4:
-                        o[max(0, j0):j1, max(0, i0):i1] = True
+                    i0 = max(0, min(nx, int((c[:, 0].min() - x0) / g)))
+                    i1 = max(i0, min(nx, int(math.ceil((c[:, 0].max() - x0) / g)) + 1))
+                    j0 = max(0, min(ny, int((c[:, 1].min() - y0) / g)))
+                    j1 = max(j0, min(ny, int(math.ceil((c[:, 1].max() - y0) / g)) + 1))
+                    if i1 <= i0 or j1 <= j0:
+                        continue
+                    sub = geom.inside_polygon(X[j0:j1, i0:i1], Y[j0:j1, i0:i1], c)
+                    o[j0:j1, i0:i1] |= sub
+                    # axis-aligned rectangle courtyards: the polygon test misses the boundary cells
+                    if len(c) == 4 and len(set(np.round(c[:, 0], 4))) <= 2 and len(set(np.round(c[:, 1], 4))) <= 2:
+                        o[j0:j1, i0:i1] = True
             # fixed copper of other parts / pre-routes on this side's outer layer (and every via): a moved part's
             # courtyard must not land on it (its pads would short a pre-route)
             Lname = self.d['layers'][0]['name'] if sd == 'F' else self.d['layers'][-1]['name']
@@ -519,6 +521,9 @@ class Placer:
             best = None
             for sd in sides:
                 lab = O['lab'][sd][min(ny - 1, max(0, cj)), min(nx - 1, max(0, ci))]
+                o = O['occ'][sd].astype(np.int32)
+                sat = np.zeros((ny + 1, nx + 1), np.int32)
+                sat[1:, 1:] = o.cumsum(0).cumsum(1)
                 for drot in (0.0, 90.0):
                     c = np.vstack(P.court)
                     cx, cy = fp['pos']
@@ -528,9 +533,8 @@ class Placer:
                     hy0, hy1 = pts[:, 1].min() - m, pts[:, 1].max() + m
                     wi = int(math.ceil((hx1 - hx0) / g)) + 1
                     hj = int(math.ceil((hy1 - hy0) / g)) + 1
-                    o = O['occ'][sd].astype(np.int32)
-                    sat = np.zeros((ny + 1, nx + 1), np.int32)
-                    sat[1:, 1:] = o.cumsum(0).cumsum(1)
+                    if wi > nx or hj > ny:
+                        continue
                     win = sat[hj:, wi:] - sat[:-hj, wi:] - sat[hj:, :-wi] + sat[:-hj, :-wi]
                     jj, ii = np.nonzero(win == 0)
                     if not len(jj):
@@ -618,19 +622,32 @@ class Placer:
 
     def flip(self, ref, side):
         """Move a part to the other side: mirror its pads about its own vertical axis and change their layer."""
-        fp = [f for f in self.d['footprints'] if f['ref'] == ref][0]
+        matches = [f for f in self.d['footprints'] if f['ref'] == ref]
+        if not matches:
+            raise KeyError(f'unknown footprint {ref!r}')
+        fp = matches[0]
         cx = fp['pos'][0]
         a, b = self.d['layers'][0]['name'], self.d['layers'][-1]['name']
+        swap_l = lambda L: b if L == a else (a if L == b else L)  # noqa: E731
         mir = lambda q: [round(2 * cx - q[0], 6), q[1]]  # noqa: E731
         for p in self.d['pads']:
             if p['ref'] != ref:
                 continue
             p['pos'] = mir(p['pos'])
-            p['layers'] = [b if L == a else a if L == b else L for L in p['layers']]
+            p['layers'] = [swap_l(L) for L in p['layers']]
             if p['shape']:
                 p['shape']['pts'] = [mir(q) for q in p['shape']['pts']]
+            if p.get('shapes'):
+                p['shapes'] = {swap_l(L): dict(sh, pts=[mir(q) for q in sh['pts']]) for L, sh in p['shapes'].items()}
+            if p.get('hole'):
+                p['hole']['pts'] = [mir(q) for q in p['hole']['pts']]
         for r in fp['courtyard']:
             r['outer'] = [mir(q) for q in r['outer']]
+            if r.get('holes'):
+                r['holes'] = [[mir(q) for q in h] for h in r['holes']]
+        if fp.get('bbox'):
+            bx0, by0, bx1, by1 = fp['bbox']
+            fp['bbox'] = [round(2 * cx - bx1, 6), by0, round(2 * cx - bx0, 6), by1]
         fp['side'] = side
 
 
@@ -664,11 +681,17 @@ def main():
     ap.add_argument('--assign-sides', action='store_true')
     ap.add_argument('--png')
     a = ap.parse_args()
-    d = json.load(open(a.problem))
-    side = json.load(open(a.sidecar)) if a.sidecar else None
+    with open(a.problem) as f:
+        d = json.load(f)
+    if a.sidecar:
+        with open(a.sidecar) as f:
+            side = json.load(f)
+    else:
+        side = None
     pl = Placer(d, side, backend=a.backend, log=lambda s: print(s, file=sys.stderr))
     before, after, moves = pl.run(a.movable, a.assign_sides)
-    json.dump(pl.d, open(a.out, 'w'), separators=(',', ':'))
+    with open(a.out, 'w') as f:
+        json.dump(pl.d, f, separators=(',', ':'))
     for k in ('hpwl', 'overflow', 'max_cong', 'p95_cong', 'bins_over'):
         print(f'{k}: {before[k]:.3f} -> {after[k]:.3f}')
     if a.png:

@@ -1,15 +1,14 @@
-"""Quasi-static 2-D field solver for PCB transmission lines (requirement S2: impedance from a 2-D field solve on the
-real stack, with solder mask and copper thickness; CI p.53-56, HS p.44-45).
+"""Quasi-static 2-D field solver for PCB transmission lines (impedance from a 2-D field solve on the
+real stackup, with solder mask and copper thickness).
 
 Cross-section (y up): ground plane at y = 0, substrate 0..H (er), conductors of thickness t on top (signal line(s)
 and, for GCPW, coplanar ground pours), a conformal solder mask of thickness tm (er_m) over the substrate and around
-the conductors, air above; box walls at 0 V. Finite volumes on a rectilinear node grid whose lines fall exactly on
-every interface (substrate top, copper top, mask surfaces, conductor edges, mask side walls), graded from `hmin` at
-those lines to `hmax` far away; permittivity per cell, edge conductance from the two cells beside the edge.
+the conductors, air above; box walls at 0 V. Finite volumes on a rectilinear node grid whose lines fall on every
+interface (substrate top, copper top, mask surfaces, conductor edges, mask side walls), graded from ``hmin`` at
+those lines to ``hmax`` far away; permittivity per cell, edge conductance from the two cells beside the edge.
 Capacitance from the field energy C = eps0 * sum_edges G dV^2 (V = 1 on the line), with and without dielectric:
 Z0 = 1 / (c sqrt(C C_air)). Pairs: odd mode (+1 / -1) -> Zdiff = 2 Z_odd; even (+1 / +1) -> Zcommon = Z_even / 2.
-Requires scipy. Validated in tests/test_fieldsolve.py against the owner's carrier solve
-(sim/carrier/out/impedance.json, uniform 5 / 2.5 um grid + Richardson).
+Requires scipy.
 """
 import math
 from functools import lru_cache
@@ -51,12 +50,12 @@ def _lines(fixed, lo, hi, hmin, hmax, grow=1.25):
     return np.array(out)
 
 
-def _solve(xs, ys, eps, fixed, vfix):
+def _solve_many(xs, ys, eps, fixed, vfix_list):
+    """Assemble and factorize the finite-volume system once, then solve for each boundary-voltage vector."""
     from scipy.sparse import coo_matrix
-    from scipy.sparse.linalg import spsolve
+    from scipy.sparse.linalg import splu
     nx, ny = len(xs), len(ys)
     dx, dy = np.diff(xs), np.diff(ys)
-    # horizontal edges (i,j)-(i+1,j): cells (i, j-1) and (i, j) [cell (i, j) spans xs[i..i+1] x ys[j..j+1]]
     ep = np.pad(eps, ((0, 0), (1, 1)))               # eps[i, j] for cell i in x, j in y; zero outside
     dyp = np.pad(dy, 1)
     Gh = (ep[:, :-1] * dyp[None, :-1] / 2 + ep[:, 1:] * dyp[None, 1:] / 2) / dx[:, None]     # (nx-1, ny)
@@ -66,22 +65,20 @@ def _solve(xs, ys, eps, fixed, vfix):
     n = nx * ny
     idx = np.arange(n).reshape(nx, ny)
     free = ~fixed.reshape(-1)
-    v = np.where(fixed, vfix, 0.0).reshape(-1)
     rows, cols, vals = [], [], []
     diag = np.zeros(n)
-    rhs = np.zeros(n)
+    edges = []
     for G, a, b in ((Gh, idx[:-1, :], idx[1:, :]), (Gv, idx[:, :-1], idx[:, 1:])):
-        G, a, b = G.reshape(-1), a.reshape(-1), b.reshape(-1)
-        np.add.at(diag, a, G)
-        np.add.at(diag, b, G)
-        ff = free[a] & free[b]
-        rows += [a[ff], b[ff]]
-        cols += [b[ff], a[ff]]
-        vals += [-G[ff], -G[ff]]
-        fa = free[a] & ~free[b]
-        np.add.at(rhs, a[fa], G[fa] * v[b[fa]])
-        fb = free[b] & ~free[a]
-        np.add.at(rhs, b[fb], G[fb] * v[a[fb]])
+        Gf, af, bf = G.reshape(-1), a.reshape(-1), b.reshape(-1)
+        np.add.at(diag, af, Gf)
+        np.add.at(diag, bf, Gf)
+        ff = free[af] & free[bf]
+        rows += [af[ff], bf[ff]]
+        cols += [bf[ff], af[ff]]
+        vals += [-Gf[ff], -Gf[ff]]
+        fa = free[af] & ~free[bf]
+        fb = free[bf] & ~free[af]
+        edges.append((Gf[fa], af[fa], bf[fa], Gf[fb], bf[fb], af[fb]))
     fi = np.nonzero(free)[0]
     pos = np.full(n, -1, np.int64)
     pos[fi] = np.arange(len(fi))
@@ -89,16 +86,26 @@ def _solve(xs, ys, eps, fixed, vfix):
     A = coo_matrix((np.concatenate(vals + [diag[fi]]), (np.concatenate([pos[r], pos[fi]]),
                                                         np.concatenate([pos[c], pos[fi]]))),
                    shape=(len(fi), len(fi))).tocsc()
-    v[fi] = spsolve(A, rhs[fi])
-    V = v.reshape(nx, ny)
-    return float((Gh * (V[:-1, :] - V[1:, :]) ** 2).sum() + (Gv * (V[:, :-1] - V[:, 1:]) ** 2).sum())
+    lu = splu(A)
+    energies = []
+    for vfix in vfix_list:
+        v = np.where(fixed, vfix, 0.0).reshape(-1)
+        rhs = np.zeros(n)
+        for Gfa, afa, bfa, Gfb, bfb, afb in edges:
+            np.add.at(rhs, afa, Gfa * v[bfa])
+            np.add.at(rhs, bfb, Gfb * v[afb])
+        v[fi] = lu.solve(rhs[fi])
+        V = v.reshape(nx, ny)
+        energies.append(float((Gh * (V[:-1, :] - V[1:, :]) ** 2).sum() + (Gv * (V[:, :-1] - V[:, 1:]) ** 2).sum()))
+    return energies
+
+
+def _solve(xs, ys, eps, fixed, vfix):
+    return _solve_many(xs, ys, eps, fixed, [vfix])[0]
 
 
 @lru_cache(maxsize=1024)
-def impedance(H, t, w, er, tm=0.015, er_m=3.8, s=None, g=None, hmin=0.0025, hmax=0.05, side=None, top=None,
-              gnd_w=1.0):
-    """Z of a microstrip (s, g None), GCPW (g = gap to the coplanar ground), edge-coupled pair (s = gap) or a pair
-    with coplanar ground (s and g). Returns dict(z0, eps_eff) or dict(zdiff, zcommon, eps_eff_odd, eps_eff_even)."""
+def _impedance_cached(H, t, w, er, tm, er_m, s, g, hmin, hmax, side, top, gnd_w):
     pair = s is not None
     span = (2 * w + s) if pair else w
     side = side if side is not None else max(8 * H, 4.0)
@@ -127,34 +134,51 @@ def impedance(H, t, w, er, tm=0.015, er_m=3.8, s=None, g=None, hmin=0.0025, hmax
             coat |= (XC > a - tm) & (XC < b + tm) & (YC > H) & (YC < H + t + tm)
         eps[coat & ~copper_c] = er_m
     X, Y = np.meshgrid(xs, ys, indexing='ij')
-    band = (Y >= H - 1e-12) & (Y <= H + t + 1e-12)
+    tol = min(1e-6, 0.1 * hmin)
+    band = (Y >= H - tol) & (Y <= H + t + tol)
     cond = np.zeros((nx, ny), np.int8)
     for k, (a, b) in enumerate(lines):
-        cond[band & (X >= a - 1e-12) & (X <= b + 1e-12)] = k + 1
+        cond[band & (X >= a - tol) & (X <= b + tol)] = k + 1
     for a, b in grounds:
-        cond[band & (X >= a - 1e-12) & (X <= b + 1e-12)] = -1
+        cond[band & (X >= a - tol) & (X <= b + tol)] = -1
     wall = np.zeros((nx, ny), bool)
     wall[0, :] = wall[-1, :] = True
     wall[:, 0] = wall[:, -1] = True
     fixed = (cond != 0) | wall
     modes = [('single', {1: 1.0})] if not pair else [('odd', {1: 1.0, 2: -1.0}), ('even', {1: 1.0, 2: 1.0})]
-    out = {}
-    for name, pots in modes:
+    vfixes = []
+    for _, pots in modes:
         vf = np.zeros((nx, ny))
         for k, vv in pots.items():
             vf[cond == k] = vv
-        Cd = EPS0 * _solve(xs, ys, eps, fixed, vf) / (2 if pair else 1)
-        Ca = EPS0 * _solve(xs, ys, np.ones_like(eps), fixed, vf) / (2 if pair else 1)
+        vfixes.append(vf)
+    ed = _solve_many(xs, ys, eps, fixed, vfixes)
+    ea = _solve_many(xs, ys, np.ones_like(eps), fixed, vfixes)
+    div = 2 if pair else 1
+    out = {}
+    for (name, _), d_e, a_e in zip(modes, ed, ea):
+        Cd, Ca = EPS0 * d_e / div, EPS0 * a_e / div
         out[name] = (1.0 / (C0 * math.sqrt(Cd * Ca)), Cd / Ca)
     if not pair:
-        return dict(z0=out['single'][0], eps_eff=out['single'][1])
-    return dict(zdiff=2 * out['odd'][0], zcommon=out['even'][0] / 2, eps_eff_odd=out['odd'][1],
-                eps_eff_even=out['even'][1])
+        return (('z0', out['single'][0]), ('eps_eff', out['single'][1]))
+    return (('zdiff', 2 * out['odd'][0]), ('zcommon', out['even'][0] / 2),
+            ('eps_eff_odd', out['odd'][1]), ('eps_eff_even', out['even'][1]))
+
+
+def impedance(H, t, w, er, tm=0.015, er_m=3.8, s=None, g=None, hmin=0.0025, hmax=0.05, side=None, top=None,
+              gnd_w=1.0):
+    """Z of a microstrip (s, g None), GCPW (g = gap to the coplanar ground), edge-coupled pair (s = gap) or a pair
+    with coplanar ground (s and g). Returns dict(z0, eps_eff) or dict(zdiff, zcommon, eps_eff_odd, eps_eff_even)."""
+    return dict(_impedance_cached(H, t, w, er, tm, er_m, s, g, hmin, hmax, side, top, gnd_w))
 
 
 def width_for(z_target, H, t, er, tm=0.015, er_m=3.8, s=None, g=None, diff=False, lo=0.05, hi=2.0, tol=0.0025):
-    """Width (mm, within `tol`) giving z_target (z0, or zdiff when diff): bisection, Z falls with width."""
+    """Width (mm, within ``tol``) giving z_target (z0, or zdiff when diff): bisection, Z falls with width."""
     key = 'zdiff' if diff else 'z0'
+    z_lo = impedance(H, t, lo, er, tm, er_m, s, g)[key]
+    z_hi = impedance(H, t, hi, er, tm, er_m, s, g)[key]
+    if not (z_hi <= z_target <= z_lo):
+        raise ValueError(f'target {key}={z_target} ohm outside bracket [{z_hi:.2f}, {z_lo:.2f}] for width [{lo}, {hi}] mm')
     a, b = lo, hi
     while b - a > tol:
         m = round(0.5 * (a + b), 5)

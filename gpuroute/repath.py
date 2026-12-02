@@ -163,13 +163,14 @@ def defect_kinds(R, net, short_mm, hop_mm):
 
 def _net_boxes(R, net):
     out = []
+    vr = R.m.rc_via_r(R.m.net_rcs[net][0])
     for path in R.routes[net]:
         segs, vias = R.path_geometry(net, path)
         for s in segs:
             out.append((min(s[1], s[3]) - s[5] / 2, min(s[2], s[4]) - s[5] / 2,
                         max(s[1], s[3]) + s[5] / 2, max(s[2], s[4]) + s[5] / 2))
         for (x, y) in vias:
-            out.append((x - 0.3, y - 0.3, x + 0.3, y + 0.3))
+            out.append((x - vr, y - vr, x + vr, y + vr))
     return out
 
 
@@ -233,7 +234,6 @@ def repath(R, nets, short_mm=1.5, hop_mm=3.0, margin_mm=1.0, max_group=16, round
     t0 = time.perf_counter()
     M = R.m
     movable = [n for n in nets if not R.frozen(n) and n not in M.plane_site and R.routes[n]]
-    mset = set(movable)
     st = defaultdict(int)
     done_keys = set()
     for rnd in range(rounds):
@@ -301,12 +301,17 @@ def repath(R, nets, short_mm=1.5, hop_mm=3.0, margin_mm=1.0, max_group=16, round
                     break
                 # stuck at the box edge (cut points too close to a neighbour's kept copper): a larger box
                 bx = (box[0] - grow_mm, box[1] - grow_mm, box[2] + grow_mm, box[3] + grow_mm)
-                g2 = [n for n in movable if _hits(nb[n], bx)][:max_group + 8]
+                cand = [n for n in movable if _hits(nb[n], bx)]
+                bad = [n for n in cand if n in group]
+                rest = [n for n in cand if n not in group]
+                g2 = (bad + rest)[:max_group + 8]
                 st['box_grown'] += 1
                 res = _try_group_neg_local(R, g2, bx, short_mm, hop_mm, st, movable)
             if res:
                 improved += 1
-                nb = {n: _net_boxes(R, n) for n in movable}
+                for n_ in movable:
+                    if _hits(nb[n_], (box[0] - 3.0, box[1] - 3.0, box[2] + 3.0, box[3] + 3.0)):
+                        nb[n_] = _net_boxes(R, n_)
         st['improved'] += improved
         if not improved:
             break
@@ -501,10 +506,12 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
         return True
 
     def route_net(n, pres):
-        vias = [v for p in R.routes[n] for v in R.path_geometry(n, p)[1]]
         for pi, rngs in enumerate(cuts[n]):
             p = old[n][pi]
             for ri, (a, b) in enumerate(rngs):
+                subs[n].pop((pi, ri), None)
+                set_routes(n)
+                vias = [v for rp in R.routes[n] for v in R.path_geometry(n, rp)[1]]
                 vb = R.vblock(roi, R.via_block_cells(n, vias))
                 if R.p.via_near_mm > 0:
                     vb = R.near_vblock(n, roi, vb)
@@ -522,8 +529,6 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
                 nxt_shared = ri + 1 < len(rngs) and rngs[ri + 1][0] == b
                 job.smask = np.array([sm], np.uint8)
                 job.tmask = np.array([0xFF if nxt_shared else _cont_mask(R, p, b, -1)], np.uint8)
-                subs[n].pop((pi, ri), None)
-                set_routes(n)
                 R.stamp(n, -1)
                 R.core.run_jobs(R, [job])
                 R.stamp(n, +1)

@@ -43,8 +43,15 @@ class Board:
             self.tracks.append(dict(net=t['net'], layer=t['layer'], a=tuple(t['a']), b=tuple(t['b']), w=t['width'],
                                     routed=False))
         for v in prob_d['vias']:
+            if v.get('layers'):
+                vlays = list(v['layers'])
+            elif v.get('span'):
+                i0, i1 = self.layers.index(v['span'][0]), self.layers.index(v['span'][-1])
+                vlays = self.layers[min(i0, i1):max(i0, i1) + 1]
+            else:
+                vlays = list(self.layers)
             self.vias.append(dict(net=v['net'], pos=tuple(v['pos']), d=v['diameter'], drill=v['drill'],
-                                  layers=v.get('span') or v['layers'], routed=False))
+                                  layers=vlays, routed=False))
         if sol:
             for t in sol['tracks']:
                 self.tracks.append(dict(net=self.net_id[t['net_name']], layer=t['layer'], a=tuple(t['a']),
@@ -497,26 +504,16 @@ def ir_solve(B, n, spec, h, backend, log):
         if r > 1.2:
             jdet.append(f'{L}: {J.max():.0f} A/mm2 at ({Rr.x0 + ii * h:.2f}, {Rr.y0 + jj * h:.2f}) '
                         f'= {r:.2f} x ({j_ref:.0f} A/mm2 for {w_req:.3f} mm)')
-    # via currents
-    vmax, vover = 0.0, []
+    # via currents (per-barrel share against each barrel's drill ampacity)
+    cell_barrels = defaultdict(list)
     for (pos, drill, lays) in barrels:
-        i, j = int(round((pos[0] - Rr.x0) / h)), int(round((pos[1] - Rr.y0) / h))
-        amp = ph.via_amp(drill)
-        for k in range(len(Ls) - 1):
-            g = net.gz[k, j, i]
-            if g > 0:
-                xa = x[k, j, i] if net.active[k, j, i] else 0.0
-                xb = x[k + 1, j, i] if net.active[k + 1, j, i] else 0.0
-                cur = abs(g * (xa - xb))
-                # several barrels can share a cell: their share
-                vmax = max(vmax, cur)
-        # per-barrel current = cell current x (this barrel's conductance share): computed above as the cell total
-    cell_cur = defaultdict(float)
-    cell_n = defaultdict(int)
-    for (pos, drill, lays) in barrels:
-        i, j = int(round((pos[0] - Rr.x0) / h)), int(round((pos[1] - Rr.y0) / h))
-        cell_n[(j, i)] += 1
-    for (j, i), cnt in cell_n.items():
+        i = max(0, min(Rr.nx - 1, int(round((pos[0] - Rr.x0) / h))))
+        j = max(0, min(Rr.ny - 1, int(round((pos[1] - Rr.y0) / h))))
+        cell_barrels[(j, i)].append(drill)
+    cell_cur = {}
+    cell_amp = {}
+    for (j, i), drills in cell_barrels.items():
+        cnt = len(drills)
         cmax = 0.0
         for k in range(len(Ls) - 1):
             g = net.gz[k, j, i]
@@ -525,9 +522,11 @@ def ir_solve(B, n, spec, h, backend, log):
                 xb = x[k + 1, j, i] if net.active[k + 1, j, i] else 0.0
                 cmax = max(cmax, abs(g * (xa - xb)) / cnt)
         cell_cur[(j, i)] = cmax
+        cell_amp[(j, i)] = min(ph.via_amp(dr) for dr in drills)
     vmax = max(cell_cur.values(), default=0.0)
+    vover = []
     for (j, i), c in sorted(cell_cur.items(), key=lambda kv: -kv[1]):
-        if c > ph.via_amp(0.3):
+        if c > cell_amp[(j, i)]:
             vover.append(f'{c:.2f} A in a via at ({Rr.x0 + i * h:.2f}, {Rr.y0 + j * h:.2f})')
     return dict(drop=worst, worst=wname, detail=det, r_mohm=1e3 * worst / max(total, 1e-9), info=info,
                 cells=int(net.active.sum()), j_max=jmax, j_ratio=jr, jdetail=jdet, via_max=vmax, via_over=vover)
@@ -541,8 +540,8 @@ def pad_cells(Rr, p, grow=0.0):
     d = geom.prim_dist(X, Y, pts, r)
     jj, ii = np.nonzero(d <= 0)
     if not len(jj):        # tiny pad: its nearest cell
-        i = int(round((p['pad']['pos'][0] - Rr.x0) / Rr.h))
-        j = int(round((p['pad']['pos'][1] - Rr.y0) / Rr.h))
+        i = max(0, min(Rr.nx - 1, int(round((p['pad']['pos'][0] - Rr.x0) / Rr.h))))
+        j = max(0, min(Rr.ny - 1, int(round((p['pad']['pos'][1] - Rr.y0) / Rr.h))))
         return [(j, i)]
     return list(zip((jj + j0).tolist(), (ii + i0).tolist()))
 
@@ -737,8 +736,10 @@ def check_si(B, R, log):
                       f"{a['z0']:.0f} ohm +-10 %", name, 'S2 CI p.15-16, p.53-56')
         if k == 'diff' and a.get('pair') and a.get('zdiff'):
             pn = B.net_id.get(a['pair'])
+            if pn is None:
+                continue
             key = tuple(sorted((n, pn)))
-            if pn is None or key in done_pairs:
+            if key in done_pairs:
                 continue
             done_pairs.add(key)
             check_pair(B, R, n, pn, a, mask, max(ref_void.get(n, 0.0), ref_void.get(pn, 0.0)))
@@ -1166,10 +1167,10 @@ def check_dfm(B, R, log):
     # M2 rings / aspect ratio
     bad_v = [v for v in B.vias if (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
     bt = ph.stackup.get('board_t', 1.6)
-    ar = max((bt / v['drill'] for v in B.vias), default=0)
+    ar = max((bt / v['drill'] for v in B.vias if v['drill'] > 0), default=0)
     R.add('dfm', 'via annular ring', 'FAIL' if bad_v else 'PASS',
           f"min {min(((v['d'] - v['drill']) / 2 for v in B.vias), default=0):.3f} mm; {len(bad_v)} under",
-          f">= {D['via_ring']} (0.3/0.6)", 'vias', 'M2 owner; VIA p.32')
+          f">= {D['via_ring']} (0.3/0.6)", 'vias', 'M2 VIA p.32')
     R.add('dfm', 'via aspect ratio', 'FAIL' if ar > 10 else ('WARN' if ar > 8 else 'PASS'), f'{ar:.1f}:1', '<= 8:1',
           'vias', 'M2 HDI p.12; VIA p.31')
     pth = [p for p in B.d['pads'] if p['hole'] and p['plated'] and p['shape']]
@@ -1196,7 +1197,9 @@ def check_dfm(B, R, log):
             if k2 <= k:
                 continue
             d = poly_poly_dist(hh[0], hh[1], q[0], q[1])
-            if d < D['hole_hole'] - 1e-6 and not (hh[2] == q[2] and d < 0):
+            if hh[2] == q[2] and d < 0:
+                continue
+            if d < D['hole_hole'] - 1e-6:
                 h2h_det.append(f'{d:.3f} mm {hh[3]} {B.net_name.get(hh[2], "")} - {q[3]} {B.net_name.get(q[2], "")}')
             h2h = min(h2h, d)
     R.add('dfm', 'hole to hole', 'FAIL' if any(float(x.split()[0]) < D['hole_hole_floor'] for x in h2h_det)
@@ -1462,14 +1465,23 @@ def main():
     ap.add_argument('--th-pitch', type=float, default=0.25)
     ap.add_argument('--title', default=None)
     a = ap.parse_args()
-    prob = json.load(open(a.problem))
+    with open(a.problem) as f:
+        prob = json.load(f)
     if 'physics' not in prob:
         from .physics import merge
         prob['physics'] = merge(prob)
         print('note: problem has no physics section; inferred only (no currents, no part power)', file=sys.stderr)
-    sol = json.load(open(a.solution)) if a.solution else None
+    if a.solution:
+        with open(a.solution) as f:
+            sol = json.load(f)
+    else:
+        sol = None
     only = a.only or ('current,si,thermal,dfm' + (',placement' if 'footprints' in prob else ''))
-    pside = json.load(open(a.placement_sidecar)) if a.placement_sidecar else None
+    if a.placement_sidecar:
+        with open(a.placement_sidecar) as f:
+            pside = json.load(f)
+    else:
+        pside = None
     B, R, t = run(prob, sol, only.split(','), a.backend, a.ir_pitch, a.th_pitch,
                   log=lambda s: print(s, file=sys.stderr), placement_sidecar=pside)
     meta = [f"Source: {prob.get('source')}" + (f' + {a.solution}' if a.solution else ''),
@@ -1480,11 +1492,13 @@ def main():
         meta.append(f"Annotation notes: {prob['physics']['notes']}")
     md = R.markdown(a.title or 'gpuroute physics sign-off', meta)
     if a.md:
-        open(a.md, 'w').write(md)
+        with open(a.md, 'w') as f:
+            f.write(md)
     else:
         print(md)
     if a.json:
-        json.dump(dict(rows=R.rows, summary=R.summary(), times=t), open(a.json, 'w'), indent=1)
+        with open(a.json, 'w') as f:
+            json.dump(dict(rows=R.rows, summary=R.summary(), times=t), f, indent=1)
     s = R.summary()
     print(f"signoff: {s}", file=sys.stderr)
     return 1 if s.get('FAIL') else 0

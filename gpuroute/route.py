@@ -34,31 +34,56 @@ def digest(sol):
     return hashlib.sha256(json.dumps(keep, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
+def _parse_param(spec):
+    if '=' not in spec:
+        raise SystemExit(f'invalid --param {spec!r}: expected name=value')
+    k, v = spec.split('=', 1)
+    if not hasattr(Params, k):
+        raise SystemExit(f'unknown --param {k!r}')
+    t = type(getattr(Params, k))
+    lv = v.strip().lower()
+    if t is bool:
+        if lv in ('1', 'true', 'yes', 'on'):
+            return k, True
+        if lv in ('0', 'false', 'no', 'off'):
+            return k, False
+        raise SystemExit(f'invalid boolean value {v!r} for --param {k}')
+    if t is int:
+        if lv in ('true', 'yes', 'on'):
+            return k, 1
+        if lv in ('false', 'no', 'off'):
+            return k, 0
+    return k, t(v)
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('problem')
-    ap.add_argument('solution')
-    ap.add_argument('--pitch', type=float, default=0.05)
-    ap.add_argument('--backend', default='cpu')
-    ap.add_argument('--skip-net', action='append', default=[])
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('problem', help='input problem.json path')
+    ap.add_argument('solution', help='output solution.json path')
+    ap.add_argument('--pitch', type=float, default=0.05, help='routing grid pitch in mm (default: 0.05)')
+    ap.add_argument('--backend', default='cpu', choices=('cpu', 'cuda', 'hip'),
+                    help='compute backend (default: cpu)')
+    ap.add_argument('--skip-net', action='append', default=[], help='net name to skip routing (repeatable)')
     ap.add_argument('--pour-net', action='append', default=[],
                     help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
-    ap.add_argument('--param', action='append', default=[])
-    ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (owner rule: <= 8)')
+    ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
+    ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (default: 1)')
     ap.add_argument('--save-routes', help='write a routes checkpoint (npz) after smoothing')
     ap.add_argument('--save-final', help='write a routes checkpoint (npz) of the final routes')
     ap.add_argument('--resume', help='start from a routes checkpoint: polish and later passes only')
     ap.add_argument('--device', type=int, default=None,
                     help='GPU backends: device index among the visible ones (default $GPUROUTE_DEVICE or 0)')
     a = ap.parse_args()
-    kw = {}
-    for s in a.param:
-        k, v = s.split('=', 1)
-        kw[k] = type(getattr(Params, k))(v)
+    if a.threads < 1:
+        raise SystemExit(f'--threads must be >= 1 (got {a.threads})')
+    if a.pitch <= 0:
+        raise SystemExit(f'--pitch must be > 0 (got {a.pitch})')
+    kw = dict(_parse_param(s) for s in a.param)
     t0 = time.perf_counter()
-    prob_d = json.load(open(a.problem))
+    with open(a.problem) as f:
+        prob_d = json.load(f)
     if kw.get('via_pad_gap', -1.0) >= 0:
-        prob_d['rules']['via_pad_gap'] = kw['via_pad_gap']
+        prob_d.setdefault('rules', {})['via_pad_gap'] = kw['via_pad_gap']
     phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
     if phys_on:
         from .physics import prepare
@@ -68,7 +93,7 @@ def main():
     t1 = time.perf_counter()
     if a.backend == 'cpu':
         from .core import CpuCore
-        core = CpuCore(min(a.threads, 8))
+        core = CpuCore(a.threads)
     elif a.backend in ('cuda', 'hip'):
         from .gpu import GpuCore
         core = GpuCore(a.backend, a.device)

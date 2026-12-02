@@ -41,15 +41,15 @@ class Raster:
         i0, j0, i1, j1 = win
         return np.zeros(((j1 - j0) * self.ss, (i1 - i0) * self.ss), bool)
 
-    def sample_coords(self, win, sub=None):
-        """x, y of the supersample columns / rows of a window (or of a sub-window inside it)."""
+    def sample_coords(self, win):
+        """x, y of the supersample columns / rows of a window."""
         i0, j0, i1, j1 = win
         h, s = self.h, self.ss
         xs = self.x0 + (np.arange((i1 - i0) * s) / s + i0 - 0.5 + 0.5 / s) * h
         ys = self.y0 + (np.arange((j1 - j0) * s) / s + j0 - 0.5 + 0.5 / s) * h
         return xs, ys
 
-    def coverage(self, mask, win=None):
+    def coverage(self, mask):
         s = self.ss
         H, W = mask.shape
         return mask.reshape(H // s, s, W // s, s).mean(axis=(1, 3)).astype(np.float32)
@@ -60,21 +60,30 @@ class Raster:
 
     # -------------------------------------------------------------- drawing
     def _sub(self, win, bb):
-        """Sample index box of the bbox bb inside the window's sample array."""
-        xs, ys = self.sample_coords(win)
-        a0 = int(np.searchsorted(xs, bb[0], 'left'))
-        a1 = int(np.searchsorted(xs, bb[2], 'right'))
-        b0 = int(np.searchsorted(ys, bb[1], 'left'))
-        b1 = int(np.searchsorted(ys, bb[3], 'right'))
-        return a0, a1, b0, b1, xs, ys
+        """Sample index box and coordinate slices of the bbox bb inside the window's sample array (O(1) bounds)."""
+        i0, j0, i1, j1 = win
+        h, s = self.h, self.ss
+        W, H = (i1 - i0) * s, (j1 - j0) * s
+        if W <= 0 or H <= 0:
+            return 0, 0, 0, 0, np.empty(0), np.empty(0)
+        ds = h / s
+        x_start = self.x0 + (i0 - 0.5 + 0.5 / s) * h
+        y_start = self.y0 + (j0 - 0.5 + 0.5 / s) * h
+        a0 = max(0, min(W, int(math.ceil((bb[0] - x_start) / ds - 1e-12))))
+        a1 = max(a0, min(W, int(math.floor((bb[2] - x_start) / ds + 1e-12)) + 1))
+        b0 = max(0, min(H, int(math.ceil((bb[1] - y_start) / ds - 1e-12))))
+        b1 = max(b0, min(H, int(math.floor((bb[3] - y_start) / ds + 1e-12)) + 1))
+        xs_sub = self.x0 + (np.arange(a0, a1) / s + i0 - 0.5 + 0.5 / s) * h
+        ys_sub = self.y0 + (np.arange(b0, b1) / s + j0 - 0.5 + 0.5 / s) * h
+        return a0, a1, b0, b1, xs_sub, ys_sub
 
     def add_prim(self, mask, win, pts, r, value=True):
         pts = np.asarray(pts, np.float64).reshape(-1, 2)
         bb = geom.bbox(pts, r)
-        a0, a1, b0, b1, xs, ys = self._sub(win, bb)
+        a0, a1, b0, b1, xs_sub, ys_sub = self._sub(win, bb)
         if a1 <= a0 or b1 <= b0:
             return
-        X, Y = np.meshgrid(xs[a0:a1], ys[b0:b1])
+        X, Y = np.meshgrid(xs_sub, ys_sub)
         if len(pts) == 2:
             d = geom.seg_dist(X, Y, pts[0, 0], pts[0, 1], pts[1, 0], pts[1, 1]) - r
         else:
@@ -93,11 +102,13 @@ class Raster:
             rings += [np.asarray(h, np.float64) for h in reg.get('holes', [])]
         if not rings:
             return
-        xs, ys = self.sample_coords(win)
         H, W = mask.shape
+        if H == 0 or W == 0:
+            return
+        xs, ys = self.sample_coords(win)
         par = np.zeros((H, W + 1), np.int32)
-        dy_s = ys[1] - ys[0] if len(ys) > 1 else self.h
-        dx_s = xs[1] - xs[0] if len(xs) > 1 else self.h
+        dy_s = ys[1] - ys[0] if len(ys) > 1 else self.h / self.ss
+        dx_s = xs[1] - xs[0] if len(xs) > 1 else self.h / self.ss
         for ring in rings:
             if len(ring) < 3:
                 continue
