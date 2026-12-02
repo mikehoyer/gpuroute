@@ -46,52 +46,107 @@ __global__ void k_segs(int ns, const int32_t* __restrict__ seg, const long long*
     }
 }
 
+struct PlacePool {
+    int32_t* dbox = nullptr; size_t box_cap = 0;
+    long long* dw = nullptr; size_t w_cap = 0;
+    unsigned long long *dout = nullptr, *dH = nullptr, *dV = nullptr;
+    size_t grid_cap = 0;
+    int dev = -1;
+};
+static PlacePool PP;
+
+static void pp_free() {
+    if (PP.dbox) (void)gpuFree(PP.dbox);
+    if (PP.dw) (void)gpuFree(PP.dw);
+    if (PP.dout) (void)gpuFree(PP.dout);
+    if (PP.dH) (void)gpuFree(PP.dH);
+    if (PP.dV) (void)gpuFree(PP.dV);
+    PP = PlacePool{};
+}
+
+template <class T> static int pp_grow(T*& p, size_t& cap, size_t need) {
+    if (need <= cap) return 0;
+    if (p) (void)gpuFree(p);
+    size_t m = need + need / 2 + 256;
+    if (gpuMalloc((void**)&p, m * sizeof(T)) != gpuSuccess) { p = nullptr; cap = 0; return -1; }
+    cap = m;
+    return 0;
+}
+
 extern "C" {
 
 int gpl_device_count() { int n = 0; return gpuGetDeviceCount(&n) == gpuSuccess ? n : 0; }
-int gpl_set_device(int d) { return gpuSetDevice(d) == gpuSuccess ? 0 : -1; }
+int gpl_set_device(int d) {
+    if (PP.dev != -1 && PP.dev != d) pp_free();
+    int r = gpuSetDevice(d) == gpuSuccess ? 0 : -1;
+    if (r == 0) PP.dev = d;
+    return r;
+}
 
 // out (ny * nx int64) is ADDED to (the caller zeroes it for a fresh map)
 int gpl_boxes(int nb, const int32_t* box, const long long* w, int nx, int ny, long long* out) {
     int64_t n = (int64_t)nx * ny;
-    int32_t* dbox = nullptr; long long* dw = nullptr; unsigned long long* dout = nullptr;
-    CKP(gpuMalloc(&dbox, sizeof(int32_t) * 4 * (nb > 0 ? nb : 1)));
-    CKP(gpuMalloc(&dw, sizeof(long long) * (nb > 0 ? nb : 1)));
-    CKP(gpuMalloc(&dout, sizeof(long long) * n));
-    if (nb > 0) {
-        CKP(gpuMemcpy(dbox, box, sizeof(int32_t) * 4 * nb, gpuMemcpyHostToDevice));
-        CKP(gpuMemcpy(dw, w, sizeof(long long) * nb, gpuMemcpyHostToDevice));
+    if (n <= 0) return 0;
+    size_t nitems = (size_t)(nb > 0 ? nb : 1);
+    if (pp_grow(PP.dbox, PP.box_cap, 4 * nitems) || pp_grow(PP.dw, PP.w_cap, nitems)) return -1;
+    if ((size_t)n > PP.grid_cap) {
+        if (PP.dout) (void)gpuFree(PP.dout);
+        if (PP.dH) (void)gpuFree(PP.dH);
+        if (PP.dV) (void)gpuFree(PP.dV);
+        PP.dout = PP.dH = PP.dV = nullptr; PP.grid_cap = 0;
+        size_t m = (size_t)n + (size_t)n / 2 + 256;
+        if (gpuMalloc((void**)&PP.dout, m * sizeof(unsigned long long)) != gpuSuccess ||
+            gpuMalloc((void**)&PP.dH, m * sizeof(unsigned long long)) != gpuSuccess ||
+            gpuMalloc((void**)&PP.dV, m * sizeof(unsigned long long)) != gpuSuccess) {
+            pp_free();
+            return -1;
+        }
+        PP.grid_cap = m;
     }
-    CKP(gpuMemcpy(dout, out, sizeof(long long) * n, gpuMemcpyHostToDevice));
     if (nb > 0) {
-        k_boxes<<<nb, 256>>>(nb, dbox, dw, nx, ny, dout);
+        CKP(gpuMemcpy(PP.dbox, box, sizeof(int32_t) * 4 * nb, gpuMemcpyHostToDevice));
+        CKP(gpuMemcpy(PP.dw, w, sizeof(long long) * nb, gpuMemcpyHostToDevice));
+    }
+    CKP(gpuMemcpy(PP.dout, out, sizeof(long long) * n, gpuMemcpyHostToDevice));
+    if (nb > 0) {
+        k_boxes<<<nb, 256>>>(nb, PP.dbox, PP.dw, nx, ny, PP.dout);
         CKP(gpuGetLastError());
     }
-    CKP(gpuMemcpy(out, dout, sizeof(long long) * n, gpuMemcpyDeviceToHost));
-    (void)gpuFree(dbox); (void)gpuFree(dw); (void)gpuFree(dout);
+    CKP(gpuMemcpy(out, PP.dout, sizeof(long long) * n, gpuMemcpyDeviceToHost));
     return 0;
 }
 
 int gpl_segs(int ns, const int32_t* seg, const long long* w, int nx, int ny, long long* H, long long* V) {
     int64_t n = (int64_t)nx * ny;
-    int32_t* dseg = nullptr; long long* dw = nullptr; unsigned long long *dH = nullptr, *dV = nullptr;
-    CKP(gpuMalloc(&dseg, sizeof(int32_t) * 4 * (ns > 0 ? ns : 1)));
-    CKP(gpuMalloc(&dw, sizeof(long long) * (ns > 0 ? ns : 1)));
-    CKP(gpuMalloc(&dH, sizeof(long long) * n));
-    CKP(gpuMalloc(&dV, sizeof(long long) * n));
-    if (ns > 0) {
-        CKP(gpuMemcpy(dseg, seg, sizeof(int32_t) * 4 * ns, gpuMemcpyHostToDevice));
-        CKP(gpuMemcpy(dw, w, sizeof(long long) * ns, gpuMemcpyHostToDevice));
+    if (n <= 0) return 0;
+    size_t nitems = (size_t)(ns > 0 ? ns : 1);
+    if (pp_grow(PP.dbox, PP.box_cap, 4 * nitems) || pp_grow(PP.dw, PP.w_cap, nitems)) return -1;
+    if ((size_t)n > PP.grid_cap) {
+        if (PP.dout) (void)gpuFree(PP.dout);
+        if (PP.dH) (void)gpuFree(PP.dH);
+        if (PP.dV) (void)gpuFree(PP.dV);
+        PP.dout = PP.dH = PP.dV = nullptr; PP.grid_cap = 0;
+        size_t m = (size_t)n + (size_t)n / 2 + 256;
+        if (gpuMalloc((void**)&PP.dout, m * sizeof(unsigned long long)) != gpuSuccess ||
+            gpuMalloc((void**)&PP.dH, m * sizeof(unsigned long long)) != gpuSuccess ||
+            gpuMalloc((void**)&PP.dV, m * sizeof(unsigned long long)) != gpuSuccess) {
+            pp_free();
+            return -1;
+        }
+        PP.grid_cap = m;
     }
-    CKP(gpuMemcpy(dH, H, sizeof(long long) * n, gpuMemcpyHostToDevice));
-    CKP(gpuMemcpy(dV, V, sizeof(long long) * n, gpuMemcpyHostToDevice));
     if (ns > 0) {
-        k_segs<<<ns, 128>>>(ns, dseg, dw, nx, ny, dH, dV);
+        CKP(gpuMemcpy(PP.dbox, seg, sizeof(int32_t) * 4 * ns, gpuMemcpyHostToDevice));
+        CKP(gpuMemcpy(PP.dw, w, sizeof(long long) * ns, gpuMemcpyHostToDevice));
+    }
+    CKP(gpuMemcpy(PP.dH, H, sizeof(long long) * n, gpuMemcpyHostToDevice));
+    CKP(gpuMemcpy(PP.dV, V, sizeof(long long) * n, gpuMemcpyHostToDevice));
+    if (ns > 0) {
+        k_segs<<<ns, 128>>>(ns, PP.dbox, PP.dw, nx, ny, PP.dH, PP.dV);
         CKP(gpuGetLastError());
     }
-    CKP(gpuMemcpy(H, dH, sizeof(long long) * n, gpuMemcpyDeviceToHost));
-    CKP(gpuMemcpy(V, dV, sizeof(long long) * n, gpuMemcpyDeviceToHost));
-    (void)gpuFree(dseg); (void)gpuFree(dw); (void)gpuFree(dH); (void)gpuFree(dV);
+    CKP(gpuMemcpy(H, PP.dH, sizeof(long long) * n, gpuMemcpyDeviceToHost));
+    CKP(gpuMemcpy(V, PP.dV, sizeof(long long) * n, gpuMemcpyDeviceToHost));
     return 0;
 }
 

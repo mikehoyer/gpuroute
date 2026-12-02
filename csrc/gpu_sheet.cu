@@ -123,12 +123,49 @@ __global__ void k_reduce(const double* __restrict__ part, int nb, int nk, double
     }
 }
 
-static double* dalloc(size_t n) { double* p = nullptr; return gpuMalloc(&p, n * 8) == gpuSuccess ? p : nullptr; }
+struct SheetPool {
+    double *dgx = nullptr, *dgy = nullptr, *dgz = nullptr, *dgd = nullptr, *db = nullptr, *dx = nullptr,
+           *dr = nullptr, *dz = nullptr, *dp = nullptr, *dq = nullptr, *dinv = nullptr,
+           *part = nullptr, *red = nullptr;
+    uint8_t *dact = nullptr;
+    size_t cap = 0;
+    int dev = -1;
+};
+static SheetPool SP;
+
+static void sp_free() {
+    double* fr[] = {SP.dgx, SP.dgy, SP.dgz, SP.dgd, SP.db, SP.dx, SP.dr, SP.dz, SP.dp, SP.dq, SP.dinv, SP.part, SP.red};
+    for (double* f : fr) if (f) (void)gpuFree(f);
+    if (SP.dact) (void)gpuFree(SP.dact);
+    SP = SheetPool{};
+}
+
+static int sp_ensure(size_t n) {
+    if (n <= SP.cap && SP.part && SP.red) return 0;
+    sp_free();
+    size_t m = n + n / 4 + 256;
+    double** ptrs[] = {&SP.dgx, &SP.dgy, &SP.dgz, &SP.dgd, &SP.db, &SP.dx, &SP.dr, &SP.dz, &SP.dp, &SP.dq, &SP.dinv};
+    for (double** pp : ptrs) {
+        if (gpuMalloc((void**)pp, m * 8) != gpuSuccess) { sp_free(); return -1; }
+    }
+    if (gpuMalloc((void**)&SP.part, 3 * NBLK * 8) != gpuSuccess ||
+        gpuMalloc((void**)&SP.red, 4 * 8) != gpuSuccess ||
+        gpuMalloc((void**)&SP.dact, m) != gpuSuccess) {
+        sp_free();
+        return -1;
+    }
+    SP.cap = m;
+    (void)gpuGetDevice(&SP.dev);
+    return 0;
+}
 
 extern "C" {
 
 int gsh_device_count() { int n = 0; return gpuGetDeviceCount(&n) == gpuSuccess ? n : 0; }
-int gsh_set_device(int d) { return gpuSetDevice(d) == gpuSuccess ? 0 : -1; }
+int gsh_set_device(int d) {
+    if (SP.dev != -1 && SP.dev != d) sp_free();
+    return gpuSetDevice(d) == gpuSuccess ? 0 : -1;
+}
 
 // x: in = initial guess, out = solution. info[0] = iterations, info[1] = final relative residual ||r|| / ||b||.
 int gsh_solve(int L, int ny, int nx, const double* gx, const double* gy, const double* gz, const double* gd,
@@ -136,53 +173,46 @@ int gsh_solve(int L, int ny, int nx, const double* gx, const double* gy, const d
               double* info) {
     Grid3 g{L, ny, nx, (int64_t)L * ny * nx, (int64_t)ny * nx};
     size_t n = (size_t)g.n;
-    double *dgx = dalloc(n), *dgy = dalloc(n), *dgz = dalloc(n), *dgd = dalloc(n), *db = dalloc(n), *dx = dalloc(n),
-           *dr = dalloc(n), *dz = dalloc(n), *dp = dalloc(n), *dq = dalloc(n), *dinv = dalloc(n),
-           *part = dalloc(3 * NBLK), *red = dalloc(4);
-    uint8_t* dact = nullptr;
-    CKS(gpuMalloc(&dact, n));
-    if (!dgx || !dgy || !dgz || !dgd || !db || !dx || !dr || !dz || !dp || !dq || !dinv || !part || !red) return -1;
-    CKS(gpuMemcpy(dgx, gx, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dgy, gy, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dgz, gz, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dgd, gd, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(db, b, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dx, x, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dinv, invd, n * 8, gpuMemcpyHostToDevice));
-    CKS(gpuMemcpy(dact, act, n, gpuMemcpyHostToDevice));
+    if (n == 0) { info[0] = 0; info[1] = 0.0; return 0; }
+    if (sp_ensure(n)) return -1;
+    CKS(gpuMemcpy(SP.dgx, gx, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dgy, gy, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dgz, gz, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dgd, gd, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.db, b, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dx, x, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dinv, invd, n * 8, gpuMemcpyHostToDevice));
+    CKS(gpuMemcpy(SP.dact, act, n, gpuMemcpyHostToDevice));
     int nb = (int)std::min<int64_t>(NBLK, (g.n + BS - 1) / BS);
     double h[4];
-    k_init<<<nb, BS>>>(g, dx, db, dr, dz, dp, dinv, dgx, dgy, dgz, dgd, dact, part);
-    k_reduce<<<1, BS>>>(part, nb, 3, red);
+    k_init<<<nb, BS>>>(g, SP.dx, SP.db, SP.dr, SP.dz, SP.dp, SP.dinv, SP.dgx, SP.dgy, SP.dgz, SP.dgd, SP.dact, SP.part);
+    k_reduce<<<1, BS>>>(SP.part, nb, 3, SP.red);
     CKS(gpuGetLastError());
-    CKS(gpuMemcpy(h, red, 3 * 8, gpuMemcpyDeviceToHost));
+    CKS(gpuMemcpy(h, SP.red, 3 * 8, gpuMemcpyDeviceToHost));
     double rz = h[0], rr = h[1], bb = h[2];
     double bn = sqrt(bb > 0 ? bb : 1.0);
     int it = 0;
     double rel = sqrt(rr) / bn;
     while (it < maxit && rel > tol) {
-        k_apply<<<nb, BS>>>(g, dp, dq, dgx, dgy, dgz, dgd, dact, part);
-        k_reduce<<<1, BS>>>(part, nb, 1, red);
-        CKS(gpuMemcpy(h, red, 8, gpuMemcpyDeviceToHost));
+        k_apply<<<nb, BS>>>(g, SP.dp, SP.dq, SP.dgx, SP.dgy, SP.dgz, SP.dgd, SP.dact, SP.part);
+        k_reduce<<<1, BS>>>(SP.part, nb, 1, SP.red);
+        CKS(gpuMemcpy(h, SP.red, 8, gpuMemcpyDeviceToHost));
         double pq = h[0];
-        if (!(pq > 0)) break;
+        if (!(pq > 0) || rz == 0.0) break;
         double alpha = rz / pq;
-        k_update<<<nb, BS>>>(g, alpha, dx, dr, dz, dp, dq, dinv, dact, part);
-        k_reduce<<<1, BS>>>(part, nb, 2, red);
-        CKS(gpuMemcpy(h, red, 16, gpuMemcpyDeviceToHost));
+        k_update<<<nb, BS>>>(g, alpha, SP.dx, SP.dr, SP.dz, SP.dp, SP.dq, SP.dinv, SP.dact, SP.part);
+        k_reduce<<<1, BS>>>(SP.part, nb, 2, SP.red);
+        CKS(gpuMemcpy(h, SP.red, 16, gpuMemcpyDeviceToHost));
         double rz2 = h[0];
         rel = sqrt(h[1] > 0 ? h[1] : 0.0) / bn;
         double beta = rz2 / rz;
         rz = rz2;
-        k_dir<<<nb, BS>>>(g, beta, dp, dz, dact);
+        k_dir<<<nb, BS>>>(g, beta, SP.dp, SP.dz, SP.dact);
         ++it;
     }
     CKS(gpuGetLastError());
-    CKS(gpuMemcpy(x, dx, n * 8, gpuMemcpyDeviceToHost));
+    CKS(gpuMemcpy(x, SP.dx, n * 8, gpuMemcpyDeviceToHost));
     info[0] = it; info[1] = rel;
-    double* fr[] = {dgx, dgy, dgz, dgd, db, dx, dr, dz, dp, dq, dinv, part, red};
-    for (double* f : fr) (void)gpuFree(f);
-    (void)gpuFree(dact);
     return 0;
 }
 

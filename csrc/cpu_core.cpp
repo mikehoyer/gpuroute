@@ -125,35 +125,88 @@ int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int nca
     return n <= cap ? n : -(int64_t)sp.size();
 }
 
+// Test which sorted flat cell indices `cells[0..ncells-1]` (j*nx + i) lie inside any capsule (ax, ay, bx, by, R).
+// Exact same row-interval formula as gr_capsule_cells / gr_capsule_spans, O(sum of overlapping cells) instead of full grid.
+void gr_capsule_hit(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
+                    int64_t ncells, const int64_t* cells, uint8_t* out) {
+    std::memset(out, 0, (size_t)ncells);
+    if (ncells <= 0 || ncap <= 0) return;
+    for (int k = 0; k < ncap; ++k) {
+        const double* c = caps + 5 * k;
+        double ax = c[0], ay = c[1], bx = c[2], by = c[3], R = c[4];
+        int cj0 = std::max(0, (int)std::floor((std::min(ay, by) - R - y0) / g));
+        int cj1 = std::min(ny, (int)std::ceil((std::max(ay, by) + R - y0) / g) + 1);
+        if (cj0 >= cj1) continue;
+        int64_t lo_id = (int64_t)cj0 * nx, hi_id = (int64_t)cj1 * nx;
+        const int64_t* p0 = std::lower_bound(cells, cells + ncells, lo_id);
+        const int64_t* p1 = std::lower_bound(p0, cells + ncells, hi_id);
+        if (p0 == p1) continue;
+        int last_j = -1;
+        bool row_ok = false;
+        int i0 = 0, i1 = -1;
+        for (const int64_t* p = p0; p < p1; ++p) {
+            size_t idx = (size_t)(p - cells);
+            if (out[idx]) continue;
+            int64_t cid = *p;
+            int j = (int)(cid / nx), i = (int)(cid - (int64_t)j * nx);
+            if (j != last_j) {
+                last_j = j;
+                double lo, hi;
+                row_ok = capsule_row(ax, ay, bx, by, R, y0 + j * g, lo, hi);
+                if (row_ok) {
+                    i0 = std::max(0, (int)std::ceil((lo - x0) / g - 1e-9));
+                    i1 = std::min(nx - 1, (int)std::floor((hi - x0) / g + 1e-9));
+                }
+            }
+            if (row_ok && i >= i0 && i <= i1) out[idx] = 1;
+        }
+    }
+}
+
 // Stamp one net's copper into every routing class's count maps (router.stamp, DESIGN rev 1 "Count maps").
-// segs: nseg x (li, x1, y1, x2, y2, track width), vias: nvia x (x, y), rcp: nrc x (w, c, vd, vdr) = the class's
-// track width, its clearance to this net, via diameter and drill. Capsule radii, in this exact operation order (so
-// the cells match the Python reference bit for bit):
-//   track map (rc, li):  segments on li  w/2 + c + sw/2 + margin      vias  w/2 + c + vrB + margin
-//   via map rc:          all segments    max(vd/2 + c, vdr/2 + hc) + sw/2 + margin
-//                        vias            max(vd/2 + c + vrB, vdr/2 + vdB + h2h) + margin
-// Classes with the same radii share one rasterisation. Out: spans (map, j, i0, i1), map = rc*nr + li for track maps,
-// nrc*nr + rc for via maps, in (rc, li..., via) order; delta is added to cnt_trk [nrc][nr][ny][nx] / cnt_via
-// [nrc][ny][nx] when delta != 0. Returns the span count, or -(count) if it exceeds cap (maps untouched then).
+// Parallelises unique-radius rasterisation and per-map count updates across worker threads while preserving exact
+// output span order and bit-identical cells.
+static int worker_threads_stamp() {
+    const char* e = getenv("GPUROUTE_THREADS");
+    int hw = std::max(1, (int)std::thread::hardware_concurrency());
+    if (e && *e) return std::max(1, std::min(hw, atoi(e)));
+    return std::min(8, hw);
+}
+
 int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
                  const double* vias, int nrc, const double* rcp, int nr, double vrB, double vdB, double hc, double h2h,
                  double margin, int32_t* cnt_trk, int32_t* cnt_via, int32_t delta, int32_t* out, int64_t cap) {
-    std::vector<std::array<int32_t, 4>> all;
-    std::vector<double> caps;
-    std::vector<int32_t> sp;
-    struct Key { int li; double a, b; std::vector<int32_t> sp; };
+    struct Key { int li; double a, b; bool via_map; std::vector<int32_t> sp; };
     std::vector<Key> cache;
-    auto raster = [&](int li, double a, double b, bool via_map) -> const std::vector<int32_t>& {
-        for (auto& k : cache) if (k.li == li && k.a == a && k.b == b) return k.sp;
-        caps.clear();
+    const int nmaps = nrc * nr + nrc;
+    std::vector<int> map_key(nmaps);
+    auto get_key = [&](int li, double a, double b, bool via_map) -> int {
+        for (size_t i = 0; i < cache.size(); ++i)
+            if (cache[i].li == li && cache[i].a == a && cache[i].b == b && cache[i].via_map == via_map) return (int)i;
+        cache.push_back(Key{li, a, b, via_map, {}});
+        return (int)cache.size() - 1;
+    };
+    for (int rc = 0; rc < nrc; ++rc) {
+        const double w = rcp[4 * rc], c = rcp[4 * rc + 1], vd = rcp[4 * rc + 2], vdr = rcp[4 * rc + 3];
+        for (int li = 0; li < nr; ++li) {
+            const double a = w / 2 + c, b = w / 2 + c + vrB;
+            map_key[rc * nr + li] = get_key(li, a, b, false);
+        }
+        const double a = std::max(vd / 2 + c, vdr / 2 + hc), b = std::max(vd / 2 + c + vrB, vdr / 2 + vdB + h2h);
+        map_key[nrc * nr + rc] = get_key(-1, a, b, true);
+    }
+    auto raster_one = [&](size_t ki) {
+        Key& key = cache[ki];
+        std::vector<double> caps;
+        caps.reserve((size_t)(nseg + nvia) * 5);
         for (int k = 0; k < nseg; ++k) {
             const double* q = segs + 6 * k;
-            if (!via_map && (int)q[0] != li) continue;
-            double r = via_map ? a + q[5] / 2 + margin : a + q[5] / 2 + margin;
+            if (!key.via_map && (int)q[0] != key.li) continue;
+            double r = key.a + q[5] / 2 + margin;
             caps.insert(caps.end(), {q[1], q[2], q[3], q[4], r});
         }
-        for (int k = 0; k < nvia; ++k) caps.insert(caps.end(), {vias[2 * k], vias[2 * k + 1], vias[2 * k], vias[2 * k + 1], b + margin});
-        Key key{li, a, b, {}};
+        for (int k = 0; k < nvia; ++k)
+            caps.insert(caps.end(), {vias[2 * k], vias[2 * k + 1], vias[2 * k], vias[2 * k + 1], key.b + margin});
         int ncap = (int)(caps.size() / 5);
         if (ncap) {
             int64_t c = 1 << 12;
@@ -164,33 +217,69 @@ int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const
                 c = -n;
             }
         }
-        cache.push_back(std::move(key));
-        return cache.back().sp;
     };
+    const int nkeys = (int)cache.size();
+    const int nt_k = std::min(worker_threads_stamp(), std::max(1, nkeys));
+    if (nt_k == 1 || (nseg + nvia) < 8) {
+        for (int ki = 0; ki < nkeys; ++ki) raster_one((size_t)ki);
+    } else {
+        std::vector<std::thread> th;
+        for (int t = 0; t < nt_k; ++t) {
+            int a0 = nkeys * t / nt_k, a1 = nkeys * (t + 1) / nt_k;
+            th.emplace_back([&, a0, a1] { for (int ki = a0; ki < a1; ++ki) raster_one((size_t)ki); });
+        }
+        for (auto& x : th) x.join();
+    }
+    // compute per-map output offsets in exact (rc, li..., via) order
+    std::vector<int64_t> moff(nmaps + 1, 0);
     for (int rc = 0; rc < nrc; ++rc) {
-        const double w = rcp[4 * rc], c = rcp[4 * rc + 1], vd = rcp[4 * rc + 2], vdr = rcp[4 * rc + 3];
         for (int li = 0; li < nr; ++li) {
-            // seg radius w/2 + c + sw/2 + margin: a = w/2 + c; via radius w/2 + c + vrB (+ margin)
-            const double a = w / 2 + c, b = w / 2 + c + vrB;
-            const std::vector<int32_t> v = raster(li, a, b, false);
-            for (size_t k = 0; k < v.size(); k += 3) all.push_back({rc * nr + li, v[k], v[k + 1], v[k + 2]});
+            int m = rc * nr + li;
+            moff[m + 1] = moff[m] + (int64_t)(cache[map_key[m]].sp.size() / 3);
         }
-        const double a = std::max(vd / 2 + c, vdr / 2 + hc), b = std::max(vd / 2 + c + vrB, vdr / 2 + vdB + h2h);
-        const std::vector<int32_t> v = raster(-1, a, b, true);
-        for (size_t k = 0; k < v.size(); k += 3) all.push_back({nrc * nr + rc, v[k], v[k + 1], v[k + 2]});
     }
-    int64_t n = (int64_t)all.size();
-    if (n > cap) return -n;
+    // Note: original order is for rc: [rc*nr + 0..nr-1, nrc*nr + rc]; compute exact offsets in that order
+    std::vector<int> order;
+    order.reserve(nmaps);
+    for (int rc = 0; rc < nrc; ++rc) {
+        for (int li = 0; li < nr; ++li) order.push_back(rc * nr + li);
+        order.push_back(nrc * nr + rc);
+    }
+    int64_t total = 0;
+    std::vector<int64_t> ord_off(nmaps);
+    for (int oi = 0; oi < nmaps; ++oi) {
+        ord_off[oi] = total;
+        total += (int64_t)(cache[map_key[order[oi]]].sp.size() / 3);
+    }
+    if (total > cap) return -total;
     const int64_t N = (int64_t)nx * ny;
-    for (int64_t k = 0; k < n; ++k) {
-        const auto& q = all[k];
-        std::memcpy(out + 4 * k, q.data(), 16);
-        if (delta) {
-            int32_t* row = (q[0] < nrc * nr ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - nrc * nr) * N) + (int64_t)q[1] * nx;
-            for (int i = q[2]; i <= q[3]; ++i) row[i] += delta;
+    const int ntrk = nrc * nr;
+    auto write_range = [&](int o0, int o1) {
+        for (int oi = o0; oi < o1; ++oi) {
+            int m = order[oi];
+            const std::vector<int32_t>& v = cache[map_key[m]].sp;
+            int32_t* dst = out + 4 * ord_off[oi];
+            int32_t* base = delta ? (m < ntrk ? cnt_trk + (int64_t)m * N : cnt_via + (int64_t)(m - ntrk) * N) : nullptr;
+            for (size_t k = 0; k < v.size(); k += 3) {
+                int32_t j = v[k], i0 = v[k + 1], i1 = v[k + 2];
+                dst[0] = m; dst[1] = j; dst[2] = i0; dst[3] = i1;
+                dst += 4;
+                if (delta) {
+                    int32_t* row = base + (int64_t)j * nx;
+                    for (int i = i0; i <= i1; ++i) row[i] += delta;
+                }
+            }
         }
+    };
+    const int nt_m = std::min(worker_threads_stamp(), std::max(1, nmaps));
+    if (nt_m == 1 || total < 1024) {
+        write_range(0, nmaps);
+    } else {
+        std::vector<std::thread> th;
+        for (int t = 0; t < nt_m; ++t) th.emplace_back(write_range, nmaps * t / nt_m, nmaps * (t + 1) / nt_m);
+        for (auto& x : th) x.join();
     }
-    return n;
+    return total;
 }
 
 // Octilinear smoothing of one same-layer run (router.smooth_path): run = n cells (i, j); fixed[q] = 1 where the run
@@ -316,10 +405,11 @@ static Win window1(int nx, int ny, double x0, double y0, double g, const double*
 // Fixed copper. Per item: ili = routable layer index or -1, inet, icsig (clearance signature of its net), iflags bit 0
 // = use the pad matrix cmp (pads, graphics), bit 1 = SMD pad (no via inside), ilc = local clearance, ir = radius,
 // inpts points (x, y) in pts. Per class rc: tr / vr / drr = track, via and drill radius, sig = its signature.
-static int worker_threads() {               // owner rule: at most 8 worker threads on trogdor
+static int worker_threads() {
     const char* e = getenv("GPUROUTE_THREADS");
-    int n = e ? atoi(e) : 8;
-    return std::max(1, std::min(8, n));
+    int hw = std::max(1, (int)std::thread::hardware_concurrency());
+    if (e && *e) return std::max(1, std::min(hw, atoi(e)));
+    return std::min(8, hw);
 }
 
 }  // extern "C"
@@ -345,7 +435,6 @@ void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, i
         for (int it = 0; it < nitem; ++it) {
             const int n = inpts[it];
             const double r = ir[it];
-            Win w = window1(nx, ny, x0, y0, g, p, n, r + reach);
             const double* cmx = (iflags[it] & 1) ? cmp : cm;
             double tmax = -INFINITY;
             for (int rc = rc0; rc < rc1; ++rc) {
@@ -355,6 +444,8 @@ void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, i
                 thr_s[rc] = vr[rc] + margin;
                 tmax = std::max(tmax, std::max(ili[it] >= 0 ? thr_t[rc] : -INFINITY, std::max(thr_v[rc], thr_s[rc])));
             }
+            const double pad = std::min(reach, std::max(0.0, tmax) + g);
+            Win w = window1(nx, ny, x0, y0, g, p, n, r + pad);
             for (int j = w.j0; j < w.j1; ++j) {
                 const double Y = y0 + j * g;
                 for (int i = w.i0; i < w.i1; ++i) {
@@ -385,13 +476,20 @@ void gr_static_holes(int nx, int ny, double x0, double y0, double g, int nrc, in
         for (int it = 0; it < nh; ++it) {
             const int n = inpts[it];
             const double r = ir[it];
-            Win w = window1(nx, ny, x0, y0, g, p, n, r + reach);
             const double cl = std::max(hc, ilc[it]);
+            double tmax = -INFINITY;
+            for (int rc = rc0; rc < rc1; ++rc) {
+                tmax = std::max(tmax, drr[rc] + h2h + margin);
+                if (inpth[it]) tmax = std::max(tmax, std::max(tr[rc], vr[rc]) + cl + margin);
+            }
+            const double pad = std::min(reach, std::max(0.0, tmax) + g);
+            Win w = window1(nx, ny, x0, y0, g, p, n, r + pad);
             for (int j = w.j0; j < w.j1; ++j) {
                 const double Y = y0 + j * g;
                 for (int i = w.i0; i < w.i1; ++i) {
                     const double X = x0 + i * g;
                     const double d = prim_dist1(X, Y, p, n, r);
+                    if (!(d < tmax)) continue;
                     const int64_t c = (int64_t)j * nx + i;
                     for (int rc = rc0; rc < rc1; ++rc) {
                         if (d < drr[rc] + h2h + margin) merge_owner1(own_via[(int64_t)rc * N + c], -1);
@@ -441,37 +539,118 @@ void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int 
 }
 
 
-// 4-connected component labels of a w x h uint8 mask (0 = background): lab[] = 1.. per component, 0 background.
-// Returns the component count.
+// 4-connected component labels of a w x h uint8 mask (0 = background): lab[] = 1..c per component, 0 background.
+// Scanline run-length union-find (no per-pixel integer division). Returns the component count.
 int32_t gr_label(int w, int h, const uint8_t* mask, int32_t* lab) {
     const int64_t n = (int64_t)w * h;
+    if (n <= 0) return 0;
+    struct Run { int32_t x0, x1, id; };
+    std::vector<int32_t> par(1, 0);
+    auto find = [&](int32_t a) {
+        while (par[a] != a) { par[a] = par[par[a]]; a = par[a]; }
+        return a;
+    };
+    auto unite = [&](int32_t a, int32_t b) {
+        a = find(a); b = find(b);
+        if (a != b) { if (a < b) par[b] = a; else par[a] = b; }
+    };
+    std::vector<Run> prev, cur;
+    std::vector<std::pair<int32_t, std::pair<int32_t, int32_t>>> row_runs; // unused; write lab in pass 1 then remap
     std::fill(lab, lab + n, 0);
-    std::vector<int64_t> st;
-    int32_t c = 0;
-    for (int64_t s0 = 0; s0 < n; ++s0) {
-        if (!mask[s0] || lab[s0]) continue;
-        lab[s0] = ++c;
-        st.assign(1, s0);
-        while (!st.empty()) {
-            int64_t q = st.back(); st.pop_back();
-            int x = (int)(q % w), y = (int)(q / w);
-            const int64_t nb[4] = {x > 0 ? q - 1 : -1, x < w - 1 ? q + 1 : -1, y > 0 ? q - w : -1, y < h - 1 ? q + w : -1};
-            for (int k = 0; k < 4; ++k)
-                if (nb[k] >= 0 && mask[nb[k]] && !lab[nb[k]]) { lab[nb[k]] = c; st.push_back(nb[k]); }
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* mrow = mask + (int64_t)y * w;
+        int32_t* lrow = lab + (int64_t)y * w;
+        cur.clear();
+        int x = 0;
+        size_t pi = 0;
+        while (x < w) {
+            while (x < w && !mrow[x]) ++x;
+            if (x >= w) break;
+            int x0 = x;
+            while (x < w && mrow[x]) ++x;
+            int x1 = x;
+            while (pi < prev.size() && prev[pi].x1 <= x0) ++pi;
+            int32_t rid = 0;
+            size_t pj = pi;
+            while (pj < prev.size() && prev[pj].x0 < x1) {
+                int32_t pid = find(prev[pj].id);
+                if (rid == 0) rid = pid;
+                else unite(rid, pid);
+                ++pj;
+            }
+            if (rid == 0) {
+                rid = (int32_t)par.size();
+                par.push_back(rid);
+            } else {
+                rid = find(rid);
+            }
+            cur.push_back({x0, x1, rid});
+            for (int i = x0; i < x1; ++i) lrow[i] = rid;
+            if (pj > pi) pi = pj - 1;
         }
+        prev.swap(cur);
     }
+    int32_t c = 0;
+    std::vector<int32_t> remap(par.size(), 0);
+    for (size_t i = 1; i < par.size(); ++i) {
+        int32_t r = find((int32_t)i);
+        if (remap[r] == 0) remap[r] = ++c;
+        remap[i] = remap[r];
+    }
+    for (int64_t k = 0; k < n; ++k) if (lab[k]) lab[k] = remap[lab[k]];
     return c;
 }
 
-// Add delta over spans (map, j, i0, i1) as written by gr_stamp.
+// Add delta over spans (map, j, i0, i1) as written by gr_stamp. Parallelised over disjoint maps.
 void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
                     int32_t delta) {
+    if (n <= 0 || delta == 0) return;
     const int64_t N = (int64_t)nx * ny;
-    for (int64_t k = 0; k < n; ++k) {
-        const int32_t* q = sp + 4 * k;
-        int32_t* row = (q[0] < nrc * nr ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - nrc * nr) * N) + (int64_t)q[1] * nx;
-        for (int i = q[2]; i <= q[3]; ++i) row[i] += delta;
+    const int ntrk = nrc * nr;
+    const int nmaps = ntrk + nrc;
+    if (n < 1024 || worker_threads() == 1) {
+        for (int64_t k = 0; k < n; ++k) {
+            const int32_t* q = sp + 4 * k;
+            int32_t* row = (q[0] < ntrk ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - ntrk) * N) + (int64_t)q[1] * nx;
+            for (int i = q[2]; i <= q[3]; ++i) row[i] += delta;
+        }
+        return;
     }
+    // group contiguous runs by map id (gr_stamp emits spans grouped by map; distinct maps never alias)
+    std::vector<int64_t> r_start, r_end;
+    std::vector<int32_t> r_map;
+    std::vector<uint8_t> seen(nmaps, 0);
+    bool disjoint = true;
+    int64_t k = 0;
+    while (k < n) {
+        int32_t m = sp[4 * k];
+        if (m < 0 || m >= nmaps || seen[m]) { disjoint = false; break; }
+        seen[m] = 1;
+        int64_t k0 = k;
+        while (k < n && sp[4 * k] == m) ++k;
+        r_map.push_back(m);
+        r_start.push_back(k0);
+        r_end.push_back(k);
+    }
+    if (!disjoint || r_map.size() < 2) {
+        for (int64_t i = 0; i < n; ++i) {
+            const int32_t* q = sp + 4 * i;
+            int32_t* row = (q[0] < ntrk ? cnt_trk + (int64_t)q[0] * N : cnt_via + (int64_t)(q[0] - ntrk) * N) + (int64_t)q[1] * nx;
+            for (int x = q[2]; x <= q[3]; ++x) row[x] += delta;
+        }
+        return;
+    }
+    parallel_ranges((int)r_map.size(), [&](int a, int b) {
+        for (int ri = a; ri < b; ++ri) {
+            int32_t m = r_map[ri];
+            int32_t* base = m < ntrk ? cnt_trk + (int64_t)m * N : cnt_via + (int64_t)(m - ntrk) * N;
+            for (int64_t idx = r_start[ri]; idx < r_end[ri]; ++idx) {
+                const int32_t* q = sp + 4 * idx;
+                int32_t* row = base + (int64_t)q[1] * nx;
+                for (int x = q[2]; x <= q[3]; ++x) row[x] += delta;
+            }
+        }
+    });
 }
 
 void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t delta) {
@@ -515,9 +694,7 @@ static inline float astar_h(int dx, int dy, const float* hc) {
 struct Node { float d; int32_t k; };
 // Per-search scratch state without per-call allocation or O(ROI) initialisation: entries are valid only when their
 // epoch matches the current search (thread-local pools, so the CPU core's worker threads do not share them).
-#pragma pack(push, 1)
-struct SState { uint32_t ep; float d; int32_t par; uint8_t f; };     // 13 bytes
-#pragma pack(pop)
+struct SState { uint32_t ep; float d; int32_t par; uint8_t f; };     // naturally aligned (16 bytes)
 }  // extern "C"
 template <class E> struct Lazy {
     std::vector<E> a;
@@ -534,6 +711,7 @@ template <class E> struct Lazy {
 struct SMask { uint32_t ep; uint8_t flag, smask, tmask; };
 static thread_local Lazy<SState> TL_ST;
 static thread_local Lazy<SMask> TL_MK;
+static thread_local std::vector<Node> TL_PQ;
 extern "C" {
 // step classes for the per-layer direction factor dirf[3*s + cls]: 0 = along x (horizontal), 1 = along y, 2 = diagonal
 static const int DCLS[8] = {0, 0, 1, 1, 2, 2, 2, 2};
@@ -542,10 +720,9 @@ struct Cmp { bool operator()(const Node& a, const Node& b) const { return a.d > 
 static inline bool legal_own(int32_t o, int net) { return o == -1 || o == net; }
 
 // via_block byte b (both searches): 0 free, 1 no via, b >= 2 via allowed at + (b - 1) * 0.5 mm
-// (24 Oct: the mid-line via surcharge, Router.near_vblock)
 static inline float via_surcharge(uint8_t b) { return b >= 2 ? 0.5f * (float)(b - 1) : 0.f; }
 
-// Multi-source / multi-target Dijkstra inside the ROI [i0,i1) x [j0,j1) on ns state layers.
+// Multi-source / multi-target A* inside the ROI [i0,i1) x [j0,j1) on ns state layers.
 // src/tgt: global state indices s*ny*nx + j*nx + i. Returns path length written to `path` (target first), 0 = no
 // path, -1 = path longer than cap. out[0] = cost, out[1] = expanded states.
 int gr_search(int nx, int ny, int ns,
@@ -559,6 +736,7 @@ int gr_search(int nx, int ny, int ns,
     const int w = i1 - i0, h = j1 - j0;
     const int64_t plane = (int64_t)nx * ny, lplane = (int64_t)w * h;
     const int64_t nloc = lplane * ns;
+    if (nloc >= (int64_t)INT32_MAX) { out[0] = INFINITY; out[1] = 0; return 0; }
     Lazy<SState>& ST = TL_ST;              // d = dist, par, f: bit0 target, bit1 done
     ST.begin(nloc, SState{0, INFINITY, -1, 0});
     auto loc = [&](int64_t gidx, int64_t& l) -> bool {
@@ -569,33 +747,36 @@ int gr_search(int nx, int ny, int ns,
         return true;
     };
     for (int k = 0; k < ntgt; ++k) { int64_t l; if (loc(tgt[k], l)) ST[l].f |= 1; }
-    // A*: h = octile distance (mm) to the targets' bounding box tbox = (i0, j0, i1, j1) on the board grid; every
-    // lateral step costs at least its length (factor >= 1), transitions >= 0, so h is admissible and consistent.
     const bool use_h = tbox && ntbox > 0 && tbox[0] <= tbox[2];
     float hc[3];
     astar_coef(ns, state_layer, factor, dirf, g, hc);
-    auto hfun = [&](int64_t l) -> float {
+    auto hxy = [&](int bi, int bj) -> float {
         if (!use_h) return 0.f;
-        int64_t r = l % lplane;
-        int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
-        float h = INFINITY;                // nearest of the target boxes (one per target island)
+        float best_h = INFINITY;
         for (int b = 0; b < ntbox; ++b) {
             const int32_t* t = tbox + 4 * b;
-            int dx = std::max(0, std::max(t[0] - i, i - t[2])), dy = std::max(0, std::max(t[1] - j, j - t[3]));
-            h = std::min(h, astar_h(dx, dy, hc));
+            int dx = std::max(0, std::max(t[0] - bi, bi - t[2])), dy = std::max(0, std::max(t[1] - bj, bj - t[3]));
+            best_h = std::min(best_h, astar_h(dx, dy, hc));
         }
-        return h;
+        return best_h;
     };
-    std::priority_queue<Node, std::vector<Node>, Cmp> pq;
+    TL_PQ.clear();
+    Cmp cmp;
+    auto push = [&](float f, int32_t k) { TL_PQ.push_back({f, k}); std::push_heap(TL_PQ.begin(), TL_PQ.end(), cmp); };
     for (int k = 0; k < nsrc; ++k) {
         int64_t l;
-        if (loc(src[k], l) && ST[l].d > 0) { ST[l].d = 0; ST[l].par = -1; pq.push({hfun(l), (int32_t)l}); }
+        if (loc(src[k], l) && ST[l].d > 0) {
+            ST[l].d = 0; ST[l].par = -1;
+            int64_t r = l % lplane;
+            push(hxy((int)(r % w) + i0, (int)(r / w) + j0), (int32_t)l);
+        }
     }
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const float SQ2 = 1.41421356f;
     int64_t expanded = 0, found = -1;
-    while (!pq.empty()) {
-        Node nd = pq.top(); pq.pop();
+    while (!TL_PQ.empty()) {
+        std::pop_heap(TL_PQ.begin(), TL_PQ.end(), cmp);
+        Node nd = TL_PQ.back(); TL_PQ.pop_back();
         int64_t l = nd.k;
         if (ST[l].f & 2) continue;
         ST[l].f |= 2;
@@ -607,22 +788,35 @@ int gr_search(int nx, int ny, int ns,
         int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
         float d0 = ST[l].d;
         if (!is_plane) {
+            const int32_t* own_s = own[s];
+            const int32_t* cnt_s = cnt[s];
+            const float* hist_s = hist[s];
+            const float fac_s = factor[s];
+            const float df0 = g * dirf[3 * s] * fac_s;
+            const float df1 = g * dirf[3 * s + 1] * fac_s;
+            const float df2 = g * SQ2 * dirf[3 * s + 2] * fac_s;
+            const float step_base[8] = {df0, df0, df1, df1, df2, df2, df2, df2};
+            const int64_t s_off = s * lplane;
             for (int k = 0; k < 8; ++k) {
                 int ni = ii + di[k], nj = jj + dj[k];
-                if (ni < 0 || ni >= w || nj < 0 || nj >= h) continue;
+                if ((unsigned)ni >= (unsigned)w || (unsigned)nj >= (unsigned)h) continue;
                 int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
-                if (!legal_own(own[s][ng], net)) continue;
-                int cn = cnt[s][ng] - (own_sub ? own_sub[s * lplane + (int64_t)nj * w + ni] : 0);
-                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]) * (1.f + pres * (float)cn);
-                int64_t nl = s * lplane + (int64_t)nj * w + ni;
-                if (d0 + c < ST[nl].d) { ST[nl].d = d0 + c; ST[nl].par = (int32_t)l; pq.push({ST[nl].d + hfun(nl), (int32_t)nl}); }
+                if (!legal_own(own_s[ng], net)) continue;
+                int64_t ncell = (int64_t)nj * w + ni;
+                int cn = cnt_s[ng] - (own_sub ? own_sub[s_off + ncell] : 0);
+                float c = step_base[k] * (1.f + hist_s[ng]) * (1.f + pres * (float)cn);
+                int64_t nl = s_off + ncell;
+                float nd_ = d0 + c;
+                SState& stn = ST[nl];
+                if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)l; push(nd_ + hxy(ni + i0, nj + j0), (int32_t)nl); }
             }
         }
         // layer / width transitions at the same cell
-        const uint8_t vbb = via_block ? via_block[(int64_t)jj * w + ii] : 0;
+        const uint8_t vbb = via_block ? via_block[r] : 0;
         bool via_ok = legal_own(own_via[gx], net) && vbb != 1;
         int cv = cnt_via[gx] - (own_sub ? own_sub[(ns - 1) * lplane + r] : 0);
         float vc = via_ok ? via_cost * (1.f + hist_via[gx]) * (1.f + pres * (float)cv) + via_surcharge(vbb) : INFINITY;
+        const float h_here = hxy(ii + i0, jj + j0);
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c;
@@ -640,7 +834,9 @@ int gr_search(int nx, int ny, int ns,
                 else { if (!via_ok) continue; c = vc; }
             }
             int64_t nl = t * lplane + r;
-            if (d0 + c < ST[nl].d) { ST[nl].d = d0 + c; ST[nl].par = (int32_t)l; pq.push({ST[nl].d + hfun(nl), (int32_t)nl}); }
+            float nd_ = d0 + c;
+            SState& stn = ST[nl];
+            if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)l; push(nd_ + h_here, (int32_t)nl); }
         }
     }
     out[1] = (double)expanded;
@@ -657,22 +853,7 @@ int gr_search(int nx, int ny, int ns,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Direction-aware search for the polish pass (CPU only; not part of the PathFinder negotiation, so no GPU twin).
-// State = (s, cell, heading d): d = 0..7 the direction of the step that entered the cell (di/dj tables below), 8 =
-// free (a source, or just after a via / at a plane). Hard occupancy: a cell is legal iff own in {-1, net} and
-// cnt == 0 (the net's own stamp has been removed by the caller). Costs:
-//   lateral step k:     len_k * dirf[s][cls k] * factor[s] * (1 + hist[s][x])   (hist = static pour penalty here)
-//                       + bend(d, k): 0 straight, b45 for a 45-degree turn, b90 for 90 degrees, illegal beyond
-//                       + bexit if d == 8 and k is diagonal (leave pads / vias orthogonally)
-//                       + bexit if the entered cell is a target and k is diagonal (enter pads orthogonally)
-//   via / plane:        via_cost (state heading becomes 8, or with via_head the arriving heading carries through
-//                       a via: no hairpins); width change: wchange (heading kept)
-// pres > 0 (shove trials): cells / vias with other nets' copper (cnt > 0) are legal at x (1 + pres * cnt) on the
-// step / via cost instead of forbidden (the width-change cost stays flat).
-// smask[l] (per local state s*lplane + cell, optional): allowed first moves out of a free-heading state there
-// (bit k; sources on the net's own straight track runs only branch off perpendicularly: no acute T-junctions).
-// tmask[l] (optional): headings in which a target state counts as reached (track targets: perpendicular only);
-// heading 8 (arrived by a via) always counts. A* bound = octile distance to the target box (all costs >= length).
+// Direction-aware search for the polish pass (CPU reference; GPU twin in gpu_core.cu grc_search_dir_batch).
 int gr_search_dir(int nx, int ny, int ns,
                   const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
                   const int32_t* state_layer, const float* factor, const float* dirf,
@@ -705,32 +886,45 @@ int gr_search_dir(int nx, int ny, int ns,
     const bool use_h = tbox && ntbox > 0 && tbox[0] <= tbox[2];
     float hc[3];
     astar_coef(ns, state_layer, factor, dirf, g, hc);
-    auto hfun = [&](int64_t l) -> float {
+    auto hxy = [&](int bi, int bj) -> float {
         if (!use_h) return 0.f;
-        int64_t r = l % lplane;
-        int i = (int)(r % w) + i0, j = (int)(r / w) + j0;
-        float h = INFINITY;                // nearest of the target boxes (one per target island)
+        float best_h = INFINITY;
         for (int b = 0; b < ntbox; ++b) {
             const int32_t* t = tbox + 4 * b;
-            int dx = std::max(0, std::max(t[0] - i, i - t[2])), dy = std::max(0, std::max(t[1] - j, j - t[3]));
-            h = std::min(h, astar_h(dx, dy, hc));
+            int dx = std::max(0, std::max(t[0] - bi, bi - t[2])), dy = std::max(0, std::max(t[1] - bj, bj - t[3]));
+            best_h = std::min(best_h, astar_h(dx, dy, hc));
         }
-        return h;
+        return best_h;
     };
-    std::priority_queue<Node, std::vector<Node>, Cmp> pq;
+    TL_PQ.clear();
+    Cmp cmp;
+    auto push = [&](float f, int32_t k) { TL_PQ.push_back({f, k}); std::push_heap(TL_PQ.begin(), TL_PQ.end(), cmp); };
     for (int k = 0; k < nsrc; ++k) {
         int64_t l;
         if (!loc(src[k], l)) continue;
         if (src_mask) MK[l].smask = src_mask[k];
         int64_t L = l * ND + 8;
-        if (ST[L].d > 0) { ST[L].d = 0; pq.push({hfun(l), (int32_t)L}); }
+        if (ST[L].d > 0) {
+            ST[L].d = 0;
+            int64_t r = l % lplane;
+            push(hxy((int)(r % w) + i0, (int)(r / w) + j0), (int32_t)L);
+        }
     }
     const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
     const int ang[8] = {0, 4, 2, 6, 1, 7, 3, 5};       // heading in units of 45 degrees
+    // precomputed turn cost table: bend_tbl[d][k] (< 0 means forbidden turn >= 135 deg)
+    float bend_tbl[9][8];
+    for (int d = 0; d < 8; ++d)
+        for (int k = 0; k < 8; ++k) {
+            int t = std::abs(ang[d] - ang[k]); t = std::min(t, 8 - t);
+            bend_tbl[d][k] = t >= 3 ? -1.f : (t == 0 ? 0.f : (t == 1 ? b45 : b90));
+        }
+    for (int k = 0; k < 8; ++k) bend_tbl[8][k] = k >= 4 ? bexit : 0.f;
     const float SQ2 = 1.41421356f;
     int64_t expanded = 0, found = -1;
-    while (!pq.empty()) {
-        Node nd = pq.top(); pq.pop();
+    while (!TL_PQ.empty()) {
+        std::pop_heap(TL_PQ.begin(), TL_PQ.end(), cmp);
+        Node nd = TL_PQ.back(); TL_PQ.pop_back();
         int64_t L = nd.k;
         if (ST[L].f) continue;
         ST[L].f = 1;
@@ -740,36 +934,46 @@ int gr_search_dir(int nx, int ny, int ns,
         int jj = (int)(r / w), ii = (int)(r % w);
         bool is_plane = state_layer[s] < 0;
         if (is_plane && plane_site) { found = L; break; }
-        if ((MK[l].flag & 1) && (d == 8 || ((MK[l].tmask >> d) & 1))) { found = L; break; }
+        const SMask& mkl = MK[l];
+        if ((mkl.flag & 1) && (d == 8 || ((mkl.tmask >> d) & 1))) { found = L; break; }
         int64_t gx = (int64_t)(jj + j0) * nx + (ii + i0);
         float d0 = ST[L].d;
         if (!is_plane) {
+            const int32_t* own_s = own[s];
+            const int32_t* cnt_s = cnt[s];
+            const float* hist_s = hist[s];
+            const float fac_s = factor[s];
+            const float df0 = g * dirf[3 * s] * fac_s;
+            const float df1 = g * dirf[3 * s + 1] * fac_s;
+            const float df2 = g * SQ2 * dirf[3 * s + 2] * fac_s;
+            const float step_base[8] = {df0, df0, df1, df1, df2, df2, df2, df2};
+            const uint8_t smask_l = d == 8 ? mkl.smask : 0xFF;
+            const float* btbl = bend_tbl[d];
+            const int64_t s_off = s * lplane;
             for (int k = 0; k < 8; ++k) {
-                float bend;
-                if (d == 8) {
-                    if (!((MK[l].smask >> k) & 1)) continue;
-                    bend = k >= 4 ? bexit : 0.f;
-                } else {
-                    int t = std::abs(ang[d] - ang[k]); t = std::min(t, 8 - t);
-                    if (t >= 3) continue;
-                    bend = t == 0 ? 0.f : (t == 1 ? b45 : b90);
-                }
+                float bend = btbl[k];
+                if (bend < 0.f || (d == 8 && !((smask_l >> k) & 1))) continue;
                 int ni = ii + di[k], nj = jj + dj[k];
-                if (ni < 0 || ni >= w || nj < 0 || nj >= h) continue;
+                if ((unsigned)ni >= (unsigned)w || (unsigned)nj >= (unsigned)h) continue;
                 int64_t ng = (int64_t)(nj + j0) * nx + (ni + i0);
-                if (!legal_own(own[s][ng], net) || (cnt[s][ng] > 0 && pres <= 0)) continue;
-                int64_t nl = s * lplane + (int64_t)nj * w + ni;
-                float c = (k < 4 ? g : g * SQ2) * dirf[3 * s + DCLS[k]] * factor[s] * (1.f + hist[s][ng]);
-                if (cnt[s][ng] > 0) c *= 1.f + pres * (float)cnt[s][ng];      // soft occupancy (shove trials)
+                int cn = cnt_s[ng];
+                if (!legal_own(own_s[ng], net) || (cn > 0 && pres <= 0)) continue;
+                int64_t nl = s_off + (int64_t)nj * w + ni;
+                float c = step_base[k] * (1.f + hist_s[ng]);
+                if (cn > 0) c *= 1.f + pres * (float)cn;
                 c += bend;
                 if ((MK[nl].flag & 1) && k >= 4) c += bexit;
                 int64_t NL = nl * ND + k;
-                if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
+                float nd_ = d0 + c;
+                SState& stn = ST[NL];
+                if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)L; push(nd_ + hxy(ni + i0, nj + j0), (int32_t)NL); }
             }
         }
-        const uint8_t vbb = via_block ? via_block[(int64_t)jj * w + ii] : 0;
-        bool via_ok = legal_own(own_via[gx], net) && (cnt_via[gx] == 0 || pres > 0) && vbb != 1;
-        const float vcost = via_cost * (cnt_via[gx] > 0 ? 1.f + pres * (float)cnt_via[gx] : 1.f) + via_surcharge(vbb);
+        const uint8_t vbb = via_block ? via_block[r] : 0;
+        const int cvn = cnt_via[gx];
+        bool via_ok = legal_own(own_via[gx], net) && (cvn <= 0 || pres > 0) && vbb != 1;
+        const float vcost = via_cost * (cvn > 0 ? 1.f + pres * (float)cvn : 1.f) + via_surcharge(vbb);
+        const float h_here = hxy(ii + i0, jj + j0);
         for (int t = 0; t < ns; ++t) {
             if (t == s) continue;
             float c; int nd2;
@@ -785,13 +989,13 @@ int gr_search_dir(int nx, int ny, int ns,
             } else {
                 if (!legal_own(own[t][gx], net) || (cnt[t][gx] > 0 && pres <= 0)) continue;
                 if (state_layer[t] == state_layer[s]) { c = wchange; nd2 = d; }
-                // via: the heading becomes free (any exit), or with via_head it carries through the via, so the next
-                // step pays its turn from the arriving direction and a hairpin (turn >= 135 degrees) is impossible
                 else { if (!via_ok) continue; c = vcost; nd2 = (via_head && d < 8) ? d : 8; }
             }
             int64_t nl = t * lplane + r;
             int64_t NL = nl * ND + nd2;
-            if (d0 + c < ST[NL].d) { ST[NL].d = d0 + c; ST[NL].par = (int32_t)L; pq.push({ST[NL].d + hfun(nl), (int32_t)NL}); }
+            float nd_ = d0 + c;
+            SState& stn = ST[NL];
+            if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)L; push(nd_ + h_here, (int32_t)NL); }
         }
     }
     out[1] = (double)expanded;

@@ -28,6 +28,20 @@ PERP = {0: 0b1100, 1: 0b1100, 2: 0b0011, 3: 0b0011, 4: 0b01100000, 7: 0b01100000
 STEP_K = {(DI[k], DJ[k]): k for k in range(8)}
 REV = (1, 0, 3, 2, 7, 6, 5, 4)                 # opposite step direction
 
+# Precomputed 256-entry lookup tables for arm_masks / lookup_masks
+_ARM_STRAIGHT = tuple(
+    bin(b).count('1') == 2 and any(((b >> a) & 1) and ((b >> REV[a]) & 1) for a in range(8))
+    for b in range(256)
+)
+_ARM_LEAVE = tuple(
+    sum(
+        (1 << k) for k in range(8)
+        if all(min(abs(ANG[k] - ANG[a]), 8 - abs(ANG[k] - ANG[a])) >= 2 for a in range(8) if (b >> a) & 1)
+    )
+    for b in range(256)
+)
+_REV_MASK_ARR = np.array([sum(((m >> REV[d]) & 1) << d for d in range(8)) for m in range(256)], dtype=np.uint8)
+
 
 class Params:
     pres0 = 2.0          # present-congestion factor, first iteration (sweep 23 Oct: fastest, same length)
@@ -163,7 +177,9 @@ class Router:
         self.net_prof = self.phys['net_prof'] if self.phys else {}
         self.hist_via = np.zeros((G.ny, G.nx), np.float32)
         self.routes = defaultdict(list)       # net -> list of paths (int64 state indices)
-        self.stamps = {}                      # net -> list of (array, kind, rc, li, flat idx)
+        self.stamps = {}                      # net -> int32 [n, 4] spans
+        self._stamp_bbox = {}                 # net -> (j0, j1, i0, i1) or None
+        self._defer_gpu = False
         self.unrouted = {}                    # net -> list of island ids not connected
         self.N = G.nx * G.ny
         self._S = {}
@@ -340,15 +356,17 @@ class Router:
         nrc = len(M.rcs)
         if delta < 0:
             sp = self.stamps.pop(net, None)
+            self._stamp_bbox.pop(net, None)
             if sp is not None and len(sp):
                 core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via, sp, -1)
-                if hasattr(core, 'on_stamp4'):
+                if not self._defer_gpu and hasattr(core, 'on_stamp4'):
                     core.on_stamp4(sp, -1)
             return
         t0 = time.perf_counter()
         segs, vias = self.net_geometry(net)
         if not segs and not vias:
             self.stamps[net] = np.zeros((0, 4), np.int32)
+            self._stamp_bbox[net] = None
             return
         nB = P.nets[net]
         sigB = nB['cclass']
@@ -361,9 +379,11 @@ class Router:
         sp = core.stamp(G, np.array(segs, np.float64), np.array(vias, np.float64), rcp, M.nr,
                         nB['via_diameter'] / 2, nB['via_drill'] / 2, P.rules['hole_clearance'],
                         P.rules['hole_to_hole'], MARGIN, self.cnt_trk, self.cnt_via, +1)
-        if hasattr(core, 'on_stamp4') and len(sp):
+        if not self._defer_gpu and hasattr(core, 'on_stamp4') and len(sp):
             core.on_stamp4(sp, +1)
         self.stamps[net] = sp
+        self._stamp_bbox[net] = (int(sp[:, 1].min()), int(sp[:, 1].max()),
+                                 int(sp[:, 2].min()), int(sp[:, 3].max())) if len(sp) else None
         self._ver[net] = self._ver.get(net, 0) + 1
         self.stats['stamp_s'] += time.perf_counter() - t0
 
@@ -790,7 +810,7 @@ class Router:
         return batches
 
     # ------------------------------------------------------------------ conflicts
-    def conflicts(self, net):
+    def conflicts(self, net, check_own_vias=True):
         """List of conflicting cells of the net's route: ('t', li, cell) / ('v', cell)."""
         M, N = self.m, self.N
         rcs = M.net_rcs[net]
@@ -823,7 +843,8 @@ class Router:
                     out.append(('t', int(li[i]), int(c_arr[i])))
                 if bad_v[i]:
                     out.append(('v', int(c_arr[i])))
-        out += self.own_via_clash(net)
+        if check_own_vias:
+            out += self.own_via_clash(net)
         return out
 
     def own_via_clash(self, net):
@@ -866,14 +887,14 @@ class Router:
         np.savez_compressed(path, **d)
 
     def load_routes(self, path):
-        z = np.load(path)
         rs = defaultdict(dict)
-        for key in z.files:
-            kind, net, *k = key.split('_')
-            if kind == 'r':
-                rs[int(net)][int(k[0])] = z[key]
-            else:
-                self.unrouted[int(net)] = z[key].tolist()
+        with np.load(path) as z:
+            for key in z.files:
+                kind, net, *k = key.split('_')
+                if kind == 'r':
+                    rs[int(net)][int(k[0])] = z[key]
+                else:
+                    self.unrouted[int(net)] = z[key].tolist()
         for net, d in rs.items():
             self.routes[net] = [d[k] for k in sorted(d)]
             self.stamp(net, +1)
@@ -891,8 +912,8 @@ class Router:
         self.routes = defaultdict(list)
         by_name = {n['name']: n['id'] for n in P.d['nets']}
         for t in sol['tracks']:
-            net = by_name[t['net_name']]
-            if net not in M.net_rcs:
+            net = by_name.get(t['net_name'])
+            if net is None or net not in M.net_rcs:
                 continue
             li = M.rl.index(t['layer'])
             ws = [M.rcs[r][1] for r in M.net_rcs[net]]
@@ -904,8 +925,8 @@ class Router:
             s_ = li * M.NV + v
             self.routes[net].append(np.array([s_ * N + c for c in cells], np.int64))
         for v_ in sol['vias']:
-            net = by_name[v_['net_name']]
-            if net not in M.net_rcs:
+            net = by_name.get(v_['net_name'])
+            if net is None or net not in M.net_rcs or M.nr < 2:
                 continue
             i, j = G.ij(*v_['pos'])
             c = j * G.nx + i
@@ -1427,37 +1448,37 @@ class Router:
         path ends allow every direction >= 90 degrees from their arms (no acute junctions at vias or track ends)."""
         M, N, nx = self.m, self.N, self.m.grid.nx
         plane = M.nr * M.NV
-        arms, node = defaultdict(set), set()
+        nv = M.NV
+        arms, node = {}, set()
         for path in paths:
             if len(path) == 0:
                 continue
-            s_arr, c_arr = (np.asarray(path) // N).tolist(), (np.asarray(path) % N).tolist()
+            p_arr = np.asarray(path)
+            s_arr, c_arr = (p_arr // N).tolist(), (p_arr % N).tolist()
             n = len(s_arr)
-            for a in range(n):
-                if s_arr[a] < plane and (a == 0 or a == n - 1):
-                    node.add((s_arr[a] // M.NV, c_arr[a]))
+            if s_arr[0] < plane:
+                node.add((s_arr[0] // nv, c_arr[0]))
+            if s_arr[-1] < plane:
+                node.add((s_arr[-1] // nv, c_arr[-1]))
             for a in range(n - 1):
                 sa, sb, ca, cb = s_arr[a], s_arr[a + 1], c_arr[a], c_arr[a + 1]
                 if sa == sb and sa < plane:
                     k = STEP_K[(cb % nx - ca % nx, cb // nx - ca // nx)]
-                    li = sa // M.NV
-                    arms[(li, ca)].add(k)
-                    arms[(li, cb)].add(REV[k])
-                elif ca == cb and (sa // M.NV) != (sb // M.NV):          # via (or plane entry) at this cell
-                    for s_ in (sa, sb):
-                        if s_ < plane:
-                            node.add((s_ // M.NV, ca))
+                    li = sa // nv
+                    ka, kb = (li, ca), (li, cb)
+                    arms[ka] = arms.get(ka, 0) | (1 << k)
+                    arms[kb] = arms.get(kb, 0) | (1 << REV[k])
+                elif ca == cb and (sa // nv) != (sb // nv):          # via (or plane entry) at this cell
+                    if sa < plane:
+                        node.add((sa // nv, ca))
+                    if sb < plane:
+                        node.add((sb // nv, ca))
         out = {}
         for key, ks in arms.items():
-            if key not in node:
-                if len(ks) != 2 or (lambda a, b: REV[a] != b)(*ks):
-                    out[key] = 0                                      # bend or junction: no branching
-                    continue
-            m = 0
-            for k in range(8):
-                if all(min(abs(ANG[k] - ANG[a]), 8 - abs(ANG[k] - ANG[a])) >= 2 for a in ks):
-                    m |= 1 << k
-            out[key] = m
+            if key not in node and not _ARM_STRAIGHT[ks]:
+                out[key] = 0                                      # bend or junction: no branching
+            else:
+                out[key] = _ARM_LEAVE[ks]
         return out
 
     def lookup_masks(self, pm, states, arrival=False):
@@ -1465,8 +1486,6 @@ class Router:
         arrival: as arrival-heading masks (a track arriving with heading d leaves the cell's arm towards REV[d])."""
         if not pm:
             return None
-        if arrival:
-            pm = {key: sum(((m >> REV[d]) & 1) << d for d in range(8)) for key, m in pm.items()}
         M, N = self.m, self.N
         st = np.asarray(states, np.int64)
         q = ((st // N) // M.NV) * N + st % N
@@ -1475,7 +1494,8 @@ class Router:
         o = np.argsort(keys)
         keys, vals = keys[o], vals[o]
         pos = np.clip(np.searchsorted(keys, q), 0, len(keys) - 1)
-        return np.where(keys[pos] == q, vals[pos], 0xFF).astype(np.uint8)
+        res = np.where(keys[pos] == q, vals[pos], 0xFF).astype(np.uint8)
+        return _REV_MASK_ARR[res] if arrival else res
 
     def pour_islands(self):
         """Per pour net (sorted): the number of separately connected groups of its pour fill, modelled like KiCad's
@@ -1563,11 +1583,14 @@ class Router:
         out = []
         if not hasattr(self, '_pour_sp'):
             self._pour_sp = {}
+        if not hasattr(self, '_pour_lab_cache'):
+            self._pour_lab_cache = {}
         self._pour_last = {}
         for k, (net, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in enumerate(self._pour_reg):
             sigB = P.nets[net]['cclass']
-            blk = np.zeros((j1 - j0, i1 - i0), np.uint8)
-            for other in self.routes:
+            active_sps = []
+            sig_parts = [self._ver.get(net, 0), len(self.routes.get(net, ()))]
+            for other in sorted(self.routes):
                 if other == net or not self.routes[other]:
                     continue
                 ver = self._ver.get(other, 0)
@@ -1583,7 +1606,16 @@ class Router:
                     sp = sp[(sp[:, 0] >= j0) & (sp[:, 0] < j1) & (sp[:, 2] >= i0) & (sp[:, 1] < i1)] if len(sp) else sp
                     self._pour_sp[(k, other)] = (ver, sp)
                 if len(sp):
-                    self.core.spans_mask(np.ascontiguousarray(sp), (i0, j0, i1, j1), blk)
+                    active_sps.append(sp)
+                    sig_parts.append((other, ver))
+            cache_sig = tuple(sig_parts)
+            cached = self._pour_lab_cache.get(k)
+            if cached is not None and cached[0] == cache_sig:
+                self._pour_last[k] = (cached[1], cached[2])
+                continue
+            blk = np.zeros((j1 - j0, i1 - i0), np.uint8)
+            for sp in active_sps:
+                self.core.spans_mask(np.ascontiguousarray(sp), (i0, j0, i1, j1), blk)
             free = base & (blk == 0)
             mine = att.copy()
             for p in self.routes.get(net, []):
@@ -1594,6 +1626,7 @@ class Router:
                 mine[jj[ok], ii[ok]] = True
             mine &= ins                                    # only the net's copper inside the zone outline
             lab, n = label4(free | mine)
+            self._pour_lab_cache[k] = (cache_sig, lab, mine)
             self._pour_last[k] = (lab, mine)
         # connected groups per pour net: fill islands holding its copper, joined by any of its routed paths or
         # fixed islands (pads, pre-routes: connected copper, any layer) that touch several of them
@@ -1634,19 +1667,54 @@ class Router:
         not exactly symmetric between two nets, so the neighbour can be the one left in conflict)."""
         if self.conflicts(net):
             return True
-        sp = self.stamps.get(net)
-        if sp is None or not len(sp):
+        bb = self._stamp_bbox.get(net)
+        if bb is None:
             return False
-        j0, j1 = int(sp[:, 1].min()), int(sp[:, 1].max())
-        i0, i1 = int(sp[:, 2].min()), int(sp[:, 3].max())
-        for other, so in self.stamps.items():
-            if other == net or so is None or not len(so):
+        j0, j1, i0, i1 = bb
+        for other, bo in self._stamp_bbox.items():
+            if other == net or bo is None:
                 continue
-            if so[:, 1].max() < j0 or so[:, 1].min() > j1 or so[:, 3].max() < i0 or so[:, 2].min() > i1:
+            if bo[1] < j0 or bo[0] > j1 or bo[3] < i0 or bo[2] > i1:
                 continue
-            if self.conflicts(other):
+            if self.conflicts(other, check_own_vias=False):
                 return True
         return False
+
+    def trial_segs_conflict(self, net, segs):
+        """Fast conflict test for a candidate set of track segments of an unstamped `net` (no vias changed):
+        stamps only `segs`, checks only other nets whose stamp bbox overlaps `segs`'s spans, then unstamps."""
+        if not segs:
+            return False
+        M, P, G = self.m, self.m.prob, self.m.grid
+        nrc = len(M.rcs)
+        nB = P.nets[net]
+        sigB = nB['cclass']
+        if not hasattr(self, '_rcp_cache'):
+            self._rcp_cache = {}
+        rcp = self._rcp_cache.get(sigB)
+        if rcp is None:
+            rcp = np.array([(w, float(self.cmat[sig, sigB]), vd, vdr) for (sig, w, vd, vdr) in M.rcs], np.float64)
+            self._rcp_cache[sigB] = rcp
+        sp = self.core.stamp(G, np.array(segs, np.float64), np.zeros((0, 2), np.float64), rcp, M.nr,
+                             nB['via_diameter'] / 2, nB['via_drill'] / 2, P.rules['hole_clearance'],
+                             P.rules['hole_to_hole'], MARGIN, self.cnt_trk, self.cnt_via, +1)
+        if not len(sp):
+            return False
+        hit = False
+        try:
+            j0, j1 = int(sp[:, 1].min()), int(sp[:, 1].max())
+            i0, i1 = int(sp[:, 2].min()), int(sp[:, 3].max())
+            for other, bo in self._stamp_bbox.items():
+                if other == net or bo is None:
+                    continue
+                if bo[1] < j0 or bo[0] > j1 or bo[3] < i0 or bo[2] > i1:
+                    continue
+                if self.conflicts(other, check_own_vias=False):
+                    hit = True
+                    break
+        finally:
+            self.core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via, sp, -1)
+        return hit
 
     def blockers(self, net, cells):
         """Other nets whose copper causes the net's conflict cells (their stamps cover the cell in the map the
@@ -1990,8 +2058,9 @@ class Router:
                     zk = len(self._spoke_zones)
                     self._spoke_zones.append(dict(net=net, li=li, zcl=zcl, rr=rr, cells=allc, sfree=sfree, pads=pads))
                     for dirs, kind in zip(pads, kinds):
-                        self._spokes.append((net, li, [d if d is not None else np.zeros(0, np.int64) for d in dirs],
-                                             zk))
+                        d_arrs = [d if d is not None else np.zeros(0, np.int64) for d in dirs]
+                        d_idx = [np.searchsorted(allc, d) for d in d_arrs if len(d)]
+                        self._spokes.append((net, li, d_arrs, zk, d_idx))
                         self._spoke_kind.append(kind)
         if not hasattr(self, '_spoke_dyn'):
             self._spoke_dyn = {}
@@ -2010,22 +2079,18 @@ class Router:
                     caps = [(x1, y1, x2, y2, w / 2 + c + Z['rr']) for (l, x1, y1, x2, y2, w) in segs if l == Z['li']]
                     rv = P.nets[other]['via_diameter'] / 2
                     caps += [(x, y, x, y, rv + c + Z['rr']) for (x, y) in vias]
-                    blk = np.zeros(len(Z['cells']), bool)
                     if caps:
-                        cc = self.core.capsule_cells(G, np.array(caps))
-                        blk = np.isin(Z['cells'], cc)
+                        blk = self.core.capsule_hit(G, np.array(caps, np.float64), Z['cells'])
+                    else:
+                        blk = np.zeros(len(Z['cells']), bool)
                     got = (ver, blk)
                     self._spoke_dyn[(zk, other)] = got
                 free &= ~got[1]
             free_by_zone.append(free)
         out = []
-        for net, li, dirs, zk in self._spokes:
-            Z, free = self._spoke_zones[zk], free_by_zone[zk]
-            n = 0
-            for d in dirs:
-                if len(d):
-                    n += bool(free[np.searchsorted(Z['cells'], d)].all())
-            out.append(n)
+        for net, li, dirs, zk, d_idx in self._spokes:
+            free = free_by_zone[zk]
+            out.append(sum(1 for ix in d_idx if free[ix].all()))
         return tuple(out)
 
     def _static_free(self, items, holes, net, zcl, rr):
@@ -2082,9 +2147,8 @@ class Router:
                 if a < min(2, b) and (self._spoke_kind[k] == 'pth' or not self.p.spoke_rounds_tht_only)]
         nets = set()
         for k in pads:
-            net, li, dirs, zk = self._spokes[k]
-            Z = self._spoke_zones[zk]
-            idx = np.concatenate([np.searchsorted(Z['cells'], d) for d in dirs if len(d)] or [np.zeros(0, np.int64)])
+            net, li, dirs, zk, d_idx = self._spokes[k]
+            idx = np.concatenate(d_idx) if d_idx else np.zeros(0, np.int64)
             for (zz, o), (ver, blk) in self._spoke_dyn.items():
                 if zz == zk and o != net and ver == self._ver.get(o, 0) and self.routes.get(o) and blk[idx].any() \
                         and not self.frozen(o):
@@ -2098,7 +2162,7 @@ class Router:
         self.thermal_spokes()
         G = self.m.grid
         h = int(np.ceil(halo / G.g))
-        for k, (net, li, dirs, zk) in enumerate(self._spokes):
+        for k, (net, li, dirs, zk, _d_idx) in enumerate(self._spokes):
             if pads is not None and k not in pads:
                 continue
             for c in dirs:
@@ -2127,17 +2191,19 @@ class Router:
         pour_islands), no through-hole pad on a zone left with fewer than min(2, before) free thermal spokes."""
         if not self.p.pour_guard:
             return True
-        cur = (self.pour_islands() if self.m.pour_layers else (), self.thermal_spokes())
         if not hasattr(self, '_pour_base'):
-            self._pour_base = cur
+            self._pour_base = (self.pour_islands() if self.m.pour_layers else (), self.thermal_spokes())
             return True
-        ok_p = all(a <= b for a, b in zip(cur[0], self._pour_base[0]))
-        ok_t = all(a >= min(2, b) for a, b in zip(cur[1], self._pour_base[1]))
-        if not ok_p:
-            self.stats['guard_pour'] += 1
-        if not ok_t:
+        if self.m.pour_layers:
+            pi = self.pour_islands()
+            if not all(a <= b for a, b in zip(pi, self._pour_base[0])):
+                self.stats['guard_pour'] += 1
+                return False
+        ts = self.thermal_spokes()
+        if not all(a >= min(2, b) for a, b in zip(ts, self._pour_base[1])):
             self.stats['guard_thermal'] += 1
-        return ok_p and ok_t
+            return False
+        return True
 
     def frozen(self, net):
         """Nets the post-route passes leave alone: length-matched / coupled nets (problem 'matched': a skew, length
@@ -2400,13 +2466,26 @@ def axis_k(it):
     return None
 
 
-import os as _os
-_PLOG = open(_os.environ['GPUROUTE_POLISH_LOG'], 'w') if _os.environ.get('GPUROUTE_POLISH_LOG') else None
+_PLOG = None
+
+
+def _polish_log():
+    global _PLOG
+    if _PLOG is None:
+        import os
+        p = os.environ.get('GPUROUTE_POLISH_LOG')
+        if p:
+            import atexit
+            _PLOG = open(p, 'w')
+            atexit.register(_PLOG.close)
+        else:
+            _PLOG = False
+    return _PLOG or None
 
 
 class PolishCore:
-    """Search core for the polish pass: the CPU direction-aware search; stamping and everything else go to the
-    negotiation core (so a CUDA core's device maps stay in sync)."""
+    """Search core for the polish pass: direction-aware search (GPU when polish_gpu=1 and ns <= 5, else CPU);
+    stamping and map sync delegate to the base core."""
     name = 'polish'
 
     def __init__(self, base, cpu):
@@ -2416,17 +2495,20 @@ class PolishCore:
         return getattr(self.base, k)
 
     def run_jobs(self, router, jobs):
+        if not jobs:
+            return
         from .core import target_box
         p, g = router.p, router.m.grid.g
+        plog = _polish_log()
         if router.p.polish_gpu and hasattr(self.base, 'plane_idx') and router.m.ns <= 5:
             from .gpu import run_jobs_dir
             t0 = time.perf_counter()
             run_jobs_dir(self.base, router, jobs)
-            if _PLOG:
+            if plog:
                 for j in jobs:
                     i0, j0, i1, j1 = j.roi
                     print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), 0,
-                          round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=_PLOG, flush=True)
+                          round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=plog, flush=True)
             return
         exp = 0
         for j in jobs:
@@ -2438,8 +2520,8 @@ class PolishCore:
                                                     g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
                                                     j.smask, j.tmask, float(j.pres), via_head=p.via_head)
             exp += e
-            if _PLOG:
+            if plog:
                 i0, j0, i1, j1 = j.roi
                 print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), e,
-                      round((time.perf_counter() - t0) * 1e3, 1), len(j.path), file=_PLOG, flush=True)
+                      round((time.perf_counter() - t0) * 1e3, 1), len(j.path), file=plog, flush=True)
         router.stats['expanded'] += exp

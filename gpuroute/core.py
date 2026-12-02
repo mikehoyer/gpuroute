@@ -25,8 +25,18 @@ def build_cpu():
     so = os.path.join(BUILD, 'libgpuroute_cpu.so')
     if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
         # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
-        subprocess.run(['g++', '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC', '-o', so,
-                        src], check=True)
+        cxx = os.environ.get('CXX', 'g++')
+        tmp = f'{so}.tmp.{os.getpid()}'
+        try:
+            subprocess.run([cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
+                            '-o', tmp, src], check=True)
+            os.replace(tmp, so)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
     return so
 
 
@@ -94,6 +104,9 @@ class CpuCore:
         L.gr_capsule_spans.restype = C.c_int64
         L.gr_capsule_spans.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, i32p,
                                        C.c_int64]
+        L.gr_capsule_hit.restype = None
+        L.gr_capsule_hit.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, C.c_int64,
+                                     i64p, u8p]
         L.gr_spans_mask.restype = None
         L.gr_spans_mask.argtypes = [i32p, C.c_int64, C.c_int, C.c_int, C.c_int, C.c_int, u8p]
         L.gr_span_add.restype = None
@@ -204,6 +217,16 @@ class CpuCore:
             if n >= 0:
                 return out[:n]
             cap = -n
+
+    def capsule_hit(self, grid, caps, cells):
+        """Bool mask [len(cells)] for which sorted flat cell indices lie inside any capsule."""
+        caps = np.ascontiguousarray(caps, dtype=np.float64).reshape(-1, 5)
+        cells = np.ascontiguousarray(cells, dtype=np.int64)
+        out = np.zeros(len(cells), dtype=np.uint8)
+        if len(caps) and len(cells):
+            self.lib.gr_capsule_hit(grid.nx, grid.ny, grid.x0, grid.y0, grid.g, len(caps), _ptr(caps, f64p),
+                                    len(cells), _ptr(cells, i64p), _ptr(out, u8p))
+        return out.astype(bool)
 
     def span_add(self, arr2d, spans, delta):
         assert arr2d.dtype == np.int32 and arr2d.flags['C_CONTIGUOUS']
