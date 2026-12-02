@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Physics sign-off over the regression boards, metrics appended to tests/metrics/signoff_history.jsonl.
+"""Physics sign-off over one or more KiCad boards, metrics appended to tests/metrics/signoff_history.jsonl.
 
     python3 tools/physics_bench.py [--out DIR] [--boards name=path[:sidecar] ...] [--no-append]
 
-Default boards: the adsb-receiver boards (read only; nothing is saved), with their saved zone fill. Each board: kicad/export.py --physics [sidecar] --fill -> DIR/<name>.json, then gpuroute.signoff
+Default board: tests/carrier26/carrier.kicad_pcb with tests/carrier26/carrier.physics.json (read only; nothing is
+saved to the board). Each board: kicad/export.py --physics [sidecar] --fill -> DIR/<name>.json, then gpuroute.signoff
 -> DIR/<name>.md / .json. One history line per board: date, board sha256, gpuroute revision, status counts per group,
 the FAIL / WARN checks, and headline numbers (worst IR drop %, board hot spot, return-via coverage).
 """
@@ -16,9 +17,10 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HW = os.path.expanduser('~/projects/adsb-receiver/hw')
-SIDE = os.path.join(REPO, 'tests', 'boards')
-DEFAULT = [f'{b}={HW}/{b}/{b}.kicad_pcb:{SIDE}/{b}.physics.json' for b in ('ant-fe', 'gps-ant', 'fe-lna')]
+DEFAULT = [
+    f"carrier26={os.path.join(REPO, 'tests', 'carrier26', 'carrier.kicad_pcb')}:"
+    f"{os.path.join(REPO, 'tests', 'carrier26', 'carrier.physics.json')}"
+]
 
 
 def main():

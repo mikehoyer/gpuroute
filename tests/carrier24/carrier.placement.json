@@ -1,5 +1,5 @@
 {
- "_comment": "Placement sidecar for the carrier24 fixture (adsb-receiver hw/carrier, 24 Oct). Sources: CM4 datasheet 3.1 p.14 (40 x 55 mm module, M2.5 holes inset 3.5 mm, DF40C-100DS 1.5 mm stack = 0 mm under the module); gen_pcb.py comments (T2 Wurth 750315125 13.46 x 17.75 x 12.7 mm; C27 8 x 10.2 mm can; 7.0 mm copper / part keep-out at the M2.5 screws); part powers from tests/carrier_phys/carrier.physics.json (README-derived ESTIMATES).",
+ "_comment": "Placement sidecar for the carrier24 fixture. Sources: CM4 datasheet 3.1 p.14 (40 x 55 mm module, M2.5 holes inset 3.5 mm, DF40C-100DS 1.5 mm stack = 0 mm under the module); component envelopes (T2 Wurth 750315125 13.46 x 17.75 x 12.7 mm; C27 8 x 10.2 mm can; 7.0 mm copper / part keep-out at the M2.5 screws); part powers from tests/carrier_phys/carrier.physics.json (estimates).",
  "board": {"double_sided": true, "assembler": "jlc", "rails": false, "mount_keepout_d": 7.0},
  "parts": {
   "T2": {"height": 12.7, "power_w": 0.5},

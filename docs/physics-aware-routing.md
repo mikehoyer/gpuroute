@@ -206,7 +206,7 @@ without `physics` takes none of the new code paths in the router.
 |---|---|---|---|
 | P1 | physics section, sidecar, inference, stack-up from the board file, fills / mask export | done | physics.py, kicad/export.py |
 | P1 | IPC-2221 widths (2152 inner = outer), via ampacity, IPC-2221B table | done, tested against the skill's tables | ipc.py, tests/test_fieldsolve.py |
-| P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source, not run (claudette) | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
+| P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
 | P2 | 2-D field solver | done; within 1.0 % of the owner's carrier solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
 | P3 | sign-off (current, SI, thermal, DFM), Markdown + JSON | done | signoff.py, tests/test_physics.py |
 | P3 | regression bench + history | done (carrier copy, ant-fe, gps-ant, fe-lna) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |

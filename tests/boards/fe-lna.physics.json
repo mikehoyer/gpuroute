@@ -1,5 +1,5 @@
 {
- "notes": "Annotations for the regression bench (gpuroute physics branch). RF nets per the board scripts (50 ohm GCPW); VDD current = the RTL-SDR bias tee limit (4.5 V / 180 mA, adsb-receiver CLAUDE.md), an upper bound, not a measurement.",
+ "notes": "Example RF LNA physics annotations (50 ohm GCPW; VDD bias tee upper bound 4.5 V / 180 mA).",
  "nets": {
   "/ANT": {
    "kind": "rf",

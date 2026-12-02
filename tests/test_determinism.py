@@ -2,19 +2,16 @@
 """Determinism: the same board gives a byte-identical problem.json, and the same problem + parameters give a
 byte-identical solution.json.
 
-Regression (24 Oct 2026, adsb-receiver hw/carrier): every route_pcb.py invocation regenerates the board, and KiCad
-gives every item a fresh random UUID and saves the item lists in an order that follows them. export.py wrote pads,
-tracks, vias, zones and rule areas in board-list order, so the same board content gave a differently ordered
-problem.json on every invocation; the router's island / net / job order follows those lists, so each invocation
-routed a different problem (best-of-3 scores 3280 / 4283 / 9574, one run with I2C staircases).
+Regression: KiCad gives every item a fresh random UUID and saves item lists in UUID order. export.py must emit pads,
+tracks, vias, zones and rule areas in canonical sorted order so the same board content always produces a byte-identical
+problem.json, and the router must produce a byte-identical solution.json across runs.
 
     python3 tests/test_determinism.py [--board tests/carrier24/carrier.kicad_pcb] [--backend hip|cuda|cpu]
         [--no-route]
 
 1. export twice under different PYTHONHASHSEEDs -> identical bytes
-2. export the board with its top-level items shuffled and every UUID replaced (what a regeneration does) -> identical
-3. route the problem twice (carrier settings of hw/carrier/tools/route_pcb.py; HIP when available) -> identical
-   solution.json bytes (timings go to the .timing.json sidecar) and digest
+2. export the board with its top-level items shuffled and every UUID replaced -> identical bytes
+3. route the problem twice -> identical solution.json bytes (timings go to the .timing.json sidecar) and digest
 """
 import argparse
 import hashlib
@@ -91,22 +88,16 @@ def export(pcb, out, hashseed):
 
 def route(prob, sol, backend):
     env = dict(os.environ)
-    if backend == 'hip':
-        env.setdefault('HIP_VISIBLE_DEVICES', '1')     # trogdor: GPU 1 (PCI 23:00); GPU 0 drives the desktop
     r = subprocess.run([sys.executable, '-m', 'gpuroute.route', prob, sol, '--backend', backend] + CARRIER_ARGS,
                        cwd=HERE, capture_output=True, text=True, env=env)
     assert r.returncode in (0, 1), r.stdout + r.stderr
     return r.stdout.strip().splitlines()[-1]
 
 
-def have_hip():
-    try:
-        sys.path.insert(0, HERE)
-        from gpuroute.gpu import find_hipcc
-        find_hipcc()
-        return True
-    except Exception:
-        return False
+def default_backend():
+    sys.path.insert(0, HERE)
+    from gpuroute.devices import detect_backend
+    return detect_backend()
 
 
 def main():
@@ -138,7 +129,7 @@ def main():
         if a.no_route:
             print('test_determinism: PASS (export only)')
             return
-        backend = a.backend or ('hip' if have_hip() else 'cpu')
+        backend = a.backend or default_backend()
         s1, s2 = os.path.join(d, 's1.json'), os.path.join(d, 's2.json')
         print(f'route 1 ({backend}):', route(p1, s1, backend))
         print(f'route 2 ({backend}):', route(p1, s2, backend))

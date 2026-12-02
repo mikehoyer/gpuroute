@@ -82,7 +82,7 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--sidecar')
     ap.add_argument('--hist', default='2.0,2.5,3.0')
-    ap.add_argument('--backend', default='hip')
+    ap.add_argument('--backend', default='auto')
     ap.add_argument('--movable')
     ap.add_argument('--fanout', help='also route each placement after gpuroute.fanout with this fab profile')
     ap.add_argument('--arms', default='hand,placer', help='which placements to route (hand, placer)')
@@ -96,7 +96,9 @@ def main():
     orig = json.load(open(orig_p))
     side = json.load(open(a.sidecar)) if a.sidecar else None
     t0 = time.perf_counter()
-    pl = placer.Placer(orig, side, backend=a.backend, log=lambda s: print(s, file=sys.stderr))
+    from gpuroute.devices import detect_backend
+    backend = detect_backend() if a.backend == 'auto' else a.backend
+    pl = placer.Placer(orig, side, backend=backend, log=lambda s: print(s, file=sys.stderr))
     before, after, moves = pl.run(a.movable)
     t_place = time.perf_counter() - t0
     placed_p = os.path.join(a.out, 'placed.json')
@@ -114,7 +116,6 @@ def main():
         1 for m in moves.values() if True), place_s=round(t_place, 1), before=pl.d['placement']['before'],
         after=pl.d['placement']['after'], check=chk, routes={})
     env = dict(os.environ)
-    env.setdefault('HIP_VISIBLE_DEVICES', '1')
     args = [x if x != 'via_cost=2.0' else 'via_cost=4.0' for x in CARRIER_ARGS]
     args += ['--param', 'chamfer_mm=0.5', '--param', 'stair_mm=0.15', '--param', 'via_near_mm=0.8', '--param',
              'via_far_cost=6']
@@ -138,7 +139,7 @@ def main():
         for h in a.hist.split(','):
             sp = os.path.join(a.out, f'sol_{name}_{h}.json')
             t1 = time.perf_counter()
-            r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pp, sp, '--backend', a.backend] + args
+            r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pp, sp, '--backend', backend] + args
                                + ['--param', f'hist_inc={h}'], cwd=HERE, capture_output=True, text=True, env=env)
             if r.returncode:
                 print(r.stderr[-2000:], file=sys.stderr)

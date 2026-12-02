@@ -1,5 +1,5 @@
 {
- "notes": "Physics annotations for adsb-receiver hw/carrier, written for gpuroute's physics branch (24 Oct 2026). Currents and dissipations are ESTIMATES derived from hw/carrier/README.md (power budget: CM5 14.6 W at 5 V = 2.9 A; LT8304 limit ~3 A out; Class 4 PD 0.6 A avg per bridge; U3 limit 1.56-1.91 A; R31 snubber ~0.5 W) and SIM_REPORT.md; part losses are engineering estimates, not measurements. Rise times of PPS / SYNC are assumed (5 ns).",
+ "notes": "Physics annotations for the carrier regression board. Currents and dissipations are engineering estimates (CM5 ~14.6 W at 5 V = 2.9 A; LT8304 limit ~3 A out; Class 4 PD 0.6 A avg per bridge; U3 limit 1.56-1.91 A; R31 snubber ~0.5 W). Rise times of PPS / SYNC are assumed (5 ns).",
  "defaults": {
   "ambient_c": 50.0,
   "max_dt_c": 10.0,

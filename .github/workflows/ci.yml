@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  cpu-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -e ".[dev]"
+
+      - name: Check rules documentation is up to date
+        run: python3 tools/rules_doc.py --check
+
+      - name: Run CPU unit and integration tests
+        run: |
+          python3 tests/test_capsule.py
+          python3 tests/test_stamp.py
+          python3 tests/test_model_native.py
+          python3 tests/test_optimize.py
+          python3 tests/test_repath.py
+          python3 tests/test_fieldsolve.py
+          python3 tests/test_sheet.py --backend cpu
+          python3 tests/test_physics.py --backend cpu
+          python3 tests/test_fanout.py
+          python3 tests/test_placecheck.py
+          python3 tests/test_placer.py
+          python3 tests/test_kicad_parsers.py

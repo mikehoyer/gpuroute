@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Fixture helper: re-apply the netclasses of adsb-receiver/hw/carrier/tools/route_pcb.py (23 Oct 2026) to
-carrier.kicad_pro. route_pcb.py writes them before gen_pcb.py runs, and gen_pcb.py's SaveBoard rewrites the project
-file with only 'Default', so the generated board loses them (reported to the main session)."""
+"""Fixture helper: apply netclasses from impedance.json to carrier.kicad_pro."""
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRO = os.path.join(HERE, 'carrier.kicad_pro')

@@ -158,20 +158,22 @@ def main():
     try:
         import subprocess
         import tempfile
-        tmp = tempfile.mkdtemp()
-        pj = os.path.join(tmp, 'c24.json')
-        subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'export.py'),
-                        os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb'), pj, '--footprints'],
-                       check=True, capture_output=True)
-        dc = json.load(open(pj))
-        side = json.load(open(os.path.join(HERE, 'tests', 'carrier24', 'carrier.placement.json')))
-        rc = rows(dc, side)
-        summ = {}
-        for x in rc.values():
-            summ[x['status']] = summ.get(x['status'], 0) + 1
-        ok(len(rc) >= 20, f'carrier24 placement check ran: {summ}')
-        for c in ('side: top-only parts on the bottom', 'keep: parts in keep-out / height zones'):
-            print(f"     carrier24 {c}: {rc[c]['status']} {rc[c]['detail'][:4]}")
+        with tempfile.TemporaryDirectory() as tmp:
+            pj = os.path.join(tmp, 'c24.json')
+            subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'export.py'),
+                            os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb'), pj, '--footprints'],
+                           check=True, capture_output=True)
+            with open(pj) as f:
+                dc = json.load(f)
+            with open(os.path.join(HERE, 'tests', 'carrier24', 'carrier.placement.json')) as f:
+                side = json.load(f)
+            rc = rows(dc, side)
+            summ = {}
+            for x in rc.values():
+                summ[x['status']] = summ.get(x['status'], 0) + 1
+            ok(len(rc) >= 20, f'carrier24 placement check ran: {summ}')
+            for c in ('side: top-only parts on the bottom', 'keep: parts in keep-out / height zones'):
+                print(f"     carrier24 {c}: {rc[c]['status']} {rc[c]['detail'][:4]}")
     except (OSError, subprocess.CalledProcessError) as e:
         print(f'skip carrier24 (no KiCad export: {e})')
     print(f'\n{len(FAILS)} failure(s)')

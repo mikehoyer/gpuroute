@@ -24,8 +24,10 @@ for path in sys.argv[1:] or [os.path.join(HERE, 'carrier24', 'problem.json')]:
                inside=np.array_equal(a.inside, b.inside),
                plane_site=a.plane_site.keys() == b.plane_site.keys() and
                all(np.array_equal(a.plane_site[k], b.plane_site[k]) for k in a.plane_site),
-               attach=all(len(x) == len(y) and all(np.array_equal(p, q) for p, q in zip(x, y))
-                          for x, y in zip(a.attach.values(), b.attach.values())))
+               attach=a.attach.keys() == b.attach.keys() and all(
+                   len(a.attach[k]) == len(b.attach[k]) and
+                   all(np.array_equal(p, q) for p, q in zip(a.attach[k], b.attach[k]))
+                   for k in a.attach))
     if not all(res.values()):
         bad += 1
         print('cells differing: trk', int((a.own_trk != b.own_trk).sum()), 'via', int((a.own_via != b.own_via).sum()))

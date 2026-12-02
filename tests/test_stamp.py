@@ -12,14 +12,19 @@ M = Model(Problem(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dir
 core = CpuCore()
 R = Router(M, core, Params())
 P, G = M.prob, M.grid
+bx0, by0, bx1, by1 = P.outline_bbox()
+bw, bh = max(1.0, bx1 - bx0 - 4.0), max(1.0, by1 - by0 - 4.0)
 rng = np.random.default_rng(1)
 bad = 0
 for net in M.route_nets[:30]:
     segs = []
     for k in range(5):
-        li = int(rng.integers(0, M.nr)); x = 150 + rng.random() * 20; y = 90 + rng.random() * 10
+        li = int(rng.integers(0, M.nr))
+        x = bx0 + 2.0 + rng.random() * min(20.0, bw)
+        y = by0 + 2.0 + rng.random() * min(10.0, bh)
         segs.append((li, round(x, 2), round(y, 2), round(x + rng.random() * 3, 2), round(y, 2), 0.2 if k % 2 else 0.127))
-    vias = [(160.05, 95.1), (161.0, 96.0)]
+    vias = [(round(bx0 + 0.4 * (bx1 - bx0), 2), round(by0 + 0.4 * (by1 - by0), 2)),
+            (round(bx0 + 0.4 * (bx1 - bx0) + 1.0, 2), round(by0 + 0.4 * (by1 - by0) + 1.0, 2))]
     nB = P.nets[net]
     sigB, vrB, vdB = nB['cclass'], nB['via_diameter'] / 2, nB['via_drill'] / 2
     hc, h2h = P.rules['hole_clearance'], P.rules['hole_to_hole']

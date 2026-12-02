@@ -139,17 +139,19 @@ def main():
     # 6. route
     if a.route:
         res = {}
-        tmp = tempfile.mkdtemp()
-        for name, prob in (('scattered', d), ('placed', pl.d)):
-            pj = os.path.join(tmp, f'{name}.json')
-            json.dump(prob, open(pj, 'w'))
-            sj = os.path.join(tmp, f'{name}_sol.json')
-            r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pj, sj, '--backend', 'cpu', '--param',
-                                'max_iter=120'], cwd=HERE, capture_output=True, text=True)
-            print('     ' + name + ': ' + r.stdout.strip().splitlines()[-1].split(': ', 1)[-1])
-            s = json.load(open(sj))
-            res[name] = (len(s['unrouted']), len(s.get('conflicts') or {}), sum(math.dist(t['a'], t['b']) for t in s['tracks']),
-                         len(s['vias']))
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, prob in (('scattered', d), ('placed', pl.d)):
+                pj = os.path.join(tmp, f'{name}.json')
+                with open(pj, 'w') as f:
+                    json.dump(prob, f)
+                sj = os.path.join(tmp, f'{name}_sol.json')
+                r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pj, sj, '--backend', 'cpu', '--param',
+                                    'max_iter=120'], cwd=HERE, capture_output=True, text=True)
+                print('     ' + name + ': ' + r.stdout.strip().splitlines()[-1].split(': ', 1)[-1])
+                with open(sj) as f:
+                    s = json.load(f)
+                res[name] = (len(s['unrouted']), len(s.get('conflicts') or {}), sum(math.dist(t['a'], t['b']) for t in s['tracks']),
+                             len(s['vias']))
         ok(res['placed'][0] <= res['scattered'][0] and res['placed'][1] == 0,
            f"placed board routes completely: unrouted/conflicts {res['placed'][:2]} (scattered {res['scattered'][:2]})")
         ok(res['placed'][2] < res['scattered'][2], f"routed length {res['scattered'][2]:.0f} -> {res['placed'][2]:.0f} mm, "

@@ -1,12 +1,10 @@
-# Placement and fanout for gpuroute (design, rev 0, 25 Oct 2026)
+# Placement and fanout for gpuroute
 
-Owner's brief: gpuroute routes, but placement comes from project scripts (adsb-receiver's `gen_pcb.py`: hand
-coordinates plus a pin-anchored packer for passives, no routing channels, no side rules). gpuroute gets two new
-capabilities, both driven by written rules:
+Motivation: alongside autorouting, `gpuroute` provides two rule-driven layout capabilities:
 
 1. **Component placement**: rule-based side assignment, routing channels sized from a GPU global-routing demand
    map, decoupling caps at their pins, functional grouping, thermal spacing, DFA clearances (part-to-part, edge,
-   fiducials, tooling, orientation) and keep-outs. Built as a **checker** (also part of the sign-off) and a first
+   fiducials, tooling, orientation) and keep-outs. Built as a **checker** (also part of the sign-off) and a
    **congestion-aware placer**.
 2. **Fanout / escape routing**: dog-bones, via-in-pad and plane vias by footprint pitch and type (BGA, QFN / QFP,
    fine-pitch connectors such as the CM4's 0.4 mm DF40, 0402 / 0201 passives), via class by pitch, fab capability
@@ -15,31 +13,29 @@ capabilities, both driven by written rules:
 The rules are **data**: `gpuroute/rules/placement.json` and `gpuroute/rules/fanout.json`. The code reads every value
 through `rules.load(area).v(key)` and cites `R.cite(key)` (rule id + source) in its reports. The tables below are
 generated from those files by `tools/rules_doc.py` (do not edit inside the marked blocks; edit the JSON and rerun).
-Tags: **owner** = the owner's standing decision (pcb-design-guides skill section 0 or its resolved values);
+Tags: **owner** = project default fab/assembly policy;
 **cited** = stated by a source; **derived** = arithmetic / construction from cited numbers; **unsourced** =
 engineering judgement or an implementation parameter.
 
 ## 1. Sources and precedence
 
-Precedence: (1) the owner's decisions and the resolved values of the `pcb-design-guides` skill (Sierra Circuits
-guides, cited by the skill's keys CT, DFA, DFM, VIA, HP, KC, ...), then `rf-pcb-layout` on RF nets; (2) the
-fab / assembler actually used (JLCPCB); (3) chip-vendor application notes; (4) Altium / IPC secondary material.
-Where a new source disagrees with the skill, the skill wins and the conflict is recorded (section 3).
+Precedence: (1) project default rules and Sierra Circuits PCB design guides (cited by guide keys CT, DFA, DFM, VIA, HP, KC, ...),
+plus RF PCB layout guidelines on RF nets; (2) the target fab / assembler capabilities (JLCPCB); (3) chip-vendor application
+notes; (4) Altium / IPC secondary material. Where a new source disagrees with the default policy, the default wins and the
+conflict is recorded (section 3).
 
-Local copies: `/tmp/claude-1000/-home-notsure/0f795473-48ac-47ed-84de-80a3cbd10722/scratchpad/gpuroute-place/refs/`
-(owner-approved downloads, 25 Oct 2026; text extracts beside them). The IPC standards are paywalled: only their free
-tables of contents were read, and IPC numbers come from secondary sources that quote them (marked as such). Page
-numbers are PDF page indices unless the source key says otherwise.
+The IPC standards are paywalled: only their free tables of contents were consulted directly, and IPC numbers come from
+secondary sources that quote them (marked as such). Page numbers are PDF page indices unless the source key says otherwise.
 
 <!-- sources -->
-| key | document | local copy | URL |
+| key | document | reference | URL |
 |---|---|---|---|
 | AD-IROUTE | Altium Designer documentation, Interactive Routing: Fanout and Escape Routes | refs/altium_doc_interactive_routing.html | https://www.altium.com/documentation/altium-designer/pcb/routing/interactive |
 | AD-PLACE | Altium Designer documentation, Placement Rule Types | refs/altium_doc_placement_rule_types.html | https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/placement |
 | AD-ROUTE | Altium Designer documentation, Routing Rule Types (Fanout Control, Neck-Down) | refs/altium_doc_routing_rule_types.html | https://www.altium.com/documentation/altium-designer/pcb/design-rule-types/routing |
 | ADVPCB | Advanced Circuits (AdvancedPCB), Tech Talk: Highly Reliable Via-In-Pad Design (Feb 2013) | refs/advcirc_techtalk_via_in_pad_2013.pdf | https://www.advancedpcb.com/ |
 | ALT-2SIDE | Altium (Z. Peterson), Best Design Practices for Double-Sided PCB Reflow Soldering with SMD Parts | refs/altium_res_best-design-practices-double-sided-pcb-soldering-smd-parts.html | https://resources.altium.com/p/best-design-practices-double-sided-pcb-soldering-smd-parts |
-| ALT-BGA | Altium, C. Keller, BGA Fanout Routing (owner-supplied, 4 pp.) | refs/owner_BGA_Fanout-Routing_EN.pdf |  |
+| ALT-BGA | Altium, C. Keller, BGA Fanout Routing (4 pp.) |  |  |
 | ALT-BGADES | Altium (C. Yap), How to Successfully Design With a BGA | refs/altium_res_how-to-successfully-design-a-bga.html | https://resources.altium.com/p/how-to-successfully-design-a-bga |
 | ALT-DECAP | Altium, When Does Decoupling Capacitor Location Matter on a PCB? | refs/altium_res_when-does-decoupling-capacitor-location-matter-pcb.html | https://resources.altium.com/p/when-does-decoupling-capacitor-location-matter-pcb |
 | ALT-DECAPVIA | Altium, Decoupling Capacitor Connections: Traces or Vias? | refs/altium_res_decoupling-capacitor-connections-traces-or-vias.html | https://resources.altium.com/p/decoupling-capacitor-connections-traces-or-vias |
@@ -65,15 +61,15 @@ numbers are PDF page indices unless the source key says otherwise.
 | JLC-FID | JLCPCB blog, What Are Fiducial Marks? | refs/jlc_blog_fiducial_marks.html | https://jlcpcb.com/blog/fiducial-marks |
 | JLC-POFV | JLCPCB blog, Free Via-in-Pad on 6-20 Layer PCBs with POFV | refs/jlc_blog_free_via_in_pad_pofv.html | https://jlcpcb.com/blog/Free-Via-in-Pad-on-6-20-Layer-PCBs-with-POFV |
 | JLC-TERMS | JLCPCB, Terms and Conditions of JLCPCB Assembly Service | refs/jlc_help_assembly_terms.html | https://jlcpcb.com/help/article/61-Terms-and-Conditions-of-JLCPCB-Assembly-Service |
-| OWNER | Owner standing decisions, pcb-design-guides skill section 0 (24 Oct 2026) | ~/.claude/skills/pcb-design-guides/SKILL.md |  |
+| OWNER | Project standing design decisions (default fab and assembly rules) |  |  |
 | PCBLIB | PCB Libraries forum topic 3372, Placement Courtyard Excess (T. Hausherr, secondary) | refs/ipc_secondary_pcblibraries_forum_3372.html | https://www.pcblibraries.com/forum/topic3372.html |
 | PCBSYNC | pcbsync, IPC-7351 guide (secondary, quotes IPC-7351B) | refs/ipc_secondary_pcbsync_7351.html | https://pcbsync.com/?p=35832 |
 | PCBW-BGA | PCBWay, PCB BGA | refs/pcbway_pcb_bga.html | https://www.pcbway.com/pcb_prototype/PCB_BGA.html |
 | PCBW-PANEL | PCBWay, PCB Panelization, Breakaway Rails, Fiducial Marks, Tooling Holes | refs/pcbway_pcb_panelization__breakaway_rails__fiducial_marks_.html | https://www.pcbway.com/helpcenter/design_instruction/PCB_Panelization__Breakaway_Rails__Fiducial_Marks__Tooling_Holes.html |
 | PCBW-REMIND | PCBWay, Assembly Special Remind | refs/pcbway_assembly-special-remind.html | https://www.pcbway.com/assembly-special-remind.html |
-| RFSKILL | rf-pcb-layout skill | ~/.claude/skills/rf-pcb-layout/SKILL.md |  |
+| RFSKILL | RF PCB layout reference guidelines |  |  |
 | SC-BLOG | Sierra Circuits blog, How to breakout a .5mm BGA | refs/sierra_blog_how_to_breakout_a_5mm_bga.html | https://www.protoexpress.com/blog/how-to-breakout-a-5mm-bga/ |
-| SKILL | pcb-design-guides skill (Sierra Circuits guides distilled; page keys CT, DFA, DFM, VIA, HP, KC, ... as in the skill) | ~/.claude/skills/pcb-design-guides/SKILL.md + references/ |  |
+| SKILL | Distilled Sierra Circuits PCB design guides (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI) |  |  |
 | SLUA271 | TI SLUA271C, QFN and SON PCB Attachment | refs/ti_slua271_qfn_son.pdf | https://www.ti.com/lit/pdf/slua271 |
 | SPRAAV1 | TI SPRAAV1C, PCB Design Guidelines for 0.4mm Package-On-Package (PoP) Packages, Part I | refs/ti_spraav1_pop.pdf | https://www.ti.com/lit/pdf/spraav1 |
 | SPRABB3 | TI SPRABB3, PCB Design Guidelines for 0.5mm Package-on-Package Applications Processor, Part I | refs/ti_sprabb3_nfbga.pdf | https://www.ti.com/lit/pdf/sprabb3 |
@@ -254,7 +250,7 @@ Clearances
 | id | rule | value | applies when | source | tag |
 |---|---|---|---|---|---|
 | FO-CLR-1 | Via pad to other-net SMD pad: 0.25 mm, 0.18 mm floor at fine pitch (logged as floor) | use 0.25, floor 0.18 mm | every fanout via (jlc_std, jlc_vip) | SKILL 2 table (CT p.23; DFA p.30; HDI p.72); ALT-DFA Part-to-hole spacing (7 mil) | owner |
-| FO-CLR-2 | Via pad to its own SMD pad (dog-bone stringer) >= 0.127 mm so a solder-mask dam fits across the stringer; below 0.076 the via cannot be tented | 0.127 mm | dog-bone and passive vias | SPRABB3 20.4 p.17 | cited |
+| FO-CLR-2 | Via copper to every SMD pad's copper, its own net included (dog-bone stringer, decoupling and router vias): >= 0.25 mm, so a solder-mask web survives between the pad's mask opening and the tented via (else the tent breaks at the opening and the joint wicks down the barrel) | 0.25 mm | every via that is not a deliberate via-in-pad (Type VII, thermal vias in an exposed pad); router (model via maps), fanout, post-route vias (physroute), sign-off 'via-to-pad wicking' | SPRABB3 20.4 p.17; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66); owner review 25 Oct 2026 | derived |
 | FO-CLR-3 | Copper to copper inside the fanout: the problem's clearance matrices (netclass / .kicad_dru), 0.15 default, 0.127 floor only at fine-pitch necks |  | all fanout copper | SKILL 2 (CT p.7, p.15; DFM p.51; TS p.6) | owner |
 | FO-CLR-4 | Hole to hole 0.25 (0.20 floor); hole to other-net copper 0.25; via hole to track 0.20 (JLC) |  | every fanout via (problem rules hole_to_hole / hole_clearance) | SKILL 2 (DFM p.79; CT p.21-22); JLC-CAP Drilling | owner |
 <!-- /rules -->
@@ -416,7 +412,7 @@ The table lists every rule whose JSON records a conflict (generated). The main o
 | FO-VIA-7 | Dog-bones at 0.8-1.0 mm pitch sit 0.13-0.28 mm from the lands; owner tents every via (SKILL 5.5). Resolved: the fanout report lists dog-bone vias closer than this so the fab note can call them filled (VII) or let JLC expand the mask; the geometry rule stays FO-CLR-1. |
 | FO-VIA-8 | SKILL conflict table: "dog-bone pitch >= 0.5 mm" (HDI p.57-58). Vendors: a through-via dog-bone at 0.5 mm is impossible (AN10778, Altium, AdvancedPCB). Resolved by geometry: the generator only places what passes every clearance, so at 0.5 mm it reports failure unless via-in-pad (jlc_vip) is allowed. |
 | FO-CLR-1 | JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; opt-in profile jlc_bga uses 0.10 inside BGA fields (owner approved 2026-10-25). |
-| FO-CLR-2 | UG483 p.24 Fig 2-1 prefers vias butted against the cap pads (no trace). Resolved: owner never allows an open via in an SMD pad (SKILL 5.5), so the stringer with a mask dam is kept. |
+| FO-CLR-2 | SPRABB3 asks >= 0.127 mm (a dam across the stringer; below 0.076 no tent). With the owner's mask expansion 0.05 mm per side, a dam >= 0.10 mm and registration +/- 0.05 mm the via edge needs 0.05 + 0.10 + 0.05 = 0.20 mm from the pad edge; 0.25 keeps 0.05 margin (owner review 25 Oct 2026: a via at 0.01-0.03 mm from its pad 'will suck in solder'). UG483 p.24 butts vias against cap pads: rejected (owner never leaves an open via at a pad, SKILL 5.5). Inside BGA fields the opt-in profiles' bga_via_land applies instead (vias there are reported for fill, FO-VIA-7). |
 | FO-CLR-4 | JLC: via hole-to-hole 0.20 but PTH (component) hole-to-hole 0.45. Resolved: the board rule (0.25) for vias; the placement checker applies 0.45 between component PTH holes. |
 | FO-NECK-1 | JLC accepts 3 mil (0.076) in BGA fan-outs, 0.09 preferred (JLC-CAP BGA; JLC-BGA); vendors use 0.08-0.10 between balls at 0.5-0.8 mm (UG1099 Table 3 p.14; AN10778). Resolved: owner floor 0.127; consequence: no trace between 0.5 mm balls (FO-BGA-4). |
 | FO-QFN-4 | Vendors disagree; 0.25 (stricter) for a library check. |

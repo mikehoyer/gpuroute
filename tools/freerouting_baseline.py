@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Freerouting 2.5.0 baseline on a fixture (trogdor): DSN export -> ~/tools/freerouting/fr (network-isolated,
-analytics off) -> SES import (same parser as adsb-receiver/hw/carrier/tools/route_pcb.py) -> zone fill -> DRC.
+"""Freerouting baseline on a KiCad board: DSN export -> freerouting CLI -> SES import -> zone fill -> DRC.
 
-    python3 tools/freerouting_baseline.py tests/carrier/carrier.kicad_pcb out/freerouting [-mp 100]
+    python3 tools/freerouting_baseline.py board.kicad_pcb out/freerouting [-mp 100] [--freerouting /path/to/fr]
 """
+import argparse
 import json
 import os
 import re
@@ -17,16 +17,20 @@ import pcbnew
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'kicad'))
 from import_solution import summarize_drc  # noqa: E402
 
-FR = os.path.expanduser('~/tools/freerouting/fr')
-
 
 def FM(v):
     return int(round(v * 1e6))
 
 
 def main():
-    pcb, od = sys.argv[1], sys.argv[2]
-    mp = sys.argv[sys.argv.index('-mp') + 1] if '-mp' in sys.argv else '100'
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('pcb', help='input .kicad_pcb')
+    ap.add_argument('outdir', help='output directory')
+    ap.add_argument('-mp', '--max-passes', default='100', help='Freerouting max passes (default: 100)')
+    ap.add_argument('--freerouting', default=os.environ.get('FREEROUTING_BIN', 'freerouting'),
+                    help='path to Freerouting executable (default: $FREEROUTING_BIN or freerouting)')
+    a = ap.parse_args()
+    pcb, od, mp, fr_bin = a.pcb, a.outdir, str(a.max_passes), a.freerouting
     os.makedirs(od, exist_ok=True)
     base = os.path.splitext(pcb)[0]
     name = os.path.basename(base)
@@ -37,15 +41,19 @@ def main():
     shutil.copy(pcb, out)
     board = pcbnew.LoadBoard(out)
     dsn, ses = os.path.join(od, name + '.dsn'), os.path.join(od, name + '.ses')
-    assert pcbnew.ExportSpecctraDSN(board, dsn), 'DSN export failed'
+    if not pcbnew.ExportSpecctraDSN(board, dsn):
+        raise RuntimeError('DSN export failed')
     if os.path.exists(ses):
         os.remove(ses)
     t0 = time.time()
-    r = subprocess.run([FR, '-de', dsn, '-do', ses, '-mp', mp], capture_output=True, text=True, timeout=7200)
+    r = subprocess.run([fr_bin, '-de', dsn, '-do', ses, '-mp', mp], capture_output=True, text=True, timeout=7200)
     wall = time.time() - t0
-    open(os.path.join(od, 'freerouting.log'), 'w').write(r.stdout + r.stderr)
-    assert os.path.exists(ses), 'Freerouting wrote no session'
-    txt = open(ses).read()
+    with open(os.path.join(od, 'freerouting.log'), 'w') as f:
+        f.write(r.stdout + r.stderr)
+    if not os.path.exists(ses):
+        raise RuntimeError('Freerouting wrote no session')
+    with open(ses) as f:
+        txt = f.read()
     res = re.search(r'\(resolution\s+(\w+)\s+(\d+)\)', txt)
     unit = {'um': 1e-3, 'mm': 1.0, 'mil': 0.0254, 'inch': 25.4}[res.group(1)] / float(res.group(2))
     lib_vias = {}

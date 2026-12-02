@@ -98,9 +98,10 @@ def kicad_drc(board, sol_path, out):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('tag')
     ap.add_argument('--boards', default='carrier26,carrier25,carrier24,carrier_phys')
+    ap.add_argument('--backend', default='auto', help='routing backend (auto|hip|cuda|cpu)')
     ap.add_argument('--drc', action='store_true')
     ap.add_argument('--extra', default='')
     ap.add_argument('--gpuroute', default=REPO, help='gpuroute tree to route with (default: this one)')
@@ -110,9 +111,13 @@ def main():
     ap.add_argument('--resume-from', help='TAG of a --save-ckpt run: start from its checkpoints (post-route passes only, '
                     'its hist_inc); for quick experiments on the post-route passes')
     a = ap.parse_args()
-    from gpuroute.devices import devices
-    devs, why = devices()
-    print(f'devices {devs} ({why})', flush=True)
+    from gpuroute.devices import detect_backend, devices
+    backend = detect_backend() if a.backend == 'auto' else a.backend
+    if backend == 'cpu':
+        devs, why = [0], 'cpu'
+    else:
+        devs, why = devices()
+    print(f'backend {backend}, devices {devs} ({why})', flush=True)
     out = os.path.join(tempfile.gettempdir(), f'gpuroute-hand-{a.tag}')
     os.makedirs(out, exist_ok=True)
     free, lock = list(devs), threading.Lock()
@@ -126,18 +131,24 @@ def main():
             t0 = time.time()
             if a.resume_from:
                 src = os.path.join(tempfile.gettempdir(), f'gpuroute-hand-{a.resume_from}')
-                hists = (json.load(open(os.path.join(REPO, 'tests', 'metrics', f'hand_{a.resume_from}.json')))
-                         ['boards'][name]['hist'],)
+                with open(os.path.join(REPO, 'tests', 'metrics', f'hand_{a.resume_from}.json')) as f:
+                    hists = (json.load(f)['boards'][name]['hist'],)
+            env = dict(os.environ)
+            if backend == 'hip':
+                env['HIP_VISIBLE_DEVICES'] = str(dev)
+                env.pop('ROCR_VISIBLE_DEVICES', None)
+            elif backend == 'cuda':
+                env['CUDA_VISIBLE_DEVICES'] = str(dev)
             for h in (() if a.reuse and os.path.exists(os.path.join(out, f'{name}.json')) else hists):
                 sol = os.path.join(out, f'{name}.json')
                 ck = (['--save-routes', os.path.join(out, f'{name}.npz')] if a.save_ckpt else []) + \
                     (['--resume', os.path.join(src, f'{name}.npz')] if a.resume_from else [])
-                cmd = (['systemd-run', '--user', '--scope', '-q', '-p', 'MemoryMax=40G', '-E', f'HIP_VISIBLE_DEVICES={dev}',
-                        'nice', sys.executable, '-m', 'gpuroute.route', prob, sol, '--backend', 'hip', '--param',
+                cmd = ([sys.executable, '-m', 'gpuroute.route', prob, sol, '--backend', backend, '--param',
                         f'hist_inc={h}'] + sum((['--pour-net', p] for p in pours), []) + CARRIER.split() + a.extra.split()
                        + ck)
-                r = subprocess.run(cmd, cwd=a.gpuroute, capture_output=True, text=True)
-                open(os.path.join(out, f'{name}.log'), 'w').write(r.stdout + r.stderr)
+                r = subprocess.run(cmd, cwd=a.gpuroute, env=env, capture_output=True, text=True)
+                with open(os.path.join(out, f'{name}.log'), 'w') as f:
+                    f.write(r.stdout + r.stderr)
                 if r.returncode == 0:
                     break
             dt = time.time() - t0

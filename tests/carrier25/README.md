@@ -1,4 +1,4 @@
-Fixture from the REAL (not synthetic) adsb-receiver carrier (25 Oct 2026, 05:26 regeneration; board sha256 66db577a...):
+Fixture from a 4-layer Compute Module carrier board (unrouted stage-2 export):
 problem.json = route_pcb.py's stage-2 export (physics sidecar applied), routes_smooth.npz = gpuroute's checkpoint
 after negotiation / clean-up / smoothing at route_pcb's settings + via_pad_gap 0.25, hist_inc 3.0 (branch repath,
 HIP; the negotiation already keeps vias off the pads, so the test exercises the polish, repath, clean-up and bus

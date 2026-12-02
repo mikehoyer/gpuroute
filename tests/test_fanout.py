@@ -232,24 +232,26 @@ def main():
     if have_kicad:
         import subprocess
         import tempfile
-        tmp = tempfile.mkdtemp()
-        fo = run(c24, 'jlc_std', None)
-        json.dump(fo.solution(), open(os.path.join(tmp, 'fo.json'), 'w'))
-        json.dump(dict(format='gpuroute-solution', version=1, tracks=[], vias=[], unrouted=[], conflicts={}, stats={}),
-                  open(os.path.join(tmp, 'empty.json'), 'w'))
-        brd = os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb')
-        for tag, sj in (('base', 'empty.json'), ('fo', 'fo.json')):
-            sys.path.insert(0, os.path.join(HERE, 'kicad'))
-            import kicad_run                      # retries a KiCad child that dies on a signal (zone-fill segfault)
-            kicad_run.run([sys.executable, os.path.join(HERE, 'kicad', 'import_solution.py'), brd,
-                           os.path.join(tmp, sj), os.path.join(tmp, tag)], check=True, capture_output=True)
-        r = subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'drc_diff.py'), os.path.join(tmp, 'base', 'drc.rpt'),
-                            os.path.join(tmp, 'fo', 'drc.rpt'), '--json', os.path.join(tmp, 'diff.json')],
-                           capture_output=True, text=True)
-        diff = json.load(open(os.path.join(tmp, 'diff.json')))['summary']
-        ok(not diff['new_errors_by_type'], f"KiCad DRC of the whole-carrier fanout ({len(fo.vias)} vias, "
-           f"{len(fo.tracks)} necks): new errors {diff['new_errors_by_type']}, new warnings "
-           f"{diff['new_warnings_by_type']} (dangling = signal vias before routing)")
+        with tempfile.TemporaryDirectory() as tmp:
+            fo = run(c24, 'jlc_std', None)
+            with open(os.path.join(tmp, 'fo.json'), 'w') as f:
+                json.dump(fo.solution(), f)
+            with open(os.path.join(tmp, 'empty.json'), 'w') as f:
+                json.dump(dict(format='gpuroute-solution', version=1, tracks=[], vias=[], unrouted=[], conflicts={}, stats={}), f)
+            brd = os.path.join(HERE, 'tests', 'carrier24', 'carrier.kicad_pcb')
+            for tag, sj in (('base', 'empty.json'), ('fo', 'fo.json')):
+                sys.path.insert(0, os.path.join(HERE, 'kicad'))
+                import kicad_run                      # retries a KiCad child that dies on a signal (zone-fill segfault)
+                kicad_run.run([sys.executable, os.path.join(HERE, 'kicad', 'import_solution.py'), brd,
+                               os.path.join(tmp, sj), os.path.join(tmp, tag)], check=True, capture_output=True)
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'kicad', 'drc_diff.py'), os.path.join(tmp, 'base', 'drc.rpt'),
+                                os.path.join(tmp, 'fo', 'drc.rpt'), '--json', os.path.join(tmp, 'diff.json')],
+                               capture_output=True, text=True)
+            with open(os.path.join(tmp, 'diff.json')) as f:
+                diff = json.load(f)['summary']
+            ok(not diff['new_errors_by_type'], f"KiCad DRC of the whole-carrier fanout ({len(fo.vias)} vias, "
+               f"{len(fo.tracks)} necks): new errors {diff['new_errors_by_type']}, new warnings "
+               f"{diff['new_warnings_by_type']} (dangling = signal vias before routing)")
     else:
         print('skip KiCad DRC check (no pcbnew)')
 
@@ -257,20 +259,22 @@ def main():
     if a.route:
         import subprocess
         import tempfile
-        tmp = tempfile.mkdtemp()
-        res = {}
-        sig_via = [v for v in fo8.vias if v['net'] not in fanout.plane_nets(d8)][0]
-        res_net = {n['id']: n['name'] for n in d8['nets']}[sig_via['net']]
-        res_net_pin = sig_via['src'].split(':')[1]
-        for name, prob in (('raw', d8), ('fanout', fo8.apply())):
-            pj = os.path.join(tmp, f'{name}.json')
-            json.dump(prob, open(pj, 'w'))
-            sj = os.path.join(tmp, f'{name}_sol.json')
-            r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pj, sj, '--backend', 'cpu',
-                                '--param', 'max_iter=200'], cwd=HERE, capture_output=True, text=True)
-            ok(r.returncode == 0, f'route {name} ran')
-            print('     ' + r.stdout.strip().splitlines()[-1])
-            res[name] = json.load(open(sj))
+        with tempfile.TemporaryDirectory() as tmp:
+            res = {}
+            sig_via = [v for v in fo8.vias if v['net'] not in fanout.plane_nets(d8)][0]
+            res_net = {n['id']: n['name'] for n in d8['nets']}[sig_via['net']]
+            res_net_pin = sig_via['src'].split(':')[1]
+            for name, prob in (('raw', d8), ('fanout', fo8.apply())):
+                pj = os.path.join(tmp, f'{name}.json')
+                with open(pj, 'w') as f:
+                    json.dump(prob, f)
+                sj = os.path.join(tmp, f'{name}_sol.json')
+                r = subprocess.run([sys.executable, '-m', 'gpuroute.route', pj, sj, '--backend', 'cpu',
+                                    '--param', 'max_iter=200'], cwd=HERE, capture_output=True, text=True)
+                ok(r.returncode == 0, f'route {name} ran')
+                print('     ' + r.stdout.strip().splitlines()[-1])
+                with open(sj) as f:
+                    res[name] = json.load(f)
         ok(len(res['raw']['unrouted']) > 0, f"without fanout the router leaves {len(res['raw']['unrouted'])} islands "
            f"(no 0.6 mm via fits beside 0.8 mm balls)")
         sol = res['fanout']

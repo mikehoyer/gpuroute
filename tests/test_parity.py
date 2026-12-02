@@ -2,8 +2,7 @@
 """CPU (C++ Dijkstra) vs GPU (CUDA tiled relaxation) parity on real jobs from a problem file, with random
 congestion and history maps (synthetic test state, not a routing result).
 
-    GPUROUTE_BUILD=/var/tmp/gpuroute/build python3 tests/test_parity.py problem.json [--pitch 0.05] [--jobs 200]
-        [--backend cuda|hip]      (trogdor: HIP_VISIBLE_DEVICES=1 ... --backend hip)
+    python3 tests/test_parity.py problem.json [--pitch 0.05] [--jobs 200] [--backend cuda|hip]
 
 Checks per job: both find a path or neither; equal cost (relative 1e-4); the GPU path is a valid chain from a source to
 a target whose cost, recomputed in Python from the cost contract, equals the reported cost.

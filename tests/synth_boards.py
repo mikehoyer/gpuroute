@@ -122,7 +122,7 @@ def qfn(B, ref, cx, cy, n_side, pitch, pw, pl, body, ep, gnd_pins=(), prefix='Q'
 
 def df40(B, ref, cx, cy, n=50, pitch=0.4, pw=0.2, pl=0.7, row_gap=3.08, gnd=None, prefix='C'):
     """Hirose DF40-style dual-row receptacle (CM4 carrier geometry: 0.2 x 0.7 mm pads at 0.4 mm, rows 3.08 mm apart,
-    as on the adsb-receiver carrier's U2). Odd pins on the upper row, even on the lower. gnd(pin) -> bool."""
+    as on the carrier fixture's U2). Odd pins on the upper row, even on the lower. gnd(pin) -> bool."""
     gnd = gnd or (lambda p: p in (1, 2, 9, 10, 19, 20, 29, 30, 39, 40, 49, 50) or (p > 50 and (p - 51) % 10 in (0, 1)))
     names = {}
     for k in range(n):

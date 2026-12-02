@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""M0 round trip on trogdor: synthetic (SIMULATED, not routed) solution -> import -> re-export -> compare.
-    python3 tests/m0_roundtrip.py tests/carrier/carrier.kicad_pcb out/m0
+"""M0 round trip: synthetic (not routed) solution -> import -> re-export -> compare.
+    python3 tests/m0_roundtrip.py tests/carrier24/carrier.kicad_pcb out/m0
 """
 import json, os, subprocess, sys
 import numpy as np

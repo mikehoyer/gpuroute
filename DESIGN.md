@@ -1,18 +1,15 @@
-# gpuroute — GPU PCB autorouter for KiCad (design, rev 1, 23 Oct 2026; rev 0 by the main session)
+# gpuroute — GPU PCB Autorouter for KiCad (Architecture & Design)
 
-Goal: route KiCad boards faster than Freerouting with equal or better DRC results, on an NVIDIA GPU (claudette,
-RTX 5060 Ti sm_120, CUDA 13.4), with no network code at all. First target: hw/carrier in ~/projects/adsb-receiver
-(71 nets, 4 layers, 0.4 mm DF40 fan-out, isolation rule areas, pre-routed controlled-impedance pairs).
-Benchmark: Freerouting 2.5.0 on the same input (completion, KiCad DRC violations, wall time).
+Goal: route KiCad boards faster than Freerouting with equal or better DRC results, using CUDA or ROCm/HIP GPUs (with a full multi-threaded C++17 CPU backend), and with zero network dependencies. Primary regression target: a 4-layer Compute Module carrier board (`tests/carrier24`–`carrier26`: 60–71 nets, 0.4 mm DF40 fan-out, isolation rule areas, pre-routed controlled-impedance pairs).
 
-## Split across machines
+## Decoupled KiCad / Router Split
 ```
-trogdor (KiCad 7 pcbnew)                         claudette (CUDA)
-  export.py  board -> problem.json  ──rsync──►  gpuroute  problem.json -> solution.json
-  import.py  solution.json -> board ◄──rsync──
+KiCad host (pcbnew, KiCad 7/8/9)                 Compute host (CUDA / HIP / CPU)
+  kicad/export.py  board -> problem.json   ───►  gpuroute  problem.json -> solution.json
+  kicad/import_solution.py  solution -> board ◄──
   DRC (KiCad, with the board's .kicad_dru)
 ```
-No KiCad on claudette (no sudo there); the problem file carries everything the router needs.
+The router core has no KiCad dependency; `problem.json` carries all board geometry, rules, stack-up, and optional physics/placement metadata.
 
 ## problem.json
 - outline polygon; copper layers with type (signal / plane); which layers are routable
@@ -22,11 +19,11 @@ No KiCad on claudette (no sudo there); the problem file carries everything the r
 - planes: nets that own a plane on an inner layer (pads of those nets connect by a short stub + via, not by routing)
 - nets to route: pad lists (locked copper counts as already-connected islands)
 
-## Router core (claudette)
+## Router core (initial design)
 1. Rasterise every routable layer at pitch g (default 0.05 mm): per layer, a static obstacle map labelled with the
    owning net (pads, locked copper, keepouts = net -1, outline). Euclidean distance transform per layer gives, for
    every cell, the distance to the nearest copper of *another* net — a track of half-width w/2 and clearance c may
-   use a cell only if that distance >= w/2 + c (+ g/2 margin). Done once on the GPU (jump-flooding EDT).
+   use a cell only if that distance >= w/2 + c (+ g/2 margin).
 2. Net decomposition: each net is a set of islands (pads + locked copper). Connect them as a tree: repeatedly
    route from the current tree to the nearest unconnected island (multi-source / multi-target shortest path).
 3. Shortest path: 8-connected grid per layer (45-degree geometry) plus via edges between routable layers where a via
@@ -41,24 +38,21 @@ No KiCad on claudette (no sudo there); the problem file carries everything the r
    occupancy maps so stubs respect everything else.
 6. Geometry out: grid paths -> polylines, collinear merge, 45-degree corners kept, track width per netclass;
    vias at layer changes. solution.json = tracks + vias per net + unrouted list.
-7. Diff pairs (stage 2): route the pair centre on a grid inflated by the pair's width + gap, then offset — the same
-   construction as the hand pre-routes in adsb-receiver/hw/carrier/tools/route_pcb.py.
+7. Diff pairs: route the pair centre on a grid inflated by the pair's width + gap, then offset.
 
 ## Implementation
-C++17/CUDA 13 core (librgpu.so) with a C ABI; Python 3 driver (numpy only) for I/O, decomposition and
-orchestration via ctypes. CPU reference implementation of every kernel for parity tests (same spirit as the openEMS
-GPU port: the GPU result must match the CPU reference on small cases).
+C++17 / CUDA / HIP core (`csrc/cpu_core.cpp`, `csrc/gpu_core.cu`, `csrc/gpu_sheet.cu`, `csrc/gpu_place.cu`) with a C ABI; Python 3 driver (`numpy` only for core routing) for I/O, decomposition and orchestration via `ctypes`. Every GPU kernel has a CPU reference implementation and parity tests (`tests/test_parity.py`, `tests/test_parity_dir.py`, `tests/test_sheet.py`).
 
 ## Milestones
-- M0 export/import round trip on the carrier (no routing): problem.json renders back identically
-- M1 CPU reference router (Python/numpy, slow) completes the carrier; KiCad DRC counted
-- M2 CUDA kernels (EDT, batched wavefront search) with CPU parity; speed vs M1 and vs Freerouting
-- M3 PathFinder tuning, plane fan-out, clean-up pass; DRC parity or better than Freerouting
-- M4 diff pairs; more boards (hw/ant-fe, hw/fe-lna) as regression cases
+- M0 export/import round trip (no routing): `problem.json` renders identically to KiCad
+- M1 CPU reference router completes the carrier with 0 new KiCad DRC errors
+- M2 CUDA/HIP kernels (batched wavefront tile relaxation) with exact CPU parity (`< 1e-6` relative cost diff)
+- M3 PathFinder tuning, plane fan-out, clean-up pass, octilinear smoothing, direction-aware polish
+- M4 Post-route optimization (jog/staircase removal, chamfers, repathing, bus spacing, via-to-pad gap, via heading)
+- M5 Physics-aware routing, sheet solver, placement checker/placer, and fanout generator
 
 ## Hygiene
-No network access in code (no telemetry, no update checks). Heavy jobs: at most 8 workers / threads (owner rule).
-claudette: source in ~/gpuroute (home volume nearly full), build + data in /var/tmp/gpuroute.
+No network access in code (no telemetry, no update checks). CPU worker thread count defaults to `min(8, ncpu)` and is configurable via `GPUROUTE_THREADS`.
 
 ## Rev 1: as built (M0-M2), and what changed from rev 0
 - Obstacles: no raster EDT. Every grid point's legality is tested against the exact geometry: pads are exported as

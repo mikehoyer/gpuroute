@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpuroute"
+version = "0.1.0"
+description = "GPU-accelerated PCB autorouter, placer, fanout generator, and physics sign-off toolkit for KiCad"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Michael Hoyer" }]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.22",
+]
+keywords = ["pcb", "autorouter", "kicad", "cuda", "rocm", "hip", "gpu", "eda"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Manufacturing",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+
+[project.optional-dependencies]
+physics = ["scipy>=1.9"]
+plot = ["matplotlib>=3.6"]
+dev = ["pytest>=7.0", "scipy>=1.9", "matplotlib>=3.6"]
+
+[project.scripts]
+gpuroute = "gpuroute.route:main"
+gpuroute-fanout = "gpuroute.fanout:main"
+gpuroute-placer = "gpuroute.placer:main"
+gpuroute-placecheck = "gpuroute.placecheck:main"
+gpuroute-signoff = "gpuroute.signoff:main"
+gpuroute-render = "gpuroute.render:main"
+gpuroute-physroute = "gpuroute.physroute:main"
+
+[project.urls]
+Homepage = "https://github.com/mikehoyer/gpuroute"
+Repository = "https://github.com/mikehoyer/gpuroute"
+
+[tool.setuptools.packages.find]
+include = ["gpuroute*"]
+
+[tool.setuptools.package-data]
+"gpuroute.rules" = ["*.json"]

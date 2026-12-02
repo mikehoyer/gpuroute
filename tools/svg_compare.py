@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """M0 check: compare the copper of one layer rendered from problem.json (+ solution.json) with a KiCad SVG export
-rasterised by headless Chrome (trogdor; needs PIL).
+rasterised to PNG (needs Pillow/PIL).
 
     python3 tools/svg_compare.py problem.json kicad_F.Cu.png F.Cu --ppm 20 [--solution s.json] [--diff diff.png]
 

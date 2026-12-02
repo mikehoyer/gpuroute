@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""2-D field solver vs the owner's carrier solve (adsb-receiver sim/carrier/out/impedance.json: uniform 5 / 2.5 um
+"""2-D field solver vs reference carrier board solve (uniform 5 / 2.5 um
 FD + Richardson) and Hammerstad-Jensen; plus IPC-2221 widths vs the pcb-design-guides table (section 3.3).
 
     python3 tests/test_fieldsolve.py

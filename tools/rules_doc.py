@@ -8,6 +8,7 @@ code reads cannot drift apart.
 Blocks: <!-- rules:placement:<group> --> ... <!-- /rules --> and <!-- rules:fanout:<group> --> ...; also
 <!-- sources --> (the source list) and <!-- conflicts --> (every rule that records a conflict).
 """
+import argparse
 import json
 import os
 import re
@@ -50,9 +51,9 @@ def sources(Rs):
     seen = {}
     for R in Rs:
         seen.update(R.sources)
-    rows = ['| key | document | local copy | URL |', '|---|---|---|---|']
+    rows = ['| key | document | reference | URL |', '|---|---|---|---|']
     for k, s in sorted(seen.items()):
-        rows.append(f"| {k} | {esc(s['title'])} | {esc(s['file'])} | {esc(s['url'])} |")
+        rows.append(f"| {k} | {esc(s['title'])} | {esc(s.get('file', ''))} | {esc(s.get('url', ''))} |")
     return '\n'.join(rows)
 
 
@@ -93,15 +94,19 @@ def counts():
 
 
 def main():
-    check = '--check' in sys.argv
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    path = args[0] if args else os.path.join(HERE, 'docs', 'placement-and-fanout.md')
-    text = open(path).read()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('path', nargs='?', default=os.path.join(HERE, 'docs', 'placement-and-fanout.md'),
+                    help='Markdown file to update or check')
+    ap.add_argument('--check', action='store_true', help='exit 1 if the document is out of date')
+    a = ap.parse_args()
+    with open(a.path) as f:
+        text = f.read()
     new = render(text)
-    if check:
+    if a.check:
         print('up to date' if new == text else 'STALE')
         return 0 if new == text else 1
-    open(path, 'w').write(new)
+    with open(a.path, 'w') as f:
+        f.write(new)
     print(json.dumps(counts()))
     return 0
 

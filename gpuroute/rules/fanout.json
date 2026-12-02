@@ -4,23 +4,23 @@
  "version": 1,
  "sources": {
   "OWNER": {
-   "title": "Owner standing decisions, pcb-design-guides skill section 0 (24 Oct 2026)",
-   "file": "~/.claude/skills/pcb-design-guides/SKILL.md",
+   "title": "Project standing design decisions (default fab and assembly rules)",
+   "file": "",
    "url": ""
   },
   "SKILL": {
-   "title": "pcb-design-guides skill (Sierra Circuits guides distilled; page keys CT, DFA, DFM, VIA, HP, KC, ... as in the skill)",
-   "file": "~/.claude/skills/pcb-design-guides/SKILL.md + references/",
+   "title": "Distilled Sierra Circuits PCB design guides (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI)",
+   "file": "",
    "url": ""
   },
   "RFSKILL": {
-   "title": "rf-pcb-layout skill",
-   "file": "~/.claude/skills/rf-pcb-layout/SKILL.md",
+   "title": "RF PCB layout reference guidelines",
+   "file": "",
    "url": ""
   },
   "ALT-BGA": {
-   "title": "Altium, C. Keller, BGA Fanout Routing (owner-supplied, 4 pp.)",
-   "file": "refs/owner_BGA_Fanout-Routing_EN.pdf",
+   "title": "Altium, C. Keller, BGA Fanout Routing (4 pp.)",
+   "file": "",
    "url": ""
   },
   "ALT-MATCH": {
