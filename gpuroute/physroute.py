@@ -689,12 +689,13 @@ def main():
     import json
     from .physics import prepare
     from .route import digest
-    ap = argparse.ArgumentParser(description=main.__doc__)
-    ap.add_argument('problem')
-    ap.add_argument('solution')
-    ap.add_argument('out')
-    ap.add_argument('--no-return', action='store_true')
-    ap.add_argument('--no-current', action='store_true')
+    ap = argparse.ArgumentParser(
+        description='Post-route physics passes: expand high-current via arrays and insert ground return vias.')
+    ap.add_argument('problem', help='input problem.json path (with physics metadata)')
+    ap.add_argument('solution', help='input solution.json path')
+    ap.add_argument('out', help='output solution.json path with physics vias added')
+    ap.add_argument('--no-return', action='store_true', help='skip ground return-via insertion near signal vias')
+    ap.add_argument('--no-current', action='store_true', help='skip high-current via-array expansion')
     a = ap.parse_args()
     with open(a.problem) as f:
         d = json.load(f)

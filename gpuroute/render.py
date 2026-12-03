@@ -198,15 +198,17 @@ def side_view(prob, sol, ppm, side, box=None):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('problem')
-    ap.add_argument('out')
-    ap.add_argument('--solution')
-    ap.add_argument('--layer')
-    ap.add_argument('--mono', action='store_true')
-    ap.add_argument('--px-per-mm', type=float, default=20)
-    ap.add_argument('--bbox', type=float, nargs=4)
-    ap.add_argument('--side', choices=('F', 'B'))
+    ap = argparse.ArgumentParser(description='Render a gpuroute problem.json (and optional solution.json) to PNG.')
+    ap.add_argument('problem', help='input problem.json path')
+    ap.add_argument('out', help='output PNG image path')
+    ap.add_argument('--solution', help='optional routed solution.json path to overlay')
+    ap.add_argument('--layer', help='render only a single copper layer (e.g. F.Cu, B.Cu, In1.Cu)')
+    ap.add_argument('--mono', action='store_true', help='monochrome copper mask output')
+    ap.add_argument('--px-per-mm', type=float, default=20, help='output resolution in pixels per mm (default: 20)')
+    ap.add_argument('--bbox', type=float, nargs=4, metavar=('X0', 'Y0', 'X1', 'Y1'),
+                    help='crop bounding box in mm')
+    ap.add_argument('--side', choices=('F', 'B'),
+                    help='render single-side assembly view (F = front, B = back mirrored)')
     a = ap.parse_args()
     prob = Problem(a.problem)
     sol = load_solution(a.solution) if a.solution else None

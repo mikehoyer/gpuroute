@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """gpuroute command line: problem.json -> solution.json
 
-    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend cpu|cuda|hip] [--device N] [--skip-net NAME]
-        [--param name=value ...]
+    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend auto|cpu|cuda|hip] [--device N]
+        [--skip-net NAME] [--pour-net NAME] [--param name=value ...]
 """
 import argparse
 import hashlib
 import json
 import time
 
+from . import __version__
+from .devices import detect_backend
 from .model import Model
 from .problem import Problem
 from .router import Params, Router
@@ -57,12 +59,12 @@ def _parse_param(spec):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('problem', help='input problem.json path')
     ap.add_argument('solution', help='output solution.json path')
     ap.add_argument('--pitch', type=float, default=0.05, help='routing grid pitch in mm (default: 0.05)')
-    ap.add_argument('--backend', default='cpu', choices=('cpu', 'cuda', 'hip'),
-                    help='compute backend (default: cpu)')
+    ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'),
+                    help='compute backend (default: auto; prefers CUDA/HIP when available, else CPU)')
     ap.add_argument('--skip-net', action='append', default=[], help='net name to skip routing (repeatable)')
     ap.add_argument('--pour-net', action='append', default=[],
                     help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
@@ -73,11 +75,13 @@ def main():
     ap.add_argument('--resume', help='start from a routes checkpoint: polish and later passes only')
     ap.add_argument('--device', type=int, default=None,
                     help='GPU backends: device index among the visible ones (default $GPUROUTE_DEVICE or 0)')
+    ap.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     a = ap.parse_args()
     if a.threads < 1:
         raise SystemExit(f'--threads must be >= 1 (got {a.threads})')
     if a.pitch <= 0:
         raise SystemExit(f'--pitch must be > 0 (got {a.pitch})')
+    backend = detect_backend() if a.backend == 'auto' else a.backend
     kw = dict(_parse_param(s) for s in a.param)
     t0 = time.perf_counter()
     with open(a.problem) as f:
@@ -91,15 +95,15 @@ def main():
     prob = Problem(prob_d)
     model = Model(prob, a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
     t1 = time.perf_counter()
-    if a.backend == 'cpu':
+    if backend == 'cpu':
         from .core import CpuCore
         core = CpuCore(a.threads)
-    elif a.backend in ('cuda', 'hip'):
+    elif backend in ('cuda', 'hip'):
         from .gpu import GpuCore
-        core = GpuCore(a.backend, a.device)
-        print(f'{a.backend}: {core.device}')
+        core = GpuCore(backend, a.device)
+        print(f'{backend}: {core.device}')
     else:
-        raise SystemExit(f'unknown backend {a.backend}')
+        raise SystemExit(f'unknown backend {backend}')
     r = Router(model, core, Params(**kw))
     ok = r.run(resume=a.resume, save=a.save_routes)
     if a.save_final:
@@ -117,7 +121,7 @@ def main():
             st.update(phys_return_vias=c['added'], phys_return_needed=c['needed'], phys_return_failed=c['failed'])
         sol['stats'].update(st)
     t2 = time.perf_counter()
-    sol['stats'].update(backend=a.backend, pitch=a.pitch)
+    sol['stats'].update(backend=backend, pitch=a.pitch)
     timing = split_timing(sol)
     timing.update(model_s=t1 - t0, route_s=t2 - t1, wall_s=t2 - t0)
     sol['digest'] = digest(sol)

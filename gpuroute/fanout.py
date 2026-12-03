@@ -1225,18 +1225,20 @@ def main():
         with open(sys.argv[4], 'w') as f:
             json.dump(prune(d, sol, log=lambda s: print(s, file=sys.stderr)), f)
         return 0
-    ap = argparse.ArgumentParser(description='Rules-driven SMD/BGA/connector fanout generator.')
-    ap.add_argument('problem')
-    ap.add_argument('out')
-    ap.add_argument('--ref', action='append', default=[])
-    ap.add_argument('--fab', default=None)
+    ap = argparse.ArgumentParser(description='Rules-driven SMD, BGA, QFN, and fine-pitch connector fanout generator.')
+    ap.add_argument('problem', help='input problem.json path')
+    ap.add_argument('out', help='output problem.json path with fanout copper embedded')
+    ap.add_argument('--ref', action='append', default=[],
+                    help='limit fanout to specific reference designator(s) (repeatable)')
+    ap.add_argument('--fab', default=None,
+                    help='fab capability profile from gpuroute/rules/fab.json (e.g. jlc_std, jlc_bga, jlc_vip)')
     ap.add_argument('--signals', default='plane', choices=('plane', 'all', 'none'),
                     help="plane: plane pins + signal pins the escape-order pass sends to another layer (default); "
                          "all: every signal pin that can get a via; none: plane pins only")
-    ap.add_argument('--rules-override')
-    ap.add_argument('--md')
+    ap.add_argument('--rules-override', help='JSON file overriding fanout rule entries')
+    ap.add_argument('--md', help='write Markdown fanout report to this path')
     ap.add_argument('--png', help='directory for one zoom image per fanned-out part')
-    ap.add_argument('--solution', help='also write the fanout copper as a gpuroute-solution (KiCad import)')
+    ap.add_argument('--solution', help='also write the fanout copper as a gpuroute solution.json (for KiCad import)')
     a = ap.parse_args()
     with open(a.problem) as f:
         d = json.load(f)

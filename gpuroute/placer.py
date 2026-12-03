@@ -676,14 +676,16 @@ def render_maps(dm_before, dm_after, D, path, title=''):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('problem')
-    ap.add_argument('out')
-    ap.add_argument('--sidecar')
-    ap.add_argument('--movable')
-    ap.add_argument('--backend', default='auto')
-    ap.add_argument('--assign-sides', action='store_true')
-    ap.add_argument('--png')
+    ap = argparse.ArgumentParser(description='Congestion-driven, DFM- and physics-aware PCB component placer.')
+    ap.add_argument('problem', help='input problem.json path (exported with --footprints)')
+    ap.add_argument('out', help='output problem.json path with updated component positions')
+    ap.add_argument('--sidecar', help='placement sidecar JSON path (keepouts, fixed/movable parts, height limits)')
+    ap.add_argument('--movable', help='comma-separated list of movable reference designators')
+    ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'),
+                    help='congestion solver backend (default: auto)')
+    ap.add_argument('--assign-sides', action='store_true',
+                    help='allow automatic top/bottom side assignment for movable parts')
+    ap.add_argument('--png', help='directory to save before/after routing congestion heatmaps')
     a = ap.parse_args()
     with open(a.problem) as f:
         d = json.load(f)

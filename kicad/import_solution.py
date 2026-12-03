@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import gpuroute solution.json into a KiCad 7 board, fill zones, run DRC.
+"""Import gpuroute solution.json into a KiCad 7/8/9 board, fill zones, and run DRC.
 
     python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--no-fill] [--no-drc] [--also more.json]
 

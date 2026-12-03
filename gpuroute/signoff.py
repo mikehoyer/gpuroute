@@ -1476,18 +1476,20 @@ def run(prob_d, sol=None, groups=('current', 'si', 'thermal', 'dfm'), backend='a
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('problem')
-    ap.add_argument('solution', nargs='?')
-    ap.add_argument('--md')
-    ap.add_argument('--json')
-    ap.add_argument('--backend', default='auto')
-    ap.add_argument('--only', default=None, help='groups (default current,si,thermal,dfm and placement when the '
-                    'problem has a footprints section)')
-    ap.add_argument('--placement-sidecar', help='placement sidecar (gpuroute/placecheck.py)')
-    ap.add_argument('--ir-pitch', type=float, default=0.05)
-    ap.add_argument('--th-pitch', type=float, default=0.25)
-    ap.add_argument('--title', default=None)
+    ap = argparse.ArgumentParser(
+        description='Physics sign-off checker: DC IR drop, trace ampacity, impedance/SI, 3-D thermal, DFM, placement.')
+    ap.add_argument('problem', help='input problem.json path')
+    ap.add_argument('solution', nargs='?', help='optional routed solution.json path')
+    ap.add_argument('--md', help='write Markdown sign-off report to this path (defaults to stdout)')
+    ap.add_argument('--json', help='write structured JSON sign-off report to this path')
+    ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'),
+                    help='PDE solver backend for IR drop and thermal analysis (default: auto)')
+    ap.add_argument('--only', default=None, help='comma-separated check groups (default: current,si,thermal,dfm and '
+                    'placement when the problem has a footprints section)')
+    ap.add_argument('--placement-sidecar', help='placement sidecar JSON path (gpuroute.placecheck)')
+    ap.add_argument('--ir-pitch', type=float, default=0.05, help='2-D IR-drop grid pitch in mm (default: 0.05)')
+    ap.add_argument('--th-pitch', type=float, default=0.25, help='3-D thermal grid pitch in mm (default: 0.25)')
+    ap.add_argument('--title', default=None, help='custom report title')
     a = ap.parse_args()
     with open(a.problem) as f:
         prob = json.load(f)

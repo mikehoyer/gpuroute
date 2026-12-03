@@ -1,106 +1,255 @@
 # gpuroute
 
-GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9).
+[![CI](https://github.com/mikehoyer/gpuroute/actions/workflows/ci.yml/badge.svg)](https://github.com/mikehoyer/gpuroute/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Backends](https://img.shields.io/badge/backends-CUDA%20%7C%20ROCm%20HIP%20%7C%20CPU-76b900.svg)](#requirements)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-`gpuroute` compiles a single C++17 / CUDA / HIP native core on demand and pairs it with a pure-Python (`numpy`-only for core routing) driver. It enforces exact-geometry clearances (including `.kicad_dru` custom rules), preserves deterministic byte-identical outputs across CPU and GPU runs, and produces clean 45-degree octilinear routing with post-route polish, jog/staircase removal, bus spacing, and pour/thermal-spoke guards.
+**GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9).**
 
-## Features
+<p align="center">
+  <img src="docs/images/carrier-4layer.png" alt="4-layer Compute Module carrier board routed with gpuroute" width="880">
+  <br>
+  <em>4-layer Compute Module carrier board (127 &times; 41 mm, 88 nets, 404 pads) routed to 0 unrouted islands, 0 conflicts, and 0 new KiCad DRC errors in ~5 s on an AMD RX 7900 XTX.</em>
+</p>
+
+`gpuroute` compiles a single C++17 / CUDA / HIP native core on demand and pairs it with a pure-Python (`numpy`-only for core routing) driver. It enforces **exact-geometry clearances** (including KiCad `.kicad_dru` custom rules), guarantees **byte-identical deterministic output**, and produces clean 45-degree octilinear routing with direction-aware polish, staircase/jog removal, bus spacing, pour guards, and post-route physics sign-off.
+
+---
+
+## Showcase Gallery
+
+All boards below were generated, routed, and rendered directly with `gpuroute` (zero unrouted islands, zero router conflicts, zero via-to-pad wicking violations):
+
+| 2-Layer Dense MCU + Bus & Keepout | 4-Layer 3 A Buck + Physics Via Arrays |
+| :---: | :---: |
+| <img src="docs/images/mcu-2layer.png" alt="2-layer MCU board" width="420"> | <img src="docs/images/buck-physics-4layer.png" alt="4-layer high-current buck board" width="420"> |
+| No inner planes; QFP, SOIC, headers, keepout, parallel bus spacing ([example](examples/02_python_api_2layer.py)) | 3 A power rail, 2&times;2 current via arrays, GND return vias, IR/thermal sign-off ([example](examples/05_physics_signoff.py)) |
+
+| 6-Layer 0.5 mm BGA VIP Fanout (4 Signal Layers) | Non-Rectangular L-Shape with Milled Cutout |
+| :---: | :---: |
+| <img src="docs/images/bga05-6layer.png" alt="6-layer 0.5 mm BGA VIP board" width="420"> | <img src="docs/images/lshape-cutout.png" alt="L-shaped board with interior cutout" width="420"> |
+| `jlc_vip` via-in-pad escape across `F.Cu`, `In2.Cu`, `In3.Cu`, `B.Cu` ([example](examples/03_bga_fanout_and_6layer.py)) | Concave board outline + interior milled slot routed cleanly around edges |
+
+| Placement Optimization — Before (Scattered) | Placement Optimization — After (`placer` + `fanout` + `route`) |
+| :---: | :---: |
+| <img src="docs/images/placement-before.png" alt="Before placement optimization" width="420"> | <img src="docs/images/placement-after.png" alt="After placement optimization" width="420"> |
+| Scattered decaps, courtyard overlaps, long Manhattan wirelength | 0 placement FAILs, shorter routed length, automatic plane fanout ([example](examples/04_placement_pipeline.py)) |
+
+---
+
+## End-to-End Pipeline
+
+```text
+  .kicad_pcb + .kicad_pro + .kicad_dru (+ optional .physics.json / placement sidecar)
+          │
+          ▼  kicad/export.py
+     problem.json
+          │
+          ├─► gpuroute-placecheck / gpuroute-placer   (DFM/thermal/congestion placement)
+          ├─► gpuroute-fanout                         (BGA, QFN, connector, passive fanout)
+          ▼
+     gpuroute (gpuroute.route)                        (PathFinder + 45° polish + cleanup + bus spacing)
+          │
+          ├─► gpuroute-physroute                      (high-current via arrays + GND return vias)
+          ├─► gpuroute-signoff                        (IR drop, ampacity, Z0/SI, 3-D thermal, DFM)
+          ├─► gpuroute-render                         (layer & assembly PNG previews)
+          ▼
+     solution.json ──► kicad/import_solution.py ──► zone fill + KiCad DRC ──► kicad/drc_diff.py
+```
+
+---
+
+## Key Features
 
 - **GPU & CPU Autorouting (`gpuroute.route`)**
-  - Exact-geometry obstacle rasterization against pads, locked tracks/vias, board outlines, keepouts, holes, and full per-netclass / `.kicad_dru` clearance matrices.
-  - PathFinder negotiated-congestion routing with direction-aware 45-degree polish (`b45`, `b90`, `bexit`, via heading preservation), plane & pour fan-out, decoupling-capacitor-first routing (`decap_first`), repathing of defect groups (`repath`), jog/staircase/chamfer cleanup (`optimize`), and bus spacing.
+  - Exact-geometry obstacle rasterization against pads (rect, roundrect, oval, circle, polygon), locked copper, board outlines, milled cutouts, rule areas/keepouts, mounting holes, and per-netclass / `.kicad_dru` clearance matrices.
+  - PathFinder negotiated-congestion routing with direction-aware 45&deg; polish (`b45`, `b90`, `bexit`, via heading preservation), plane & pour fan-out, decap-first routing (`decap_first`), defect-group repathing (`repath`), staircase/jog/chamfer cleanup (`clean`), and parallel bus spreading (`bus_space`).
   - Single GPU kernel source (`csrc/gpu_core.cu`) compiled for **NVIDIA CUDA** (`nvcc`) or **AMD ROCm/HIP** (`hipcc`), plus a multi-threaded **C++17 CPU** backend (`csrc/cpu_core.cpp`) with verified CPU/GPU cost parity (`< 1e-6` relative difference).
-  - Byte-identical deterministic `problem.json` export and `solution.json` routing.
+  - Byte-identical deterministic `problem.json` exports and `solution.json` outputs (runtime timings separated into `*.timing.json`).
 - **KiCad 7 / 8 / 9 Integration (`kicad/`)**
-  - `kicad/export.py` exports `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` into a self-contained `problem.json`.
-  - `kicad/import_solution.py` writes routed tracks and vias back into a copy of the board, fills zones, and runs DRC.
-  - `kicad/drc_diff.py` compares pre-route and post-route DRC reports so only router-introduced issues are flagged.
+  - `kicad/export.py` exports `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` (including KiCad 8/9 rule selectors and layer specs) into a self-contained `problem.json`.
+  - `kicad/import_solution.py` writes routed tracks and vias into a copy of the board, refills zones safely, and runs KiCad DRC.
+  - `kicad/drc_diff.py` diffs baseline vs. routed DRC reports so only router-introduced violations are flagged.
 - **Rule-Driven Placement & Fanout (`gpuroute.placer`, `gpuroute.placecheck`, `gpuroute.fanout`)**
-  - Data-driven placement and fanout rules in `gpuroute/rules/*.json` (see [docs/placement-and-fanout.md](docs/placement-and-fanout.md)).
-  - GPU-accelerated global-routing demand / congestion-aware placer and DFA placement checker.
-  - Automatic BGA (dog-bone / via-in-pad), QFN (exposed thermal pad arrays), fine-pitch row connectors, and passive fanout.
+  - Data-driven placement and fanout rules in `gpuroute/rules/*.json` ([docs/placement-and-fanout.md](docs/placement-and-fanout.md)).
+  - Congestion-aware placement with optional automatic top/bottom side assignment and courtyard/keepout/decap checking.
+  - Automatic BGA (dog-bone & via-in-pad), QFN (exposed thermal pad arrays), fine-pitch row connectors, and passive fanout across fab profiles (`jlc_std`, `jlc_bga`, `jlc_vip`, etc.).
 - **Physics-Aware Routing & Sign-Off (`gpuroute.physics`, `gpuroute.physroute`, `gpuroute.signoff`)**
-  - IPC-2152 / IPC-2221 ampacity sizing, 2-D Laplace controlled-impedance solver (`gpuroute.fieldsolve`), GPU/CPU 2-D sheet solver (`csrc/gpu_sheet.cu`) for IR drop, current density, and thermal spreading, plus post-route current via arrays and GND return vias (see [docs/physics-aware-routing.md](docs/physics-aware-routing.md)).
+  - IPC-2152 / IPC-2221 ampacity sizing, 2-D Laplace controlled-impedance solver (`gpuroute.fieldsolve`), GPU/CPU 2-D sheet solver (`csrc/gpu_sheet.cu`) for IR drop, current density, and 3-D thermal spreading, plus post-route current via arrays and GND return vias ([docs/physics-aware-routing.md](docs/physics-aware-routing.md)).
+
+---
 
 ## Requirements
 
-- **Python** >= 3.10 with `numpy` (`scipy` optional for physics sign-off / field solver, `matplotlib` optional for placement plots).
+- **Python** &ge; 3.10 with `numpy` (`scipy` optional for physics sign-off / field solver, `matplotlib` optional for congestion plots).
 - **C++17 compiler** (`g++` or `$CXX`) for the CPU core (`csrc/cpu_core.cpp`).
 - **Optional GPU toolchain** (auto-detected on first use and cached in `build/`):
   - **NVIDIA CUDA**: `nvcc` (`$NVCC` or on `PATH`; architecture auto-detected or override via `GPUROUTE_CUDA_ARCH=sm_89`).
   - **AMD ROCm / HIP**: `hipcc` (`$HIPCC`, `$ROCM_PATH/bin/hipcc`, `/opt/rocm/bin/hipcc`, or on `PATH`; architecture auto-detected or override via `GPUROUTE_HIP_ARCH=gfx1100`).
-- **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9) for exporting `.kicad_pcb` boards and importing routed solutions. Routing itself does not require KiCad.
+- **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9) for exporting `.kicad_pcb` boards and importing routed solutions. Core routing, placement, fanout, rendering, and all Python examples run **without** KiCad installed.
+
+---
 
 ## Installation
+
+Install in editable mode from a clone so native sources (`csrc/`) stay alongside the Python package for on-demand compilation:
 
 ```bash
 git clone https://github.com/mikehoyer/gpuroute.git
 cd gpuroute
 pip install -e .
-# With optional physics solver and plotting support:
+
+# Optional: add scipy (physics sign-off & 2-D Laplace field solver) and matplotlib (congestion plots)
 pip install -e ".[physics,plot]"
 ```
 
-Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libgpuroute_hip.so` when using a GPU backend) are built automatically on first invocation and cached in `build/` (override with `GPUROUTE_BUILD=/path/to/dir`).
+Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libgpuroute_hip.so` when a GPU backend is used) compile automatically on first run and cache in `build/` (override via `GPUROUTE_BUILD`).
+
+---
 
 ## Quick Start
 
-### 1. Export a KiCad board
+### Try It Immediately (No KiCad Required)
+
+Run any of the self-contained examples in [`examples/`](examples/README.md) — every Python example runs in seconds on CPU (or GPU):
 
 ```bash
-python3 kicad/export.py my_board.kicad_pcb problem.json
+# 2-layer dense MCU board via Python API (routing + stats + PNG render)
+python3 examples/02_python_api_2layer.py --backend cpu
+
+# 6-layer 0.5 mm BGA via-in-pad fanout + 4-signal-layer autorouting
+python3 examples/03_bga_fanout_and_6layer.py --backend cpu
+
+# End-to-end placement check -> congestion placer -> fanout -> autoroute
+python3 examples/04_placement_pipeline.py --backend cpu
+
+# Controlled-impedance solve + 4-layer 3 A buck routing + physics sign-off
+python3 examples/05_physics_signoff.py --backend cpu
 ```
 
-Add `--footprints` for placement/fanout workflows, or `--physics [sidecar.physics.json]` for physics-aware routing and sign-off.
-
-### 2. Route the board
+### KiCad End-to-End Workflow
 
 ```bash
-# Auto-detect backend (HIP / CUDA / CPU) or specify explicitly: --backend hip|cuda|cpu
-gpuroute problem.json solution.json --backend hip \
+# 1. Export KiCad board (+ optional --footprints and --physics)
+python3 kicad/export.py my_board.kicad_pcb problem.json
+
+# 2. Autoroute (--backend auto picks CUDA/HIP if available, else CPU)
+gpuroute problem.json solution.json --backend auto \
   --param max_iter=200 --param hist_inc=2.0 \
   --param pref=-,v --param wrong_way=1.3 --param diag_cost=1.6 \
   --param via_cost=2.0 --param b45=0.8 --param b90=2.0 --param bexit=0.8 \
   --param polish=1 --param polish_passes=3 --param clean=1
-```
 
-You can also invoke via `python3 -m gpuroute.route ...` without installing.
+# 3. Render a visual preview (optional, no KiCad required)
+gpuroute-render problem.json preview.png --solution solution.json --px-per-mm 12
 
-### 3. Import back into KiCad & check DRC
-
-```bash
+# 4. Import tracks & vias into a copy of the board, refill zones, and run KiCad DRC
 python3 kicad/import_solution.py my_board.kicad_pcb solution.json out/routed
+
+# 5. Diff DRC against an unrouted baseline (0 new violations = clean route)
+python3 kicad/import_solution.py my_board.kicad_pcb /dev/null out/baseline --empty
 python3 kicad/drc_diff.py out/baseline/drc.rpt out/routed/drc.rpt
 ```
 
-### 4. Render a preview (no KiCad required)
+See [`examples/01_kicad_workflow.sh`](examples/01_kicad_workflow.sh) for a ready-to-run shell script covering the entire KiCad round-trip.
 
-```bash
-gpuroute-render problem.json preview.png --solution solution.json --px-per-mm 12
+### Python API Example
+
+```python
+import json
+from gpuroute import Model, Params, Problem, Router
+from gpuroute.core import CpuCore  # or: from gpuroute.gpu import GpuCore
+from gpuroute.render import render, write_png
+
+with open("problem.json") as f:
+    prob = Problem(json.load(f))
+
+model = Model(prob, pitch=0.05)
+core = CpuCore(threads=8)          # or: GpuCore("hip") / GpuCore("cuda")
+params = Params(
+    max_iter=150,
+    pref="-,v",
+    wrong_way=1.3,
+    diag_cost=1.6,
+    via_cost=2.0,
+    b45=0.8,
+    b90=2.0,
+    bexit=0.8,
+    polish=1,
+    polish_passes=2,
+    clean=1,
+    bus_space=1,
+)
+
+router = Router(model, core, params)
+ok = router.run()
+sol = router.solution()
+print(f"ok={ok} tracks={len(sol['tracks'])} vias={len(sol['vias'])} unrouted={len(sol['unrouted'])}")
+
+img, _ = render(prob, sol, px_per_mm=16)
+write_png("preview.png", img)
 ```
 
-## Other CLI Tools
+---
+
+## Recommended Parameter Presets
+
+`gpuroute` exposes router tuning via `--param name=value` (or `Params(...)` in Python). Start with one of these presets:
+
+| Preset | Best For | Recommended Flags |
+|---|---|---|
+| **Fast Draft** | Quick feasibility / placement iteration | `--param max_iter=100 --param polish=0 --param clean=1` |
+| **Balanced Production** | Most 2-, 4-, and 6-layer boards | `--param max_iter=200 --param hist_inc=2.0 --param pref=-,v --param wrong_way=1.3 --param diag_cost=1.6 --param via_cost=2.0 --param b45=0.8 --param b90=2.0 --param bexit=0.8 --param polish=1 --param polish_passes=3 --param clean=1 --param bus_space=1` |
+| **Hand-Routed Polish** | Final sign-off with decap-first, repathing, & pour guards | Balanced preset + `--pour-net /+5V --param decap_first=1 --param repath=1 --param via_head=1 --param via_pad_gap=0.15 --param pour_guard=1` |
+
+See [`docs/cli-reference.md`](docs/cli-reference.md) for the full parameter and CLI flag reference.
+
+---
+
+## Performance Benchmarks
+
+Measured on the 4-layer Compute Module carrier fixture (`tests/carrier24/carrier.kicad_pcb`, 127 &times; 41 mm, 0.05 mm pitch, 2533 &times; 830 grid &times; 2 routable layers, 88 nets, 404 pads, **0 unrouted islands, 0 conflicts, 0 new KiCad DRC violations**):
+
+| Configuration | Backend | Wall Time | Notes |
+|---|---|---:|---|
+| Base negotiation + clean (`polish=0`) | AMD RX 7900 XTX (`hip`) | **3.0 s** | Full route + octilinear cleanup |
+| Production polish (`polish=1, polish_passes=3, clean=1`) | AMD RX 7900 XTX (`hip`) | **5.1 s** | 45&deg; direction-aware polish |
+| Compact 2-layer / 4-layer / 6-layer boards (30&ndash;50 mm) | CPU (`--threads 8`) | **1&ndash;12 s** | Multi-threaded C++17 `CpuCore` + `PolishCore` |
+
+CPU/GPU parity is continuously checked on every test run (`tests/test_parity.py`, `tests/test_parity_dir.py`): CPU and GPU wave-expansion costs match to within `< 1e-6` relative error.
+
+---
+
+## CLI Tools
+
+Every tool is installed as a console script and also runnable via `python3 -m <module>`:
 
 | Command | Module | Purpose |
 |---|---|---|
-| `gpuroute` | `gpuroute.route` | Autoroute a `problem.json` -> `solution.json` |
+| `gpuroute` | `gpuroute.route` | Autoroute `problem.json` &rarr; `solution.json` |
 | `gpuroute-fanout` | `gpuroute.fanout` | Generate BGA / QFN / connector / passive fanout |
 | `gpuroute-placer` | `gpuroute.placer` | Congestion-aware component placement |
-| `gpuroute-placecheck` | `gpuroute.placecheck` | DFA / thermal / decoupling placement sign-off |
-| `gpuroute-physroute` | `gpuroute.physroute` | Post-route current via arrays & return vias |
-| `gpuroute-signoff` | `gpuroute.signoff` | Full electrical, thermal, and DFM sign-off report |
+| `gpuroute-placecheck` | `gpuroute.placecheck` | Courtyard / keepout / decap / DFM placement checker |
+| `gpuroute-physroute` | `gpuroute.physroute` | Post-route high-current via arrays &amp; GND return vias |
+| `gpuroute-signoff` | `gpuroute.signoff` | DC IR drop, ampacity, Z0/SI, 3-D thermal, &amp; DFM report |
 | `gpuroute-render` | `gpuroute.render` | Render board copper and routed tracks to PNG |
+
+---
 
 ## Environment Variables
 
 | Variable | Description |
 |---|---|
-| `GPUROUTE_BUILD` | Directory for compiled `.so` artifacts (default: `<repo>/build`) |
+| `GPUROUTE_BUILD` | Directory for compiled native `.so` libraries (default: `<repo>/build`) |
 | `GPUROUTE_THREADS` | CPU worker threads for native C++ routines (default: `min(8, ncpu)`) |
-| `GPUROUTE_DEVICE` | GPU device ordinal (default: `0`) |
-| `CXX` | C++17 compiler (default: `g++`) |
+| `GPUROUTE_DEVICE` | Default GPU device index (default: `0`) |
+| `GPUROUTE_DEVICES` | Comma-separated GPU indices for multi-GPU runners, or `auto` |
+| `CXX` | C++17 compiler binary (default: `g++`) |
 | `NVCC` / `GPUROUTE_CUDA_ARCH` | Override CUDA compiler path / target arch (e.g. `sm_89`) |
 | `HIPCC` / `ROCM_PATH` / `GPUROUTE_HIP_ARCH` | Override HIP compiler path / ROCm root / target arch (e.g. `gfx1100`) |
+
+---
 
 ## Running Tests
 
@@ -108,19 +257,25 @@ gpuroute-render problem.json preview.png --solution solution.json --px-per-mm 12
 # Run the full test suite (auto-detects HIP / CUDA / CPU; skips KiCad tests if pcbnew is absent)
 bash tools/run_tests.sh
 
-# Force CPU-only test pass
+# Force CPU-only regression suite (17+ tests including multi-board PCB stress regressions)
 BACKEND=cpu bash tools/run_tests.sh
 
-# Verify placement/fanout rule docs match gpuroute/rules/*.json
+# Verify placement/fanout rule docs stay in sync with gpuroute/rules/*.json
 python3 tools/rules_doc.py --check
 ```
 
-## Architecture & Documentation
+---
 
-- [DESIGN.md](DESIGN.md) — Core algorithm, obstacle representation, PathFinder negotiation, and GPU tile-relaxation design
-- [docs/placement-and-fanout.md](docs/placement-and-fanout.md) — Placement & fanout rules (generated from `gpuroute/rules/*.json`)
-- [docs/physics-aware-routing.md](docs/physics-aware-routing.md) — Electrical, thermal, and DFM physics-aware routing & sign-off
-- [STATUS.md](STATUS.md) — Benchmark summary and milestone status
+## Documentation & Resources
+
+- [**`examples/README.md`**](examples/README.md) — Runnable scripts & annotated sidecar JSON templates
+- [**`docs/cli-reference.md`**](docs/cli-reference.md) — Complete CLI flags and router `--param` reference
+- [**`DESIGN.md`**](DESIGN.md) — Core algorithm, obstacle rasterization, PathFinder negotiation, and GPU tile relaxation
+- [**`docs/placement-and-fanout.md`**](docs/placement-and-fanout.md) — Placement &amp; fanout rules (generated from `gpuroute/rules/*.json`)
+- [**`docs/physics-aware-routing.md`**](docs/physics-aware-routing.md) — Electrical, thermal, and DFM physics-aware routing &amp; sign-off
+- [**`STATUS.md`**](STATUS.md) — Benchmark history and milestone status
+- [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Development setup, testing, and contribution guide
+- [**`CHANGELOG.md`**](CHANGELOG.md) — Release history
 
 ## License
 

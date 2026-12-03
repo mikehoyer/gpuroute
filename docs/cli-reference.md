@@ -1,0 +1,208 @@
+# CLI & Parameter Reference
+
+Every `gpuroute` tool can be invoked either as an installed console script (`gpuroute`, `gpuroute-fanout`, ...) or directly via `python3 -m gpuroute.<module>`.
+
+---
+
+## Core CLIs
+
+### `gpuroute` (`python3 -m gpuroute.route`)
+
+Autoroute a `problem.json` into a deterministic `solution.json` (plus `<solution>.timing.json`).
+
+```bash
+gpuroute problem.json solution.json [options]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--pitch MM` | `0.05` | Routing grid pitch in mm (smaller = finer grid, more VRAM/time) |
+| `--backend {auto,cpu,cuda,hip}` | `auto` | Compute backend (`auto` prefers CUDA/HIP when both device and compiler are available) |
+| `--device N` | `$GPUROUTE_DEVICE` or `0` | GPU device ordinal among visible devices |
+| `--threads N` | `1` | Worker threads for CPU backend (`GPUROUTE_THREADS` controls native helpers) |
+| `--skip-net NAME` | *(none)* | Skip routing a net (repeatable) |
+| `--pour-net NAME` | *(none)* | Treat a copper pour on a routing layer as a plane (tracks end inside pour without a via; repeatable) |
+| `--param KEY=VAL` | *(none)* | Override a `Params` router parameter (repeatable; see table below) |
+| `--save-routes FILE.npz` | *(none)* | Save route checkpoint after octilinear smoothing |
+| `--save-final FILE.npz` | *(none)* | Save final route checkpoint after polish/cleanup |
+| `--resume FILE.npz` | *(none)* | Resume from a saved checkpoint (runs polish and later passes only) |
+| `--version` | — | Print `gpuroute` version and exit |
+
+---
+
+### `gpuroute-fanout` (`python3 -m gpuroute.fanout`)
+
+Generate rules-driven BGA (dog-bone / via-in-pad), QFN (exposed thermal pad arrays), fine-pitch connector, and passive fanout.
+
+```bash
+gpuroute-fanout problem.json problem_fanned.json [--fab jlc_std|jlc_bga|jlc_vip] [--ref U1] [--signals plane|all|none]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--ref REF` | *(all)* | Limit fanout to specific reference designator(s) (repeatable) |
+| `--fab PROFILE` | auto | Fab capability profile from `gpuroute/rules/fab.json` (e.g. `jlc_std`, `jlc_bga`, `jlc_vip`) |
+| `--signals {plane,all,none}` | `plane` | `plane`: plane pins + inner/escaping signal pins; `all`: every pin that fits a via; `none`: plane pins only |
+| `--rules-override FILE.json` | *(none)* | JSON file overriding `gpuroute/rules/fanout.json` entries |
+| `--md FILE.md` | *(none)* | Write Markdown fanout summary report |
+| `--png DIR` | *(none)* | Render one zoomed PNG per fanned-out component |
+| `--solution FILE.json` | *(none)* | Also emit fanout copper as a standalone `solution.json` for KiCad import |
+
+Prune unused fanout stubs after routing:
+
+```bash
+python3 -m gpuroute.fanout prune problem_fanned.json solution.json fanout_kept.json
+```
+
+---
+
+### `gpuroute-placer` (`python3 -m gpuroute.placer`)
+
+Congestion-driven, DFM- and physics-aware component placer.
+
+```bash
+gpuroute-placer problem.json placed.json [--sidecar board.placement.json] [--assign-sides] [--backend auto|cpu|cuda|hip]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--sidecar FILE.json` | *(none)* | Placement sidecar JSON (height keepouts, assembly rules, flow groups) |
+| `--movable R1,R2,...` | *(auto)* | Comma-separated reference designators allowed to move |
+| `--backend {auto,cpu,cuda,hip}` | `auto` | Congestion solver backend |
+| `--assign-sides` | `false` | Allow automatic top/bottom side assignment for movable parts |
+| `--png DIR` | *(none)* | Save before/after routing congestion heatmaps |
+
+---
+
+### `gpuroute-placecheck` (`python3 -m gpuroute.placecheck`)
+
+Rules-driven DFA, courtyard, keepout, decoupling-distance, thermal, and side-assignment placement checker. Exits with code `1` if any `FAIL` row is present.
+
+```bash
+gpuroute-placecheck problem.json [--sidecar board.placement.json] [--md report.md] [--json report.json]
+```
+
+---
+
+### `gpuroute-physroute` (`python3 -m gpuroute.physroute`)
+
+Re-apply post-route physics passes (expanding high-current vias into orthogonal via arrays and adding GND return vias near reference-plane-changing signal vias).
+
+```bash
+gpuroute-physroute problem.json solution.json solution_phys.json [--no-current] [--no-return]
+```
+
+---
+
+### `gpuroute-signoff` (`python3 -m gpuroute.signoff`)
+
+Full physics sign-off report: DC IR drop (2-D sheet PDE), trace/via ampacity (IPC-2152 / IPC-2221), controlled impedance &amp; SI (2-D Laplace solver), 3-D thermal spreading, DFM, and placement.
+
+```bash
+gpuroute-signoff problem.json [solution.json] [--backend auto|cpu|cuda|hip] [--only current,si,thermal,dfm,placement] [--md report.md] [--json report.json]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--backend {auto,cpu,cuda,hip}` | `auto` | PDE solver backend for IR drop and thermal analysis |
+| `--only GROUPS` | `current,si,thermal,dfm[,placement]` | Comma-separated subset of check groups |
+| `--placement-sidecar FILE.json` | *(none)* | Placement sidecar JSON for the `placement` group |
+| `--ir-pitch MM` | `0.05` | 2-D IR-drop grid pitch in mm |
+| `--th-pitch MM` | `0.25` | 3-D thermal grid pitch in mm |
+| `--md FILE.md` / `--json FILE.json` | stdout / none | Report output paths |
+
+---
+
+### `gpuroute-render` (`python3 -m gpuroute.render`)
+
+Render a `problem.json` (and optional `solution.json`) directly to PNG with no KiCad dependency.
+
+```bash
+gpuroute-render problem.json out.png [--solution solution.json] [--px-per-mm 20] [--layer F.Cu] [--side F|B] [--bbox X0 Y0 X1 Y1] [--mono]
+```
+
+---
+
+## KiCad Bridge Scripts (`kicad/`)
+
+Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
+
+| Script | Usage | Purpose |
+|---|---|---|
+| `kicad/export.py` | `python3 kicad/export.py board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
+| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--no-fill] [--no-drc] [--empty]` | Write routed tracks &amp; vias into a copy of the board, refill zones, run DRC |
+| `kicad/drc_diff.py` | `python3 kicad/drc_diff.py baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
+
+---
+
+## Router `--param` Reference (`gpuroute.router.Params`)
+
+### Negotiation &amp; Search
+
+| Parameter | Default | Description |
+|---|---|---|
+| `max_iter` | `80` | Maximum PathFinder negotiation iterations |
+| `pres0` | `2.0` | Initial present-congestion penalty factor |
+| `pres_mult` | `2.5` | Multiplier applied to present-congestion penalty each iteration |
+| `pres_max` | `2000.0` | Upper cap on present-congestion penalty (prevents GPU cost overflow) |
+| `hist_inc` | `1.0` | History cost added per iteration on conflicted cells |
+| `batch` | `gs` | Scheduling mode: `gs` (Gauss-Seidel, 1 net/batch), `disjoint`, or `jacobi` |
+| `order` | `small-first` | Net ordering strategy |
+| `astar` | `1` | Enable A\* heuristic pruning |
+| `delta` | `4.0` | GPU delta-stepping bucket width (mm cost units) |
+| `roi_margin` | `2.0` | Initial ROI padding around net bounding box (mm) |
+| `fan_margin` | `1.5` | ROI padding for plane-net fan-out islands (mm) |
+| `ripup` | `0` | Rip up stuck nets and blocking neighbors (`ripup_after`, `ripup_max_nets`) |
+| `cleanup` | `1` | Post-convergence clean-up pass (reroute each net alone with history off) |
+| `smooth` | `1` | Octilinear smoothing of grid paths |
+
+### Layer Direction &amp; Via Costs
+
+| Parameter | Default | Description |
+|---|---|---|
+| `pref` | `-` | Preferred direction per routable layer: comma-separated `h`, `v`, or `-` (e.g. `-,v` or `h,v,h,v`) |
+| `wrong_way` | `1.0` | Step cost multiplier perpendicular to a layer's preferred direction |
+| `diag_cost` | `1.0` | Step cost multiplier for 45&deg; diagonal steps |
+| `via_cost` | `1.5` | Via penalty in mm of track equivalent |
+| `wchange` | `0.05` | Width-change (neck-down) transition penalty |
+| `neck_factor` | `1.5` | Step cost multiplier on necked-down cells |
+
+### Direction-Aware 45&deg; Polish
+
+| Parameter | Default | Description |
+|---|---|---|
+| `polish` | `0` | Enable direction-aware post-route polish (`1` = on) |
+| `polish_passes` | `2` | Number of polish passes over all nets |
+| `polish_gpu` | `1` | Run polish search on GPU when using CUDA/HIP (`0` = CPU reference) |
+| `b45` | `0.5` | Penalty for a 45&deg; bend (mm equivalent) |
+| `b90` | `1.5` | Penalty for a 90&deg; bend (larger than `2 * b45` encourages chamfered corners) |
+| `bexit` | `0.5` | Penalty for diagonal pad/via exit or entry |
+| `via_head` | `0` | Carry trace heading through vias so post-via turns pay bend cost (prevents via hairpins) |
+| `pad_axis` | `0` | Enforce straight centre-line approach (`pad_approach` mm) on non-round pads |
+| `polish_margin` | `3.0` | ROI padding around each net during polish (mm) |
+| `polish_via_cost` | `-1.0` | Override `via_cost` during polish (`-1` = inherit `via_cost`) |
+| `via_near_mm` | `0.0` | Prefer vias within this distance of fixed copper (`via_far_cost`, `via_near_route`) |
+
+### Post-Route Cleanup, Repathing &amp; Bus Spacing
+
+| Parameter | Default | Description |
+|---|---|---|
+| `clean` | `0` | Enable jog removal, 45&deg; corner chamfering, and optional staircase straightening (`optimize.py`) |
+| `jog_mm` | `0.5` | Maximum jog segment length eligible for removal (mm) |
+| `chamfer_mm` | `0.25` | Target 45&deg; chamfer length on 90&deg; corners (mm) |
+| `stair_mm` | `0.0` | Straighten orthogonal staircases with step &le; `stair_mm` (`0` = off) |
+| `repath` | `0` | Negotiated multi-net repathing of staircase/jog/short-hop defect groups (`repath.py`) |
+| `bus_space` | `0` | Re-space parallel bus runs evenly across available channel width (`optimize.space_buses`) |
+| `decap_first` | `0` | Route each IC power pin to its nearest decoupling cap (`decap_mm`) before the rest of the rail |
+
+### Pour, Solder-Wicking &amp; Physics Guards
+
+| Parameter | Default | Description |
+|---|---|---|
+| `pour_guard` | `1` | Reject post-route edits that split a `--pour-net` copper pour into additional islands |
+| `pour_penalty` | `0.0` | Extra step-cost factor for routing through a pour-net's copper zone |
+| `via_pad_gap` | `-1.0` | Hard copper-to-copper gap between vias and SMD pads (`-1` = rules default; e.g. `0.15` mm prevents solder wicking) |
+| `keep_matched` | `1` | Preserve length-matched / coupled nets during polish and cleanup |
+| `physics` | `1` | Honor `problem.json` physics cost profiles when present (`0` = ignore) |
+| `current_vias` | `1` | Expand high-current layer transitions into multi-via arrays after routing |
+| `return_vias` | `1` | Insert GND return vias near reference-plane-changing signal vias after routing |

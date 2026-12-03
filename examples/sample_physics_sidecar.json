@@ -1,0 +1,62 @@
+{
+  "notes": "Template physics sidecar for kicad/export.py --physics <file>. Edit currents, impedance targets, part power dissipation, and switching loops to match your board.",
+  "defaults": {
+    "ambient_c": 45.0,
+    "max_dt_c": 10.0,
+    "current_derate": 1.2
+  },
+  "nets": {
+    "/+5V": {
+      "kind": "power",
+      "current_a": 3.0,
+      "voltage_v": 5.0,
+      "ir": {
+        "source": ["L1.2"],
+        "sinks": {
+          "U1": 2.2,
+          "J2.1": 0.8
+        }
+      }
+    },
+    "/+3V3": {
+      "kind": "power",
+      "current_a": 0.5,
+      "voltage_v": 3.3
+    },
+    "/BUCK_SW": {
+      "kind": "switch",
+      "current_a": 3.5,
+      "voltage_v": 12.0
+    },
+    "/SPI_CLK": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "/RF_IN": {
+      "kind": "rf",
+      "z0": 50.0,
+      "structure": "gcpw"
+    }
+  },
+  "parts": {
+    "U2": {
+      "power_w": 0.85,
+      "ep": "9",
+      "tj_max_c": 125,
+      "note": "Synchronous buck regulator (exposed thermal pad = pin 9)"
+    },
+    "L1": {
+      "power_w": 0.40,
+      "to_board": 0.5,
+      "note": "Power inductor core + DCR loss; ~50% conducted into PCB"
+    }
+  },
+  "loops": [
+    {
+      "name": "buck input hot loop (C_in -> U2 -> GND)",
+      "pads": ["C1.1", "U2.1", "U2.2", "C1.2"],
+      "cap": "C1",
+      "switch": "U2"
+    }
+  ]
+}

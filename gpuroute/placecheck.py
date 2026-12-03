@@ -722,23 +722,30 @@ def check_placement(prob_d, Rep, sidecar=None, log=print):
 
 def main():
     from .signoff import Report
-    ap = argparse.ArgumentParser()
-    ap.add_argument('problem')
-    ap.add_argument('--sidecar')
-    ap.add_argument('--md')
-    ap.add_argument('--json')
+    ap = argparse.ArgumentParser(description='Rules-driven PCB placement checker (courtyards, keepouts, decaps, DFM).')
+    ap.add_argument('problem', help='input problem.json path (exported with --footprints)')
+    ap.add_argument('--sidecar', help='optional placement sidecar JSON path (zones, heights, power, classes)')
+    ap.add_argument('--md', help='write Markdown report to this path (defaults to stdout)')
+    ap.add_argument('--json', help='write structured JSON report to this path')
     a = ap.parse_args()
-    d = json.load(open(a.problem))
-    side = json.load(open(a.sidecar)) if a.sidecar else None
+    with open(a.problem) as f:
+        d = json.load(f)
+    if a.sidecar:
+        with open(a.sidecar) as f:
+            side = json.load(f)
+    else:
+        side = None
     Rep = Report()
     check_placement(d, Rep, side)
     md = Rep.markdown('gpuroute placement check', [f"Source: {d.get('source')}", f'Sidecar: {a.sidecar}'])
     if a.md:
-        open(a.md, 'w').write(md)
+        with open(a.md, 'w') as f:
+            f.write(md)
     else:
         print(md)
     if a.json:
-        json.dump(dict(rows=Rep.rows, summary=Rep.summary()), open(a.json, 'w'), indent=1)
+        with open(a.json, 'w') as f:
+            json.dump(dict(rows=Rep.rows, summary=Rep.summary()), f, indent=1)
     s = Rep.summary()
     print(f'placecheck: {s}', file=sys.stderr)
     return 1 if s.get('FAIL') else 0

@@ -1,0 +1,11 @@
+include LICENSE
+include README.md
+include CHANGELOG.md
+include CONTRIBUTING.md
+include DESIGN.md
+include STATUS.md
+recursive-include csrc *.cpp *.cu *.h
+recursive-include gpuroute/rules *.json
+recursive-include kicad *.py
+recursive-include docs *.md *.png
+recursive-include examples *.py *.sh *.json *.md

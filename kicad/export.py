@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a KiCad 7 board to gpuroute problem.json (runs where pcbnew is available).
+"""Export a KiCad 7/8/9 board to gpuroute problem.json (runs where pcbnew is available).
 
     python3 kicad/export.py board.kicad_pcb problem.json [--pro board.kicad_pro] [--dru board.kicad_dru]
 

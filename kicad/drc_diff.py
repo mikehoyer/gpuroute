@@ -33,11 +33,11 @@ def key(v):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('baseline')
-    ap.add_argument('routed')
-    ap.add_argument('--json')
-    ap.add_argument('--show', type=int, default=10)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('baseline', help='baseline KiCad drc.rpt (before routing)')
+    ap.add_argument('routed', help='routed KiCad drc.rpt (after routing)')
+    ap.add_argument('--json', help='write structured diff summary JSON to this path')
+    ap.add_argument('--show', type=int, default=10, help='max new violations to print (default: 10)')
     a = ap.parse_args()
     base, rout = parse(a.baseline), parse(a.routed)
     bk = Counter(key(v) for v in base)
