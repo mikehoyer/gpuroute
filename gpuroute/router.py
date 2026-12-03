@@ -49,8 +49,8 @@ class Params:
     pres_max = 2000.0     # cap: beyond this the GPU's packed cost field overflows (grc_search_batch -1)
     hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
-    wchange = 0.05       # cost of a width change (neck-down) at a cell
-    neck_factor = 1.5    # cost multiplier for neck-down cells
+    wchange = 1.0        # cost of a width change (neck-down) at a cell
+    neck_factor = 3.0    # cost multiplier for neck-down cells
     max_iter = 80
     roi_margin = 2.0     # mm around the net's islands
     fan_margin = 1.5     # mm around a plane-net island for its fan-out
@@ -76,7 +76,9 @@ class Params:
                          # the step after it pays its turn from the arriving direction: no via hairpins (0 = free exit)
     polish_margin = 3.0  # mm around the net's islands (no full-board fallback in the polish)
     polish_via_cost = -1.0   # polish: via cost (-1 = via_cost); higher = via minimisation (M7)
-    polish_wchange = -1.0    # polish: width-change cost (-1 = wchange); higher = fewer neck-down flip-flops (M7)
+    polish_wchange = -1.0    # polish: width-change cost (-1 = max(wchange, 2.5, 3*b45)); higher = fewer neck-downs
+    widen_necks = 1          # post-polish: widen or nudge necked-down runs back to nominal width when space exists
+    pad_center = 1           # 1: center-anchor PTH pads during polish & snap ends to center; 2: PTH + SMD <= 4 mm
     pad_entry_cost = 3.0     # polish metric: an end that enters such a pad off its centre lines (mm equivalent)
     pour_rounds = 10         # negotiation: extra rounds that push pour cutters out of the pours (pour_guard)
     pour_cut_hist = 5.0      # ... history added per round on a cutter's cells inside the pour
@@ -126,7 +128,8 @@ class Params:
     repath_ban = 0           # ... first try with the group's hairpin / hop via sites banned (26 Oct bench: no gain)
     repath_hist_halo = 0.3   # ... on a disc of this radius round each conflict cell
     repath_pres_max = 50.0   # ... cap (x 21 on the other nets' copper, which counts 20 extra: below pres_max)
-    bus_space = 0
+    bus_space = 1
+    bus_max_gap_mm = 3.0     # max edge-to-edge gap (mm) to group parallel runs in a shared corridor for even spacing
     decap_first = 0          # 25 Oct: join each IC power pin to its nearest cap first; the net then joins at the cap
     decap_mm = 3.0           # ... cap pad within this distance (centre to centre) of the IC pin
     via_far_cost = 6.0
@@ -669,7 +672,7 @@ class Router:
                 self.pol_job_masks(job, pm)
             jobs = yield [job]
             path = self.pol_finish(jobs[0]) if pol else jobs[0].path
-            if not len(path) and pol and self.p.pad_axis:
+            if not len(path) and pol and (self.p.pad_axis or self.p.pad_center):
                 job = Job(net, roi, src, tgt, False, vb, pres)       # pad entry blocked: unrestricted
                 job.tboxes = tboxes
                 self.pol_job_masks(job, pm, pad=False)
@@ -1219,12 +1222,25 @@ class Router:
                 nj, nc, ns_ = clean(self, nets, p.jog_mm, p.chamfer_mm, p.stair_mm)
                 self.log(f'clean-up geometry: {ns_} staircases straightened, {nj} jogs removed, {nc} corners chamfered, '
                          f'{time.perf_counter() - t1:.1f} s')
+            if p.widen_necks:
+                from .optimize import widen_necks
+                t1 = time.perf_counter()
+                nr_w, nc_w = widen_necks(self, nets)
+                self.stats['necks_widened'], self.stats['neck_cells_widened'] = nr_w, nc_w
+                if nr_w:
+                    self.log(f'neck widening: {nr_w} necked runs ({nc_w} cells) restored to nominal width, '
+                             f'{time.perf_counter() - t1:.1f} s')
             if p.bus_space:
                 from .optimize import space_buses
                 t1 = time.perf_counter()
-                nb_, nm_ = space_buses(self, nets)
+                nb_, nm_ = space_buses(self, nets, gap_mm=p.bus_max_gap_mm)
                 self.stats['bus_spaced'], self.stats['bus_moves'] = nb_, nm_
                 self.log(f'bus spacing: {nb_} buses evened, {nm_} pieces moved, {time.perf_counter() - t1:.1f} s')
+            if p.pad_center:
+                nc_p = self.center_all_pad_ends(nets)
+                self.stats['pad_ends_centered'] = nc_p
+                if nc_p:
+                    self.log(f'pad center snap: {nc_p} track ends snapped to pad center')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
         if not bad and p.length_tune and (self.m.prob.diff_pairs or self.m.prob.length_groups):
@@ -1406,6 +1422,39 @@ class Router:
                 if len(src2) and (len(tgt2) or job.plane):
                     src, sm, tgt, tm = src2, sm2, tgt2, tm2
                     job.tails = tails
+        elif self.p.pad_center and pad:
+            pcent = self.pad_center_map(job.net)
+            if pcent:
+                M, N = self.m, self.N
+                tr_keys = {li * N + c for (li, c) in (pm or ())}
+
+                def apply_center(st, m):
+                    if not len(st):
+                        return st, m
+                    key = ((st // N) // M.NV) * N + st % N
+                    ks = set(key.tolist())
+                    drop_keys = set()
+                    for PE in pcent:
+                        ck = PE['center']
+                        if ck not in ks:
+                            continue
+                        li = PE['li']
+                        cc = ck % N
+                        if not any(self.cells_free(job.net, li, v, [cc]) for v in range(M.NV)):
+                            continue
+                        # Drop non-center attach cells of this pad (keep center cell and any routed-track cells)
+                        drop_keys |= (PE['cells'] - {ck}) - tr_keys
+                    if not drop_keys:
+                        return st, m
+                    keep = ~np.isin(key, np.fromiter(drop_keys, np.int64, len(drop_keys)))
+                    if not keep.any():
+                        return st, m
+                    return st[keep], (m[keep] if m is not None else None)
+
+                src2, sm2 = apply_center(src, sm)
+                tgt2, tm2 = apply_center(tgt, tm)
+                if len(src2) and (len(tgt2) or job.plane):
+                    src, sm, tgt, tm = src2, sm2, tgt2, tm2
         job.src, job.tgt = src, tgt
         job.smask, job.tmask = sm, tm
 
@@ -1525,6 +1574,116 @@ class Router:
         drop = np.array(sorted(set(drop) - set(lines)), np.int64)
         self._padlines[net] = (lines, drop)
         return lines, drop
+
+    def pad_center_map(self, net):
+        """Per pad on routing layers (PTH of any size, or SMD <= 4 mm): {'cells': set(li*N+c), 'center': li*N+cc,
+        'li': li, 'ic': ic, 'jc': jc, 'pos': (cx, cy), 'pth': bool}. Cached per net."""
+        if not hasattr(self, '_padcent'):
+            self._padcent = {}
+        if net in self._padcent:
+            return self._padcent[net]
+        M, G, N, P = self.m, self.m.grid, self.N, self.m.prob
+        allc = set()
+        for a in M.attach[net]:
+            for c in np.asarray(a).tolist():
+                allc.add(((c // N) // M.NV) * N + c % N)
+        pth_refs = {(p['ref'] + '.' + p['num']) for p in P.d['pads']
+                    if p['net'] == net and (p.get('plated') or p.get('kind') == 'pth')}
+        out = []
+        by_key = {}
+        for isl in M.net_islands[net]:
+            for i in isl['items']:
+                it = M.items[i]
+                if it['kind'] != 'pad' or it['layer'] not in M.rl:
+                    continue
+                li = M.rl.index(it['layer'])
+                x0, y0, x1, y1 = geom.bbox(it['pts'], it['r'])
+                is_pth = it.get('ref', '') in pth_refs
+                if not is_pth:
+                    if self.p.pad_center < 2 or max(x1 - x0, y1 - y0) > 4.0:
+                        continue                              # pad_center=1: PTH only; pad_center=2: also SMD <= 4 mm
+                cx, cy = it['pos'] if it.get('pos') else ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+                ic, jc = G.ij(cx, cy)
+                if not (0 <= ic < G.nx and 0 <= jc < G.ny):
+                    continue
+                cc = jc * G.nx + ic
+                ck = li * N + cc
+                if ck not in allc:
+                    continue
+                i0, j0, i1, j1 = G.window(x0, y0, x1, y1)
+                X, Y = G.coords(i0, j0, i1, j1)
+                d = geom.prim_dist(X, Y, it['pts'], it['r'])
+                jj, ii = np.nonzero(d <= 0.0)
+                pcells = {li * N + (int(b + j0) * G.nx + int(a + i0)) for a, b in zip(ii, jj)}
+                pcells = (pcells & allc) | {ck}
+                rec = dict(cells=pcells, center=ck, li=li, ic=ic, jc=jc, pos=(cx, cy), pth=is_pth)
+                out.append(rec)
+                for k in pcells:
+                    by_key[k] = rec
+        self._padcent[net] = out
+        if not hasattr(self, '_padcent_key'):
+            self._padcent_key = {}
+        self._padcent_key[net] = by_key
+        return out
+
+    def center_all_pad_ends(self, nets):
+        """Post-polish/bus-space pass: extend any path end terminating inside a pad off-center to the pad's
+        grid center cell along an octilinear path inside the pad copper. Reverted per net on any conflict."""
+        M, G, N, nx = self.m, self.m.grid, self.N, self.m.grid.nx
+        plane = M.nr * M.NV
+        total = 0
+        for net in nets:
+            if not self.routes[net] or self.frozen(net):
+                continue
+            pcent = self.pad_center_map(net)
+            if not pcent:
+                continue
+            by_key = self._padcent_key[net]
+            old = list(self.routes[net])
+            self.stamp(net, -1)
+            new, n_ext = [], 0
+            for path in old:
+                p = [int(x) for x in path]
+                for end in (1, 0):
+                    if len(p) < 2:
+                        break
+                    b = p[-1] if end else p[0]
+                    sb = b // N
+                    if sb >= plane:
+                        continue
+                    cb = b % N
+                    li, v = sb // M.NV, sb % M.NV
+                    key = li * N + cb
+                    PE = by_key.get(key)
+                    if PE is None or key == PE['center']:
+                        continue
+                    ic, jc = PE['ic'], PE['jc']
+                    rc = M.net_rcs[net][v]
+                    own, cnt = M.own_trk[rc, li].reshape(-1), self.cnt_trk[rc, li].reshape(-1)
+                    # Try straight-first and diag-first octilinear extension inside pad copper to (ic, jc)
+                    ext = None
+                    for var in (1, 0):
+                        pts = self.octi_cells((cb % nx, cb // nx), (ic, jc), var)
+                        if not pts:
+                            continue
+                        cs = [y * nx + x for (x, y) in pts]
+                        if all((li * N + c in PE['cells']) and (own[c] == -1 or own[c] == net) and cnt[c] == 0
+                               for c in cs):
+                            ext = [sb * N + c for c in cs]
+                            break
+                    if ext:
+                        n_ext += 1
+                        p = p + ext if end else ext[::-1] + p
+                new.append(np.array(p, np.int64))
+            self.routes[net] = new
+            self.stamp(net, +1)
+            if self.conflicts_near(net) or not self.pour_ok():
+                self.stamp(net, -1)
+                self.routes[net] = old
+                self.stamp(net, +1)
+            else:
+                total += n_ext
+        return total
 
     def center_pad_ends(self, nets):
         """After the polish: extend every path end that arrived along a pad's centre line on into the pad, cell by
@@ -2371,8 +2530,10 @@ class Router:
         return self.p.polish_via_cost if self.p.polish_via_cost >= 0 else self.p.via_cost
 
     def pol_wchange(self):
-        """Width-change cost in the polish (polish_wchange, default wchange): neck-down hysteresis."""
-        return self.p.polish_wchange if self.p.polish_wchange >= 0 else self.p.wchange
+        """Width-change cost in the polish (polish_wchange; -1 = strong default hysteresis against gratuitous neck-downs)."""
+        if self.p.polish_wchange >= 0:
+            return self.p.polish_wchange
+        return max(self.p.wchange, 2.5, 3.0 * self.p.b45)
 
     def polish_metric(self, net):
         """The polish search's cost of the net's current routes (length x factors + bends + exits + vias)."""
@@ -2386,6 +2547,9 @@ class Router:
         if p.pad_axis:
             lines, drop = self.pad_lines(net)
             dset = set(drop.tolist())
+        elif p.pad_center:
+            self.pad_center_map(net)
+            pcent_key = self._padcent_key.get(net, {})
         for path in self.routes[net]:
             s_arr, c_arr = (path // N).tolist(), (path % N).tolist()
             if p.pad_axis and len(path) >= 2:
@@ -2401,6 +2565,17 @@ class Router:
                         di_, dj_ = c_arr[b] % nx - c_arr[a] % nx, c_arr[b] // nx - c_arr[a] // nx
                         ax = (0b0011 if dj_ == 0 else 0) | (0b1100 if di_ == 0 else 0)
                         if not (lines[key] & ax):
+                            tot += p.pad_entry_cost
+            elif p.pad_center and len(path) >= 2 and pcent_key:
+                for b in (len(path) - 1, 0):
+                    sb = s_arr[b]
+                    if sb >= plane:
+                        continue
+                    key = (sb // M.NV) * N + c_arr[b]
+                    PE = pcent_key.get(key)
+                    if PE is not None and key != PE['center']:
+                        dist = math.hypot((c_arr[b] % nx - PE['ic']) * g, (c_arr[b] // nx - PE['jc']) * g)
+                        if dist > 0.12:
                             tot += p.pad_entry_cost
             head = None
             for a in range(len(path) - 1):

@@ -167,10 +167,66 @@ def test_export_copper_text_and_empty_power_layer():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_neck_down_avoidance_pth_center_and_even_bus_spacing():
+    """Regression for routing aesthetics:
+    1) Wide trace beside an obstacle with open space on the opposite side avoids gratuitous neck-down (0 necked_mm).
+    2) Off-grid (2.54 mm imperial pitch) round & oval PTH pads snap cleanly to pad center (off_center_pth == 0).
+    3) Parallel pad-terminated traces spread evenly across the shared corridor with bus_space=1 default."""
+    import tools.sol_stats as ss
+    from gpuroute import Model, Params, Router
+    from gpuroute.core import CpuCore
+
+    B = S.Board(36, 26)
+
+    def add_pth(ref, num, net, x, y, w, h, drill=0.8, shape='circle'):
+        B.pad(ref, num, net, x, y, w, h, shape=shape, layer='F.Cu', kind='pth')
+        p = B.pads[-1]
+        p['layers'] = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+        p['plated'] = True
+        p['hole'] = dict(pts=[[round(x, 6), round(y, 6)]], r=round(drill / 2.0, 6))
+
+    # 1. Wide power net (/PWR, width=0.8 mm, min_track=0.2 mm) with an obstacle pad grazing its straight line
+    #    and plenty of open space below it -> must detour cleanly at full 0.8 mm width (0 necked_mm).
+    add_pth('J1', 1, '/PWR', 4.0, 5.08, 1.6, 1.6, drill=0.9, shape='circle')
+    add_pth('J2', 1, '/PWR', 32.0, 5.08, 1.6, 1.6, drill=0.9, shape='circle')
+    # Obstacle pad sitting just above y=5.08 at x=18 (forces either neck-down or clean full-width detour below)
+    add_pth('OBS', 1, '/OBS', 18.0, 3.6, 1.6, 1.6, drill=0.9, shape='circle')
+    B.pad('OBS', 2, '/OBS', 18.0, 1.6, 1.0, 1.0, kind='smd')
+
+    # 2. Four parallel signal nets connecting off-grid 2.54 mm imperial oval PTH headers vertically
+    #    (unevenly spaced pairs within corridor gap <= 3.0 mm to exercise end-piece even spacing + PTH center snap).
+    xs = (8.0, 9.0, 11.6, 12.6)
+    for k, x in enumerate(xs):
+        nm = f'/BUS{k}'
+        add_pth('H_TOP', k + 1, nm, x, 10.16, 1.0, 1.6, drill=0.6, shape='roundrect')
+        add_pth('H_BOT', k + 1, nm, x, 22.86, 1.0, 1.6, drill=0.6, shape='roundrect')
+
+    d = B.problem()
+    d['rules']['min_track_width'] = 0.2
+    for n in d['nets']:
+        if n['name'] == '/PWR':
+            n['track_width'] = 0.8
+    P = Problem(d)
+    M = Model(P, pitch=0.05)
+    R = Router(M, CpuCore(4), Params(max_iter=80, polish=1, polish_passes=2, clean=1, pref='h,v'))
+    assert R.run(), 'routing failed'
+    sol = R.solution()
+    assert not sol['unrouted'] and not sol['conflicts']
+    st = ss.stats(sol, pads=ss.PadIndex(P), prob=P)
+    assert st['necked_mm'] == 0.0, f'unexpected gratuitous neck-down: {st}'
+    assert st['off_center_pth'] == 0, f'expected all PTH pads centered: {st}'
+    assert st['pth_connected'] >= 10, f'expected >=10 connected PTH pads: {st}'
+    assert sol['stats'].get('bus_spaced', 0) >= 1, f'expected pad-terminated bus spaced: {sol["stats"]}'
+    print(f'neck-down avoidance + PTH center snap + default bus_space '
+          f'(necked_mm={st["necked_mm"]}, off_center_pth={st["off_center_pth"]}/{st["pth_connected"]}, '
+          f'bus_spaced={sol["stats"].get("bus_spaced")}): PASS')
+
+
 if __name__ == '__main__':
     test_fanout_row_stagger_for_surface_pin()
     test_placer_decap_beyond_max_move()
     test_physroute_via_array_orthogonal_and_signoff()
     test_render_cutouts_and_6layer()
     test_export_copper_text_and_empty_power_layer()
+    test_neck_down_avoidance_pth_center_and_even_bus_spacing()
     print('test_pcb_regressions: PASS')

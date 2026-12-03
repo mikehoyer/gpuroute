@@ -50,14 +50,61 @@ class PadIndex:
         return out
 
 
-def stats(sol, where=None, pads=None, path=None):
+def stats(sol, where=None, pads=None, path=None, prob=None):
     """pads: PadIndex -> joints inside pad copper are not counted as bends / junctions, and length_out_mm /
-    segments_out count only copper outside pads."""
+    segments_out count only copper outside pads. prob: Problem -> also computes necked_mm, necked_runs,
+    and off_center_pth."""
     where = [] if where is None else where
     tr = sol['tracks']
     vias = sol['vias']
     out = dict(segments=len(tr), vias=len(vias), length_mm=0.0, bends45=0, bends90=0, bends_sharp=0,
                acute_junctions=0, off_axis=0, jogs=0, tiny_jogs=0)
+    if prob is not None:
+        from gpuroute import geom
+        nom_w = {n['name']: float(n['track_width']) for n in prob.d['nets']}
+        necked_mm, necked_runs = 0.0, 0
+        for t in tr:
+            nw = nom_w.get(t['net_name'])
+            if nw is not None and float(t['width']) < nw - 1e-4:
+                (ax, ay), (bx, by) = t['a'], t['b']
+                necked_mm += math.hypot(bx - ax, by - ay)
+                necked_runs += 1
+        out['necked_mm'] = round(necked_mm, 2)
+        out['necked_runs'] = necked_runs
+        # Measure PTH pad connections terminating > 0.15 mm from the pad center
+        by_nl = defaultdict(list)
+        for t in tr:
+            by_nl[(t['net_name'], t['layer'])].append(t['a'])
+            by_nl[(t['net_name'], t['layer'])].append(t['b'])
+        net_name_by_id = {n['id']: n['name'] for n in prob.d['nets']}
+        pth_conn = off_pth = 0
+        for pad in prob.d['pads']:
+            if not (pad.get('plated') or pad.get('kind') == 'pth'):
+                continue
+            nn = net_name_by_id.get(pad['net'], '')
+            if not nn:
+                continue
+            cx, cy = pad['pos']
+            hit_d = None
+            for L in pad['layers']:
+                pts_l = by_nl.get((nn, L))
+                if not pts_l:
+                    continue
+                sh = pad['shape'] or pad['shapes'][L]
+                p_arr = np.asarray(sh['pts'], float)
+                xs = np.array([q[0] for q in pts_l], float)
+                ys = np.array([q[1] for q in pts_l], float)
+                ins = geom.prim_dist(xs, ys, p_arr, sh['r']) <= 1e-4
+                if ins.any():
+                    ds = np.hypot(xs[ins] - cx, ys[ins] - cy)
+                    md = float(ds.min())
+                    hit_d = md if hit_d is None else min(hit_d, md)
+            if hit_d is not None:
+                pth_conn += 1
+                if hit_d > 0.15:
+                    off_pth += 1
+        out['pth_connected'] = pth_conn
+        out['off_center_pth'] = off_pth
     ends = defaultdict(list)       # (net, layer, point) -> [(segment index, direction away from the point)]
     via_pts = defaultdict(set)
     for v in vias:
@@ -158,12 +205,14 @@ def main():
     a = ap.parse_args()
     res = {}
     pads = None
+    prob = None
     if a.problem:
         from gpuroute.problem import Problem
-        pads = PadIndex(Problem(a.problem))
+        prob = Problem(a.problem)
+        pads = PadIndex(prob)
     for p in a.solutions:
         w = []
-        res[p] = stats(json.load(open(p)), w, pads, p)
+        res[p] = stats(json.load(open(p)), w, pads, p, prob=prob)
         print(p, json.dumps(res[p]))
         if a.where:
             for x in w:

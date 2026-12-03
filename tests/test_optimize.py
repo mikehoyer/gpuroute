@@ -104,6 +104,16 @@ def main():
     ok = all(out)
     print('lateral piece shift:', ok, out)
     fails += not ok
+    # 8. end-piece shift (pad-terminated straight run): preserves exact endpoints with crisp 45-degree dog-legs
+    run = walk((50, 20), [(0, 1, 60)])
+    ep_ok = []
+    for d in (4, -4):
+        new = C.shift(run, 0, d)
+        ep_ok.append(new is not None and (new[0], new[-1]) == (run[0], run[-1])
+                     and len(shape(new)) == 5 and all(k in (2, 4, 5, 6, 7) for k, _ in shape(new)))
+    ok = all(ep_ok)
+    print('end-piece 45-deg dog-leg shift:', ok, ep_ok)
+    fails += not ok
     print('test_optimize:', 'PASS' if not fails else f'{fails} FAIL')
     return 1 if fails else 0
 

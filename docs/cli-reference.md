@@ -168,8 +168,10 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `blind_via_cost` | `1.0` | Cost multiplier for mechanical blind vias |
 | `buried_via_cost` | `1.1` | Cost multiplier for buried core vias |
 | `allow_stacked_microvias` | `0` | Allow stacking microvias directly on top of adjacent microvia spans (`0` = staggered only) |
-| `wchange` | `0.05` | Width-change (neck-down) transition penalty |
-| `neck_factor` | `1.5` | Step cost multiplier on necked-down cells |
+| `wchange` | `1.0` | Width-change (neck-down) transition penalty (mm equivalent; polish defaults to `max(wchange, 2.5, 3*b45)`) |
+| `neck_factor` | `3.0` | Step cost multiplier on necked-down cells |
+| `widen_necks` | `1` | Post-polish pass that restores necked-down runs to full nominal width (in place or via 45&deg; lateral nudge) |
+| `pad_center` | `1` | Center-anchor PTH/pad terminals during polish and snap pad track ends to pad centers |
 
 ### Differential Pairs &amp; Serpentine Length Tuning
 
@@ -203,7 +205,7 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `chamfer_mm` | `0.25` | Target 45&deg; chamfer length on 90&deg; corners (mm) |
 | `stair_mm` | `0.0` | Straighten orthogonal staircases with step &le; `stair_mm` (`0` = off) |
 | `repath` | `0` | Negotiated multi-net repathing of staircase/jog/short-hop defect groups (`repath.py`) |
-| `bus_space` | `0` | Re-space parallel bus runs evenly across available channel width (`optimize.space_buses`) |
+| `bus_space` | `1` | Re-space parallel bus &amp; corridor runs evenly across available channel width (`optimize.space_buses`, up to `bus_max_gap_mm=3.0`) |
 | `decap_first` | `0` | Route each IC power pin to its nearest decoupling cap (`decap_mm`) before the rest of the rail |
 
 ### Pour, Solder-Wicking &amp; Physics Guards
