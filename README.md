@@ -39,7 +39,7 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 | 6-Layer 2 oz Cu 4-in-1 FOC Drone ESC (`F450-Silent4 Rev-A`) | Front Power Stage (`F.Cu`) &amp; Back Control Side (`B.Cu`) |
 | :---: | :---: |
 | <img src="docs/images/f450-silent4-6layer.png" alt="6-layer 2 oz Cu F450-Silent4 4-in-1 FOC ESC routed with gpuroute" width="420"> | <img src="docs/images/f450-silent4-front.png" alt="F450-Silent4 front power stage" width="205"> <img src="docs/images/f450-silent4-back.png" alt="F450-Silent4 back MCU and brake chopper side" width="205"> |
-| 65 &times; 65 mm, 278 parts, 217 nets, 1,385 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,572 tracks, 811 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_f450_silent4_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + `XT60` on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
+| 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,231 tracks, 780 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_f450_silent4_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + direct-solder wire pads on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
 
 ---
 

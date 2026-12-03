@@ -1,0 +1,451 @@
+{
+  "notes": "F450-Silent4 Rev-A 6-layer 2 oz Cu 4-in-1 Silent FOC ESC physics constraints (4S LiPo hover envelope).",
+  "stackup": {
+    "source": "F450-Silent4 Rev-A 6-layer 2oz Cu 1.6mm FR4 ENIG",
+    "board_t": 1.6,
+    "plating_um": 25.0,
+    "layers": [
+      {
+        "name": "F.Cu",
+        "t_cu": 0.07
+      },
+      {
+        "name": "In1.Cu",
+        "t_cu": 0.07
+      },
+      {
+        "name": "In2.Cu",
+        "t_cu": 0.07
+      },
+      {
+        "name": "In3.Cu",
+        "t_cu": 0.035
+      },
+      {
+        "name": "In4.Cu",
+        "t_cu": 0.07
+      },
+      {
+        "name": "B.Cu",
+        "t_cu": 0.07
+      }
+    ],
+    "dielectrics": [
+      {
+        "above": "F.Cu",
+        "below": "In1.Cu",
+        "h": 0.15,
+        "er": 4.5
+      },
+      {
+        "above": "In1.Cu",
+        "below": "In2.Cu",
+        "h": 0.36,
+        "er": 4.5
+      },
+      {
+        "above": "In2.Cu",
+        "below": "In3.Cu",
+        "h": 0.36,
+        "er": 4.5
+      },
+      {
+        "above": "In3.Cu",
+        "below": "In4.Cu",
+        "h": 0.36,
+        "er": 4.5
+      },
+      {
+        "above": "In4.Cu",
+        "below": "B.Cu",
+        "h": 0.15,
+        "er": 4.5
+      }
+    ],
+    "mask": {
+      "t": 0.015,
+      "er": 3.8
+    }
+  },
+  "defaults": {
+    "ambient_c": 40.0,
+    "max_dt_c": 30.0,
+    "current_derate": 1.1,
+    "via_ring": 0.1,
+    "via_hc_a": 5.0,
+    "min_track": 0.125,
+    "min_space": 0.125
+  },
+  "nets": {
+    "VBAT_4S": {
+      "kind": "power",
+      "current_a": 1.5,
+      "voltage_v": 16.8
+    },
+    "+10V": {
+      "kind": "power",
+      "current_a": 0.8,
+      "voltage_v": 10.0,
+      "ir": {
+        "source": [
+          "L101.2"
+        ],
+        "sinks": {
+          "U102.2": 0.4,
+          "U302.1": 0.1,
+          "U402.1": 0.1,
+          "U502.1": 0.1,
+          "U602.1": 0.1
+        }
+      }
+    },
+    "+5V": {
+      "kind": "power",
+      "current_a": 0.5,
+      "voltage_v": 5.0,
+      "ir": {
+        "source": [
+          "L102.2"
+        ],
+        "sinks": {
+          "U103.1": 0.3,
+          "U201.3": 0.05,
+          "U202.3": 0.05,
+          "U203.3": 0.05,
+          "U204.3": 0.05
+        }
+      }
+    },
+    "+3V3": {
+      "kind": "power",
+      "current_a": 0.35,
+      "voltage_v": 3.3
+    },
+    "CANH": {
+      "kind": "fast",
+      "rise_ns": 5.0
+    },
+    "CANL": {
+      "kind": "fast",
+      "rise_ns": 5.0
+    },
+    "/Comm_DroneCAN_Sync/CLK_24M_SRC": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "CLK_24M_0": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "/Motor_Ch0_Node20/SW_A": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch0_Node20/SW_B": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch0_Node20/SW_C": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch0_Node20/MOT_A": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch0_Node20/MOT_B": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "CLK_24M_1": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "/Motor_Ch1_Node21/SW_A": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch1_Node21/SW_B": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch1_Node21/SW_C": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch1_Node21/MOT_A": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch1_Node21/MOT_B": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "CLK_24M_2": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "/Motor_Ch2_Node22/SW_A": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch2_Node22/SW_B": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch2_Node22/SW_C": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch2_Node22/MOT_A": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch2_Node22/MOT_B": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "CLK_24M_3": {
+      "kind": "fast",
+      "rise_ns": 2.0
+    },
+    "/Motor_Ch3_Node23/SW_A": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch3_Node23/SW_B": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch3_Node23/SW_C": {
+      "kind": "switch",
+      "current_a": 2.7,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch3_Node23/MOT_A": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    },
+    "/Motor_Ch3_Node23/MOT_B": {
+      "kind": "power",
+      "current_a": 3.6,
+      "voltage_v": 16.8
+    }
+  },
+  "parts": {
+    "U101": {
+      "power_w": 0.35,
+      "ep": "9",
+      "tj_max_c": 125.0,
+      "note": "LMR33610 10V gate buck"
+    },
+    "U102": {
+      "power_w": 0.25,
+      "tj_max_c": 125.0,
+      "note": "AP63205 5V CAN buck"
+    },
+    "U103": {
+      "power_w": 0.2,
+      "tj_max_c": 125.0,
+      "note": "AP2112K 3.3V LDO"
+    },
+    "R111": {
+      "power_w": 0.5,
+      "ep": "2",
+      "tj_max_c": 155.0,
+      "note": "Regen chopper steady-avg load (20W pulse)"
+    },
+    "R112": {
+      "power_w": 0.5,
+      "ep": "2",
+      "tj_max_c": 155.0,
+      "note": "Regen chopper steady-avg load (20W pulse)"
+    },
+    "U301": {
+      "power_w": 0.18,
+      "ep": "49",
+      "tj_max_c": 105.0,
+      "note": "STM32G431CBU6 Ch0 @ 170 MHz"
+    },
+    "Q301": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "Q302": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "Q303": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "Q304": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "Q305": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "Q306": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch0 hover loss"
+    },
+    "U401": {
+      "power_w": 0.18,
+      "ep": "49",
+      "tj_max_c": 105.0,
+      "note": "STM32G431CBU6 Ch1 @ 170 MHz"
+    },
+    "Q401": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "Q402": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "Q403": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "Q404": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "Q405": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "Q406": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch1 hover loss"
+    },
+    "U501": {
+      "power_w": 0.18,
+      "ep": "49",
+      "tj_max_c": 105.0,
+      "note": "STM32G431CBU6 Ch2 @ 170 MHz"
+    },
+    "Q501": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "Q502": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "Q503": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "Q504": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "Q505": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "Q506": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch2 hover loss"
+    },
+    "U601": {
+      "power_w": 0.18,
+      "ep": "49",
+      "tj_max_c": 105.0,
+      "note": "STM32G431CBU6 Ch3 @ 170 MHz"
+    },
+    "Q601": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    },
+    "Q602": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    },
+    "Q603": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    },
+    "Q604": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    },
+    "Q605": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    },
+    "Q606": {
+      "power_w": 0.08,
+      "ep": "5",
+      "tj_max_c": 150.0,
+      "note": "CSD18540Q5B Ch3 hover loss"
+    }
+  }
+}
