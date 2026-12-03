@@ -123,9 +123,54 @@ def test_render_cutouts_and_6layer():
     print('render interior cutout holes + 6-layer In3.Cu: PASS')
 
 
+def test_export_copper_text_and_empty_power_layer():
+    """Regression: KiCad 7 PCB_TEXT on copper layers must export without TypeError, and an LT_POWER layer
+    with zero copper zones must stay routable=True instead of being silently disabled."""
+    try:
+        import pcbnew
+    except ImportError:
+        print('SKIP export copper text + empty power layer (pcbnew not installed)')
+        return
+    import json, shutil, subprocess, tempfile
+    tmp = tempfile.mkdtemp(prefix='gpuroute_exp_reg_')
+    try:
+        FM = lambda v: int(round(v * 1e6))
+        board = pcbnew.BOARD()
+        board.SetCopperLayerCount(2)
+        # Mark B.Cu as LT_POWER with ZERO zones (as seen in legacy KiCad 5 PCBench boards)
+        board.SetLayerType(pcbnew.B_Cu, pcbnew.LT_POWER)
+        pts = [(0, 0), (20, 0), (20, 15), (0, 15)]
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            seg = pcbnew.PCB_SHAPE(board)
+            seg.SetShape(pcbnew.SHAPE_T_SEGMENT)
+            seg.SetLayer(pcbnew.Edge_Cuts)
+            seg.SetStart(pcbnew.VECTOR2I(FM(a[0]), FM(a[1])))
+            seg.SetEnd(pcbnew.VECTOR2I(FM(b[0]), FM(b[1])))
+            seg.SetWidth(FM(0.1))
+            board.Add(seg)
+        # Visible copper PCB_TEXT on F.Cu
+        txt = pcbnew.PCB_TEXT(board)
+        txt.SetLayer(pcbnew.F_Cu)
+        txt.SetText('REV1')
+        txt.SetPosition(pcbnew.VECTOR2I(FM(10.0), FM(7.5)))
+        board.Add(txt)
+        pcb_p = os.path.join(tmp, 't.kicad_pcb')
+        prob_p = os.path.join(tmp, 'problem.json')
+        pcbnew.SaveBoard(pcb_p, board)
+        subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), 'kicad', 'export.py'), pcb_p, prob_p], check=True)
+        d = json.load(open(prob_p))
+        by_name = {L['name']: L for L in d['layers']}
+        assert by_name['B.Cu']['routable'] is True, f"empty LT_POWER B.Cu should be routable: {d['layers']}"
+        assert any(g['layer'] == 'F.Cu' for g in d['graphics']), f"copper PCB_TEXT missing from graphics: {d['graphics']}"
+        print('export copper PCB_TEXT + empty LT_POWER layer routable: PASS')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_fanout_row_stagger_for_surface_pin()
     test_placer_decap_beyond_max_move()
     test_physroute_via_array_orthogonal_and_signoff()
     test_render_cutouts_and_6layer()
+    test_export_copper_text_and_empty_power_layer()
     print('test_pcb_regressions: PASS')

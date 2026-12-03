@@ -452,24 +452,55 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                 zones[-1]['fill'] = {lname[int(l)]: poly_set(z.GetFilledPolysList(l)) for l in cu
                                      if z.GetLayerSet().Contains(l) and z.HasFilledPolysForLayer(l)}
 
+    # A copper layer marked LT_POWER with zero copper zones on it cannot act as a plane (common in
+    # legacy KiCad 4/5 boards); keep it routable so the router does not silently discard an empty layer.
+    zone_layers = {L for z in zones for L in z['layers']}
+    for lay in layers:
+        if lay['type'] == 'plane' and lay['name'] not in zone_layers:
+            lay['type'] = 'signal'
+            lay['routable'] = True
+
     # ---------------- other copper (graphics, text) as fixed netless obstacles ----------------
     graphics = []
     items = list(board.GetDrawings())
     for fp in board.GetFootprints():
         items += [g for g in fp.GraphicalItems()]
     for g in items:
+        if hasattr(g, 'IsVisible') and not g.IsVisible():
+            continue
         for l in cu:
             if g.IsOnLayer(l) and g.GetClass() in ('PCB_SHAPE', 'FP_SHAPE', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX',
                                                    'PCB_FIELD'):
                 buf = pcbnew.SHAPE_POLY_SET()
-                try:
-                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE
-                                              if hasattr(pcbnew, 'ERROR_INSIDE') else 0)
-                except TypeError:
-                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM))
+                ok = False
+                if hasattr(pcbnew, 'ERROR_INSIDE'):
+                    try:
+                        g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE)
+                        ok = True
+                    except TypeError:
+                        pass
+                if not ok:
+                    try:
+                        g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM))
+                        ok = True
+                    except TypeError:
+                        pass
                 net = int(g.GetNetCode()) if hasattr(g, 'GetNetCode') else 0
-                for pz in poly_set(buf):
-                    graphics.append(dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err))
+                if ok:
+                    for pz in poly_set(buf):
+                        graphics.append(dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err))
+                elif hasattr(g, 'GetBoundingBox'):
+                    # KiCad 7 SWIG omits the ERROR_LOC enum required by PCB_TEXT/FP_TEXT.TransformShapeToPolygon;
+                    # fall back to the copper text's exact bounding box as a conservative obstacle polygon.
+                    bb = g.GetBoundingBox()
+                    x0, y0 = round(mm(bb.GetLeft()), 6), round(mm(bb.GetTop()), 6)
+                    x1, y1 = round(mm(bb.GetRight()), 6), round(mm(bb.GetBottom()), 6)
+                    if x1 > x0 and y1 > y0:
+                        graphics.append(dict(
+                            net=net, layer=lname[int(l)],
+                            polygon=dict(outer=[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], holes=[]),
+                            r=max_err,
+                        ))
 
     # canonical order (the board lists follow the items' random UUIDs, so the raw order changes on every board
     # regeneration even when the content does not; the router's net/island/job order follows these lists)
