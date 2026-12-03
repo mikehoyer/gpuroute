@@ -169,9 +169,10 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `blind_via_cost` | `1.0` | Cost multiplier for mechanical blind vias |
 | `buried_via_cost` | `1.1` | Cost multiplier for buried core vias |
 | `allow_stacked_microvias` | `0` | Allow stacking microvias directly on top of adjacent microvia spans (`0` = staggered only) |
+| `neck_down` | `0` | Off by default (`0`): nominal track width only, allowing neck-down only on nets with a pad physically unattachable at nominal width (`1` = allow globally, `-1` = strictly off everywhere) |
 | `wchange` | `1.0` | Width-change (neck-down) transition penalty (mm equivalent; polish defaults to `max(wchange, 2.5, 3*b45)`) |
 | `neck_factor` | `3.0` | Step cost multiplier on necked-down cells |
-| `no_neck_first` | `1` | During polish, prefer full-width routes with 0 neck-down whenever every island allows nominal width |
+| `no_neck_first` | `1` | When `neck_down=1`, prefer full-width routes with 0 neck-down during polish whenever every island allows nominal width |
 | `widen_necks` | `1` | Post-polish pass that restores necked-down runs to full nominal width (in place or via 45&deg; lateral nudge) |
 | `pad_center` | `1` | Center-anchor PTH/pad terminals during polish, center SMD pad-to-pad jumpers, and snap pad ends to pad centers |
 
@@ -189,9 +190,9 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `polish` | `0` | Enable direction-aware post-route polish (`1` = on) |
 | `polish_passes` | `2` | Number of polish passes over all nets |
 | `polish_gpu` | `1` | Run polish search on GPU when using CUDA/HIP (`0` = CPU reference) |
-| `b45` | `0.5` | Penalty for a 45&deg; bend (mm equivalent) |
-| `b90` | `1.5` | Penalty for a 90&deg; bend (larger than `2 * b45` encourages chamfered corners) |
-| `bexit` | `0.5` | Penalty for diagonal pad/via exit or entry |
+| `b45` | `0.8` | Penalty for a 45&deg; bend (mm equivalent) |
+| `b90` | `2.0` | Penalty for a 90&deg; bend (larger than `2 * b45` encourages chamfered corners) |
+| `bexit` | `0.3` | Penalty for diagonal pad/via exit or entry (`< b45` avoids adding short stub bends into pads) |
 | `via_head` | `1` | Carry trace heading through mid-air vias so post-via turns prefer 45&deg; chamfers over 90&deg; turns (PTH portals reset heading) |
 | `pad_axis` | `0` | Enforce straight centre-line approach (`pad_approach` mm) on non-round pads |
 | `polish_margin` | `3.0` | ROI padding around each net during polish (mm) |

@@ -53,6 +53,8 @@ def dir_cost(R, j, path):
 
     def legal(s, c):
         li, v = s // M.NV, s % M.NV
+        if v > 0 and not R.net_allows_neck(j.net):
+            return False
         o = M.own_trk[rcs[v], li].reshape(-1)[c]
         return (o == -1 or o == j.net) and (R.cnt_trk[rcs[v], li].reshape(-1)[c] <= 0 or j.pres > 0)
 

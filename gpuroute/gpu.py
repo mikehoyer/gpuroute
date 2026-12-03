@@ -267,10 +267,12 @@ class GpuCore:
         J.tiles_x, J.tiles_y = (w + tile_sz - 1) // tile_sz, (h + tile_sz - 1) // tile_sz
         J.nvt = M.nvt
         rcs = M.net_rcs[j.net]
+        allow_neck = router.net_allows_neck(j.net)
         for s in range(ns):
             if s < M.nr * M.NV:
                 li, v = s // M.NV, s % M.NV
-                J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
+                J.cnt_off[s] = (rcs[v] * M.nr + li) * N
+                J.own_off[s] = -1 if (v > 0 and not allow_neck) else J.cnt_off[s]
                 J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
                 J.state_layer[s] = li
                 J.state_phys[s] = M.rl_phys[li]

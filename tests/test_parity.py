@@ -96,7 +96,7 @@ def path_cost(R, job, path):
             if max(abs(ja - jb), abs(ia - ib)) != 1:
                 return None
             li, v = sb // M.NV, sb % M.NV
-            if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
+            if (v > 0 and not R.net_allows_neck(job.net)) or not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
                 return None
             L = M.grid.g * (1.0 if (ja == jb or ia == ib) else math.sqrt(2))
             cn = R.cnt_trk[rcs[v], li].reshape(-1)[cb] - (job.osub[sb, jb - j0, ib - i0] if job.osub is not None else 0)

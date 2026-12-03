@@ -232,6 +232,7 @@ def test_pth_as_via_full_width_first_and_smd_jumper_centering():
     from gpuroute.core import CpuCore
 
     assert Params.via_head == 1 and Params.pth_as_via == 1 and Params.no_neck_first == 1
+    assert Params.neck_down == 0 and Params.bexit < Params.b45
 
     B = S.Board(40, 30)
 

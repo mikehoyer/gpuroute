@@ -12,7 +12,7 @@ coupled) are left alone.
 """
 import numpy as np
 
-from .router import DI, DJ, REV, STEP_K
+from .router import ANG, DI, DJ, REV, STEP_K
 
 
 def pieces(cells, nx):
@@ -316,6 +316,64 @@ class Cleaner:
                 out.append(c)
         return out
 
+    def reduce_bends(self, net, s, cells, pin, li):
+        """Simplify any 3- or 4-piece sub-run with no interior pins into a 1-piece straight or 2-piece octilinear
+        path with strictly fewer pieces, no increase in Euclidean length, and no newly introduced 90-degree corners
+        (eliminates redundant S-bends, pre/post-pad stub bends, and excessive meanders)."""
+        nx = self.nx
+        P = pieces(cells, nx)
+        if len(P) < 3:
+            return
+
+        def _plen(cs):
+            tot = 0.0
+            for a, b in zip(cs, cs[1:]):
+                tot += 1.41421356 if ((b % nx != a % nx) and (b // nx != a // nx)) else 1.0
+            return tot
+
+        def _bad_turns(pcs):
+            n90 = n_acute = 0
+            for (k1, _, _), (k2, _, _) in zip(pcs, pcs[1:]):
+                t = abs(ANG[k1] - ANG[k2])
+                t = min(t, 8 - t)
+                if t >= 3:
+                    n_acute += 1
+                elif t == 2:
+                    n90 += 1
+            return n_acute, n90
+
+        old_ac, old_90 = _bad_turns(P)
+        for win in (4, 3):
+            for q in range(len(P) - win + 1):
+                ia, ib = P[q][1], P[q + win - 1][2]
+                if any((li, cells[t]) in pin for t in range(ia + 1, ib)):
+                    continue
+                pa, pb = cells[ia], cells[ib]
+                old_sub = cells[ia:ib + 1]
+                old_len = _plen(old_sub)
+                cands = []
+                straight = self.line(pa % nx, pa // nx, pb % nx, pb // nx)
+                if straight is not None:
+                    cands.append(straight)
+                for seg in self.octi_candidates(pa, pb):
+                    if len(pieces([pa] + seg, nx)) <= 2:
+                        cands.append(seg)
+                for seg in cands:
+                    if _plen([pa] + seg) > old_len + 1e-4:
+                        continue
+                    new = cells[:ia + 1] + seg + cells[ib + 1:]
+                    if not self.contiguous(new):
+                        continue
+                    new_P = pieces(new, nx)
+                    if len(new_P) >= len(P):
+                        continue
+                    nac, n90 = _bad_turns(new_P)
+                    if nac > old_ac or n90 > old_90:
+                        continue
+                    if self.legal(net, s, seg) and not any((li, x) in pin for x in set(cells) - set(new)):
+                        yield new
+                        break
+
     # ------------------------------------------------------------------ per net
     def clean_net(self, net, jog_cells, cmax, stair_cells=3):
         """Edits one at a time; each is stamped and checked (conflicts_near) on its own and dropped if it conflicts
@@ -345,6 +403,7 @@ class Cleaner:
                         li = s // M.NV
                         cells = [c % N for c in p[a:b + 1]]
                         gens = (('stair', self.destair(net, s, cells, pin, li, stair_cells) if stair_cells else ()),
+                                ('jog', self.reduce_bends(net, s, cells, pin, li)),
                                 ('jog', self.fix_jog(net, s, cells, pin, li, jog_cells) if jog_cells else ()),
                                 ('cham', self.chamfer(net, s, cells, pin, li, cmax) if cmax else ()))
                         for kind, gen in gens:

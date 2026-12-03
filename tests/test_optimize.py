@@ -24,9 +24,10 @@ class FreeCleaner(BusSpacer):
         self.plane = 2
         from collections import Counter
         self.why = Counter()
+        self.blocked = set()
 
     def legal(self, net, s, cells):
-        return True
+        return not any(c in self.blocked for c in cells)
 
 
 def walk(start, steps):
@@ -114,6 +115,20 @@ def main():
     ok = all(ep_ok)
     print('end-piece 45-deg dog-leg shift:', ok, ep_ok)
     fails += not ok
+
+    # 5. reduce_bends collapses redundant 3-piece S-bend (vert, diag, vert) -> 2 pieces without introducing 90-deg turns
+    sbend = C.line(10, 10, 10, 16) + C.line(10, 16, 15, 21) + C.line(15, 21, 15, 24)
+    sbend = [10 * NX + 10] + sbend
+    rb = next(C.reduce_bends(1, 0, sbend, set(), 0), None)
+    ok_rb = rb is not None and (rb[0], rb[-1]) == (sbend[0], sbend[-1]) and len(shape(rb)) == 2
+    chamf = [10 * NX + 10] + C.line(10, 10, 16, 10) + C.line(16, 10, 20, 14) + C.line(20, 14, 20, 22)
+    # With an obstacle inside the bend (why a chamfered 90 exists), reduce_bends must preserve the chamfer (never revert to 90)
+    C.blocked = {14 * NX + 14, 16 * NX + 16, 12 * NX + 10}
+    rb_keep = next(C.reduce_bends(1, 0, chamf, set(), 0), None)
+    C.blocked = set()
+    ok_keep = rb_keep is None
+    print('reduce_bends S-bend & chamfer preserve:', ok_rb and ok_keep, (shape(rb) if rb else None), rb_keep is None)
+    fails += not (ok_rb and ok_keep)
     print('test_optimize:', 'PASS' if not fails else f'{fails} FAIL')
     return 1 if fails else 0
 

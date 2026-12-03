@@ -49,7 +49,9 @@ class Params:
     pres_max = 2000.0     # cap: beyond this the GPU's packed cost field overflows (grc_search_batch -1)
     hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
-    wchange = 1.0        # cost of a width change (neck-down) at a cell
+    neck_down = 0        # 0: off by default (nominal width only, except pads physically unattachable at nominal width);
+                         # 1: allow neck-down globally; -1: strictly disable neck-down everywhere
+    wchange = 1.0        # cost of a width change (neck-down) at a cell (when neck_down=1 or unattachable pad)
     neck_factor = 3.0    # cost multiplier for neck-down cells
     max_iter = 80
     roi_margin = 2.0     # mm around the net's islands
@@ -69,9 +71,9 @@ class Params:
     # bend costs, orthogonal pad / via exits, no acute turns, T-junctions only perpendicular off straight track runs
     polish = 0
     polish_passes = 2
-    b45 = 0.5            # mm-equivalent cost of a 45-degree turn
-    b90 = 1.5            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
-    bexit = 0.5          # diagonal first step out of a pad / via, or diagonal entry into a target
+    b45 = 0.8            # mm-equivalent cost of a 45-degree turn
+    b90 = 2.0            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
+    bexit = 0.3          # diagonal first step out of a pad / via, or diagonal entry into a target (< b45 avoids stub bends)
     via_head = 1         # heading carries through mid-air vias (prefer 45-deg chamfers over 90-deg turns; 0 = free exit)
     pth_as_via = 1       # same-net PTH pad barrels act as 0-cost layer-transition portals (no extra via emitted)
     no_neck_first = 1    # polish: prefer full-width route with 0 neck-down whenever all islands allow nominal width
@@ -279,16 +281,40 @@ class Router:
                 return vt
         return 0
 
+    def net_allows_neck(self, net):
+        """True if `net` is permitted to use neck-down width variant (v == 1).
+        With neck_down=0 (default), neck-down is disabled for all nets whose islands can attach at nominal width
+        and enabled only when an island has zero legal full-width attach cells (e.g. fine-pitch 0.4 mm pads)."""
+        if self.m.NV <= 1 or getattr(self, '_force_full_width', False):
+            return False
+        if self.p.neck_down >= 1:
+            return True
+        if self.p.neck_down < 0:
+            return False
+        if not hasattr(self, '_neck_ok_cache'):
+            self._neck_ok_cache = {}
+        hit = self._neck_ok_cache.get(net)
+        if hit is None:
+            hit = not self.can_route_full_width(net)
+            self._neck_ok_cache[net] = hit
+        return hit
+
     # ------------------------------------------------------------------ search state per net (CPU core)
     def S(self, net):
         if net in self._S:
-            return self._S[net]
+            S = self._S[net]
+            if getattr(self, '_force_full_width', False):
+                S = dict(S, factor=self.factor())
+            return S
         M = self.m
         rcs = M.net_rcs[net]
+        allow_neck = self.net_allows_neck(net)
+        if not allow_neck and M.NV > 1 and not hasattr(self, '_blocked_plane'):
+            self._blocked_plane = np.full((M.grid.ny, M.grid.nx), -2, np.int32)
         own, cnt, hist = [], [], []
         for s in range(M.nr * M.NV):
             li, v = s // M.NV, s % M.NV
-            own.append(M.own_trk[rcs[v], li])
+            own.append(self._blocked_plane if (v > 0 and not allow_neck) else M.own_trk[rcs[v], li])
             cnt.append(self.cnt_trk[rcs[v], li])
             hist.append(self.hist_layer(net, s))
         own.append(None)
@@ -593,10 +619,11 @@ class Router:
         keep = s_arr < M.nr * M.NV
         li, c = s_arr[keep] // M.NV, c_arr[keep]
         rcs = M.net_rcs[net]
-        cand = np.empty((len(c), M.NV), np.int64)
-        ok = np.empty((len(c), M.NV), bool)
+        nv_lim = M.NV if self.net_allows_neck(net) else 1
+        cand = np.empty((len(c), nv_lim), np.int64)
+        ok = np.empty((len(c), nv_lim), bool)
         own = M.own_trk.reshape(len(M.rcs), M.nr, -1)
-        for v in range(M.NV):
+        for v in range(nv_lim):
             o = own[rcs[v], li, c]
             ok[:, v] = (o == -1) | (o == net)
             cand[:, v] = (li * M.NV + v) * N + c
@@ -731,7 +758,7 @@ class Router:
     def _tree_connect(self, net, src, tgt, tboxes, vias, rois, pres, pm):
         """One tree-growth search (generator: yields the job(s), returns the path, empty if none)."""
         pol = self.polishing
-        if getattr(self, '_force_full_width', False):
+        if not self.net_allows_neck(net):
             src = self._filter_full_width(src)
             tgt = self._filter_full_width(tgt)
             if not len(src) or not len(tgt):
@@ -869,11 +896,12 @@ class Router:
             if not rd:
                 continue
             tarr = np.array(tree, np.int64)
-            if getattr(self, '_force_full_width', False):
+            no_neck = not self.net_allows_neck(net)
+            if no_neck:
                 tarr = self._filter_full_width(tarr)
             vbc = self.via_block_cells(net, vias)
             js = [Job(net, rois[k],
-                      self._filter_full_width(att[k]) if getattr(self, '_force_full_width', False) else att[k],
+                      self._filter_full_width(att[k]) if no_neck else att[k],
                       tarr, True, self.apply_pth_portals(net, rois[k], self.vblock(rois[k], vbc)), pres, tag=k)
                   for k in rd]
             if pol:
@@ -903,7 +931,7 @@ class Router:
                 vb = self.apply_pth_portals(net, roi, self.vblock(roi, self.via_block_cells(net, vias)))
                 tarr = np.array(tree, np.int64)
                 src_k = att[k]
-                if getattr(self, '_force_full_width', False):
+                if not self.net_allows_neck(net):
                     tarr = self._filter_full_width(tarr)
                     src_k = self._filter_full_width(src_k)
                 job = Job(net, roi, src_k, tarr, True, vb, pres, tag=k)
@@ -1209,6 +1237,15 @@ class Router:
             self.log(f'iter {it + 1:2d}: rerouted {len(todo):3d} nets in {len(batches):3d} batches, {len(bad):3d} in '
                      f'conflict ({ncells} cells), {len(self.unrouted)} with unrouted islands, pres {pres:.2f}, '
                      f'{dt:.1f} s')
+            if p.neck_down == 0 and M.NV > 1 and self.unrouted:
+                trapped = [n for n in sorted(self.unrouted) if not self.net_allows_neck(n)]
+                if trapped:
+                    for n in trapped:
+                        self._neck_ok_cache[n] = True
+                        self._S.pop(n, None)
+                    self.log(f'neck-down fallback enabled for {len(trapped)} trapped net(s): {trapped}')
+                    todo = [n for n in nets if n in bad or n in trapped]
+                    continue
             if not bad and p.pour_guard and pour_rounds < p.pour_rounds:
                 cutters = self.pour_cutters() if self.m.pour_layers else set()
                 starvers, pads = self.spoke_starvers()
