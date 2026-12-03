@@ -1,4 +1,4 @@
-"""ctypes bindings to the compute cores: libgpuroute_cpu.so (C++ reference) and libgpuroute_cuda.so (CUDA).
+"""ctypes bindings to the compute cores: libgpuroute_cpu.so (C++ reference) and libgpuroute_cuda/hip.so.
 
 Libraries are looked up in $GPUROUTE_BUILD (default: <repo>/build); the CPU one is compiled on first use with g++.
 """
@@ -11,8 +11,8 @@ import numpy as np
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.environ.get('GPUROUTE_BUILD', os.path.join(REPO, 'build'))
 
-i32p, i64p, f32p, f64p, u8p = (C.POINTER(C.c_int32), C.POINTER(C.c_int64), C.POINTER(C.c_float),
-                               C.POINTER(C.c_double), C.POINTER(C.c_uint8))
+i32p, i64p, f32p, f64p, u8p, u32p = (C.POINTER(C.c_int32), C.POINTER(C.c_int64), C.POINTER(C.c_float),
+                                     C.POINTER(C.c_double), C.POINTER(C.c_uint8), C.POINTER(C.c_uint32))
 
 
 def _ptr(a, t):
@@ -56,6 +56,19 @@ def cpu_lib():
         L.gr_static_holes.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, f64p,
                                       f64p, f64p, C.c_double, C.c_double, C.c_double, C.c_double, C.c_int, u8p, f64p,
                                       f64p, i32p, f64p, i32p, i32p]
+        L.gr_static_copper_hdi.restype = None
+        L.gr_static_copper_hdi.argtypes = [
+            C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, C.c_int,
+            f64p, f64p, f64p, u32p, u8p, i32p, C.c_int, f64p, f64p, C.c_double, C.c_double, C.c_double,
+            C.c_int, i32p, i32p, i32p, i32p, u8p, f64p, f64p, i32p, f64p, i32p, i32p,
+        ]
+        L.gr_static_holes_hdi.restype = None
+        L.gr_static_holes_hdi.argtypes = [
+            C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, C.c_int, C.c_int,
+            f64p, f64p, f64p, u32p, i32p, i32p, u8p, u8p,
+            C.c_double, C.c_double, C.c_double, C.c_double, C.c_int,
+            u8p, u32p, i32p, i32p, u8p, i32p, f64p, f64p, i32p, f64p, i32p, i32p,
+        ]
         L.gr_label.restype = C.c_int32
         L.gr_label.argtypes = [C.c_int, C.c_int, u8p, i32p]
         L.gr_region_dist.restype = None
@@ -115,51 +128,76 @@ class CpuCore:
         L.gr_stamp.argtypes = [C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, C.c_int, f64p,
                                C.c_int, f64p, C.c_int, C.c_double, C.c_double, C.c_double, C.c_double, C.c_double,
                                i32p, i32p, C.c_int32, i32p, C.c_int64]
+        L.gr_stamp_hdi.restype = C.c_int64
+        L.gr_stamp_hdi.argtypes = [
+            C.c_int, C.c_int, C.c_double, C.c_double, C.c_double, C.c_int, f64p, C.c_int, f64p,
+            C.c_int, C.c_int, C.c_int, i32p, u32p, f64p, f64p,
+            C.c_double, C.c_double, C.c_double, i32p, i32p, C.c_int32, i32p, C.c_int64,
+        ]
         L.gr_apply_spans.restype = None
         L.gr_apply_spans.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, i32p, i32p, i32p, C.c_int64, C.c_int32]
+        L.gr_apply_spans_hdi.restype = None
+        L.gr_apply_spans_hdi.argtypes = [C.c_int, C.c_int, C.c_int, C.c_int, i32p, i32p, i32p, C.c_int64, C.c_int32]
         L.gr_smooth_run.restype = C.c_int64
         L.gr_smooth_run.argtypes = [C.c_int, i32p, i32p, C.c_int, C.c_int, i32p, u8p, i32p, C.c_int64]
         L.gr_search.restype = C.c_int
-        L.gr_search.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
-                                i32p, f32p, f32p, i32p, i32p, f32p, u8p, u8p, u8p,
-                                C.c_int, C.c_float, C.c_float, C.c_float, C.c_float,
-                                C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
-                                C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p]
-
+        L.gr_search.argtypes = [
+            C.c_int, C.c_int, C.c_int, C.c_int,
+            C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
+            i32p, i32p, f32p, f32p,
+            C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
+            u32p, u32p, f32p, u32p, u8p, C.c_int, u8p,
+            C.c_int, C.c_float, C.c_float, C.c_float,
+            C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
+            C.c_int, i64p, C.c_int, i64p, i64p, C.c_int, f64p,
+        ]
         L.gr_search_dir.restype = C.c_int
-        L.gr_search_dir.argtypes = [C.c_int, C.c_int, C.c_int, C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
-                                    i32p, f32p, f32p, i32p, i32p, u8p, u8p,
-                                    C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float,
-                                    C.c_int, C.c_float,
-                                    C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
-                                    C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p]
+        L.gr_search_dir.argtypes = [
+            C.c_int, C.c_int, C.c_int, C.c_int,
+            C.POINTER(i32p), C.POINTER(i32p), C.POINTER(f32p),
+            i32p, i32p, f32p, f32p,
+            C.POINTER(i32p), C.POINTER(i32p),
+            u32p, u32p, f32p, u32p, u8p, C.c_int,
+            C.c_int, C.c_float, C.c_float, C.c_float, C.c_float, C.c_float, C.c_int, C.c_float,
+            C.c_int, C.c_int, C.c_int, C.c_int, i32p, C.c_int,
+            C.c_int, i64p, u8p, C.c_int, i64p, u8p, i64p, C.c_int, f64p,
+        ]
 
     def search_dir(self, S, net, roi, src, tgt, via_cost, wchange, g, b45, b90, bexit, plane_site=None,
-                   via_block=None, tbox=None, smask=None, tmask=None, pres=0.0, via_head=0):
+                   via_block=None, tbox=None, smask=None, tmask=None, pres=0.0, via_head=0, vt_cost=None):
         """Direction-aware search (polish pass, hard occupancy). Returns (path int64[], cost, expanded)."""
         src = np.ascontiguousarray(src, np.int64)
         tgt = np.ascontiguousarray(tgt, np.int64)
         smask = np.ascontiguousarray(smask, np.uint8) if smask is not None else None
         tmask = np.ascontiguousarray(tmask, np.uint8) if tmask is not None else None
+        ps = np.ascontiguousarray(plane_site, np.uint32) if plane_site is not None else None
+        vb = np.ascontiguousarray(via_block, np.uint8) if via_block is not None else None
+        vb_nvt = 0 if vb is None else (vb.shape[0] if vb.ndim == 3 else 1)
+        vtc = np.ascontiguousarray(vt_cost if vt_cost is not None else S['vt_cost_mult'] * float(via_cost), np.float32)
         i0, j0, i1, j1 = roi
         cap = max(4096, 8 * ((i1 - i0) + (j1 - j0)))
         out = np.zeros(2, np.float64)
         while True:
             path = np.empty(cap, np.int64)
-            n = self.lib.gr_search_dir(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
-                                       _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
-                                       _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(plane_site, u8p),
-                                       _ptr(via_block, u8p), net, via_cost, wchange, g, b45, b90, bexit, int(via_head), pres,
-                                       i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox), len(src), _ptr(src, i64p), _ptr(smask, u8p),
-                                       len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap,
-                                       _ptr(out, f64p))
+            n = self.lib.gr_search_dir(
+                S['nx'], S['ny'], S['ns'], S['nvt'],
+                S['own_p'], S['cnt_p'], S['hist_p'],
+                _ptr(S['state_layer'], i32p), _ptr(S['state_phys'], i32p),
+                _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
+                S['own_via_p'], S['cnt_via_p'],
+                _ptr(S['vt_rl_mask'], u32p), _ptr(S['vt_plane_mask'], u32p), _ptr(vtc, f32p),
+                _ptr(ps, u32p), _ptr(vb, u8p), vb_nvt,
+                net, wchange, g, b45, b90, bexit, int(via_head), pres,
+                i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox),
+                len(src), _ptr(src, i64p), _ptr(smask, u8p),
+                len(tgt), _ptr(tgt, i64p), _ptr(tmask, u8p), _ptr(path, i64p), cap, _ptr(out, f64p),
+            )
             if n >= 0:
                 return path[:n][::-1].copy(), float(out[0]), int(out[1])
             cap *= 4
 
     def stamp(self, grid, segs, vias, rcp, nr, vrB, vdB, hc, h2h, margin, cnt_trk, cnt_via, delta):
-        """All routing classes' stamps of one net (see gr_stamp): applies delta to the host maps, returns the spans
-        int32 [n, 4] = (map, j, i0, i1)."""
+        """Legacy single-via-type stamp (kept for tests/test_stamp.py)."""
         segs = np.ascontiguousarray(segs, np.float64).reshape(-1, 6)
         vias = np.ascontiguousarray(vias, np.float64).reshape(-1, 2)
         rcp = np.ascontiguousarray(rcp, np.float64)
@@ -173,10 +211,33 @@ class CpuCore:
                 return out[:n].copy()
             cap = -n
 
-    def apply_spans(self, grid, nrc, nr, cnt_trk, cnt_via, spans, delta):
+    def stamp_hdi(self, grid, segs, vias, nrc, nr, nvt, rl_phys, vt_pmask, rcp_trk, rcp_via,
+                  hc, h2h, margin, cnt_trk, cnt_via_vt, delta):
+        """HDI multi-via-type stamp: segs [n, 6], vias [m, 6] (x, y, vr, dr, phys_mask, flags)."""
+        segs = np.ascontiguousarray(segs, np.float64).reshape(-1, 6)
+        vias = np.ascontiguousarray(vias, np.float64).reshape(-1, 6)
+        rl_phys = np.ascontiguousarray(rl_phys, np.int32)
+        vt_pmask = np.ascontiguousarray(vt_pmask, np.uint32)
+        rcp_trk = np.ascontiguousarray(rcp_trk, np.float64).reshape(nrc, 2)
+        rcp_via = np.ascontiguousarray(rcp_via, np.float64).reshape(nrc * nvt, 3)
+        cap = 1 << 15
+        while True:
+            out = np.empty((cap, 4), np.int32)
+            n = self.lib.gr_stamp_hdi(
+                grid.nx, grid.ny, grid.x0, grid.y0, grid.g,
+                len(segs), _ptr(segs, f64p), len(vias), _ptr(vias, f64p),
+                nrc, nr, nvt, _ptr(rl_phys, i32p), _ptr(vt_pmask, u32p),
+                _ptr(rcp_trk, f64p), _ptr(rcp_via, f64p),
+                hc, h2h, margin, _ptr(cnt_trk, i32p), _ptr(cnt_via_vt, i32p), delta, _ptr(out, i32p), cap,
+            )
+            if n >= 0:
+                return out[:n].copy()
+            cap = -n
+
+    def apply_spans(self, grid, nrc, nr, cnt_trk, cnt_via, spans, delta, nvt=1):
         sp = np.ascontiguousarray(spans, np.int32)
-        self.lib.gr_apply_spans(grid.nx, grid.ny, nrc, nr, _ptr(cnt_trk, i32p), _ptr(cnt_via, i32p), _ptr(sp, i32p),
-                                len(sp), delta)
+        self.lib.gr_apply_spans_hdi(grid.nx, grid.ny, nrc * nr, nrc * nvt, _ptr(cnt_trk, i32p),
+                                    _ptr(cnt_via, i32p), _ptr(sp, i32p), len(sp), delta)
 
     def smooth_run(self, nx, own2d, cnt2d, net, run, fixed):
         """C++ smoothing of one run (see gr_smooth_run): run int32 [n, 2] (i, j), fixed uint8 [n] -> int32 [m, 2]."""
@@ -238,35 +299,45 @@ class CpuCore:
         self.lib.gr_spans_mask(_ptr(np.ascontiguousarray(spans), i32p), len(spans), i0, j0, i1, j1, _ptr(out2d, u8p))
 
     def search(self, S, net, roi, src, tgt, pres, via_cost, wchange, g, plane_site=None, via_block=None,
-               tbox=None, own_sub=None):
-        """S: dict of state arrays (see router.SearchState). Returns (path int64[], cost, expanded)."""
+               tbox=None, own_sub=None, vt_cost=None):
+        """S: dict of state arrays (see router.S). Returns (path int64[], cost, expanded)."""
         src = np.ascontiguousarray(src, np.int64)
         tgt = np.ascontiguousarray(tgt, np.int64)
+        ps = np.ascontiguousarray(plane_site, np.uint32) if plane_site is not None else None
+        vb = np.ascontiguousarray(via_block, np.uint8) if via_block is not None else None
+        vb_nvt = 0 if vb is None else (vb.shape[0] if vb.ndim == 3 else 1)
+        vtc = np.ascontiguousarray(vt_cost if vt_cost is not None else S['vt_cost_mult'] * float(via_cost), np.float32)
         i0, j0, i1, j1 = roi
         cap = max(4096, 8 * ((i1 - i0) + (j1 - j0)))
         out = np.zeros(2, np.float64)
         while True:
             path = np.empty(cap, np.int64)
-            n = self.lib.gr_search(S['nx'], S['ny'], S['ns'], S['own_p'], S['cnt_p'], S['hist_p'],
-                                   _ptr(S['state_layer'], i32p), _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
-                                   _ptr(S['own_via'], i32p), _ptr(S['cnt_via'], i32p), _ptr(S['hist_via'], f32p),
-                                   _ptr(plane_site, u8p), _ptr(via_block, u8p), _ptr(own_sub, u8p), net, pres, via_cost, wchange, g, i0, j0, i1, j1,
-                                   _ptr(tbox, i32p), _nbox(tbox),
-                                   len(src), _ptr(src, i64p), len(tgt), _ptr(tgt, i64p), _ptr(path, i64p), cap,
-                                   _ptr(out, f64p))
+            n = self.lib.gr_search(
+                S['nx'], S['ny'], S['ns'], S['nvt'],
+                S['own_p'], S['cnt_p'], S['hist_p'],
+                _ptr(S['state_layer'], i32p), _ptr(S['state_phys'], i32p),
+                _ptr(S['factor'], f32p), _ptr(S['dirf'], f32p),
+                S['own_via_p'], S['cnt_via_p'], S['hist_via_p'],
+                _ptr(S['vt_rl_mask'], u32p), _ptr(S['vt_plane_mask'], u32p), _ptr(vtc, f32p),
+                _ptr(ps, u32p), _ptr(vb, u8p), vb_nvt, _ptr(own_sub, u8p),
+                net, pres, wchange, g,
+                i0, j0, i1, j1, _ptr(tbox, i32p), _nbox(tbox),
+                len(src), _ptr(src, i64p), len(tgt), _ptr(tgt, i64p), _ptr(path, i64p), cap, _ptr(out, f64p),
+            )
             if n >= 0:
                 return path[:n][::-1].copy(), float(out[0]), int(out[1])
             cap *= 4
 
-
     def run_jobs(self, router, jobs):
         p = router.p
+        vtc = router.vt_costs(p.via_cost)
 
         def one(j):
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
             j.path, j.cost, exp = self.search(router.S(j.net), j.net, j.roi, j.src, j.tgt, j.pres, p.via_cost,
-                                              p.wchange, router.m.grid.g, ps, vb, target_box(router, j), j.osub)
+                                              p.wchange, router.m.grid.g, ps, vb, target_box(router, j), j.osub,
+                                              vt_cost=vtc)
             return exp
         if self.pool and len(jobs) > 1:
             exp = sum(self.pool.map(one, jobs))

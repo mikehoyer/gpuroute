@@ -52,6 +52,8 @@ def main():
     ap.add_argument('outdir', help='output directory')
     ap.add_argument('--no-fill', action='store_true')
     ap.add_argument('--no-drc', action='store_true')
+    ap.add_argument('--empty', action='store_true',
+                    help='ignore solution file and write baseline (0 added tracks/vias) for DRC diffing')
     ap.add_argument('--also', action='append', default=[],
                     help='more solutions to put on the board (e.g. gpuroute.fanout --solution: the fanout copper that '
                          'the router treated as fixed)')
@@ -65,10 +67,13 @@ def main():
             _copy_if_diff(base + ext, os.path.join(a.outdir, name + ext))
     _copy_if_diff(a.pcb, out)
 
-    with open(a.solution) as f:
-        sol = json.load(f)
-    if sol.get('format') != 'gpuroute-solution':
-        raise ValueError(f'{a.solution}: not a gpuroute-solution file')
+    if a.empty:
+        sol = dict(format='gpuroute-solution', version=1, tracks=[], vias=[])
+    else:
+        with open(a.solution) as f:
+            sol = json.load(f)
+        if sol.get('format') != 'gpuroute-solution':
+            raise ValueError(f'{a.solution}: not a gpuroute-solution file')
     for extra in a.also:
         with open(extra) as f:
             e = json.load(f)
@@ -113,16 +118,24 @@ def main():
             continue
         x = pcbnew.PCB_VIA(board)
         x.SetPosition(pcbnew.VECTOR2I(FM(v['pos'][0]), FM(v['pos'][1])))
+        span = v.get('span') or [f_name, b_name]
+        vt_micro = getattr(pcbnew, 'VIATYPE_MICROVIA', 1)
+        vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
+        vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
+        vkind = v.get('via_type')
+        # SetViaType MUST precede SetLayerPair in pcbnew: through-vias ignore SetLayerPair / reset to F.Cu-B.Cu.
+        if vkind == 'microvia':
+            x.SetViaType(vt_micro)
+        elif (span[0], span[-1]) == (f_name, b_name) and vkind in (None, 'through'):
+            x.SetViaType(vt_through)
+        else:
+            x.SetViaType(vt_blind)
+        x.SetLayerPair(lid[span[0]], lid[span[-1]])
         try:
             x.SetWidth(FM(v['diameter']))
         except TypeError:
             x.SetWidth(pcbnew.F_Cu, FM(v['diameter']))
         x.SetDrill(FM(v['drill']))
-        span = v.get('span') or [f_name, b_name]
-        x.SetLayerPair(lid[span[0]], lid[span[-1]])
-        vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
-        vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
-        x.SetViaType(vt_through if (span[0], span[-1]) == (f_name, b_name) else vt_blind)
         x.SetNet(n)
         board.Add(x)
         nv += 1

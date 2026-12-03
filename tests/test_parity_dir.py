@@ -61,17 +61,41 @@ def dir_cost(R, j, path):
         n = R.cnt_trk[rcs[v], li].reshape(-1)[c]
         return 1 + j.pres * n if n > 0 else 1.0
 
-    def via_ok(c):
-        o = M.own_via[rcs[0]].reshape(-1)[c]
-        jj, ii = c // nx, c % nx
-        vb = int(j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
-        return (o == -1 or o == j.net) and (R.cnt_via[rcs[0]].reshape(-1)[c] <= 0 or j.pres > 0) and vb != 1
+    vtc = R.vt_costs(R.pol_via_cost())
 
-    def via_c(c):
-        n = R.cnt_via[rcs[0]].reshape(-1)[c]
+    def via_c_layers(c, la, lb):
         jj, ii = c // nx, c % nx
-        vb = int(j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
-        return p.via_cost * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
+        need = (1 << la) | (1 << lb)
+        best = None
+        for vt in range(M.nvt):
+            if (int(M.vt_rl_mask[vt]) & need) != need:
+                continue
+            o = M.own_via_vt[rcs[0], vt].reshape(-1)[c]
+            n = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c]
+            vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
+            if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
+                continue
+            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
+            if best is None or cand < best:
+                best = cand
+        return best
+
+    def via_c_plane(c, la, bits):
+        jj, ii = c // nx, c % nx
+        lbit = 1 << la
+        best = None
+        for vt in range(M.nvt):
+            if not ((int(M.vt_rl_mask[vt]) & lbit) and (bits & int(M.vt_plane_mask[vt]))):
+                continue
+            o = M.own_via_vt[rcs[0], vt].reshape(-1)[c]
+            n = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c]
+            vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
+            if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
+                continue
+            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
+            if best is None or cand < best:
+                best = cand
+        return best
 
     if int(path[0]) not in set(int(a) for a in j.src):
         return 'start not a source'
@@ -114,12 +138,13 @@ def dir_cost(R, j, path):
                 if ps is None:
                     return 'no plane'
                 bits = int(ps.reshape(-1)[cb])
-                if (bits >> (1 + sa // M.NV)) & 1:
+                if (bits >> int(M.rl_phys[sa // M.NV])) & 1:
                     tot += p.wchange
-                elif bits & 1 and via_ok(cb):
-                    tot += via_c(cb)
                 else:
-                    return 'no plane entry'
+                    vc = via_c_plane(cb, sa // M.NV, bits)
+                    if vc is None:
+                        return 'no plane entry'
+                    tot += vc
                 head = 8
             else:
                 if not legal(sb, cb):
@@ -127,9 +152,10 @@ def dir_cost(R, j, path):
                 if sa // M.NV == sb // M.NV:
                     tot += p.wchange
                 else:
-                    if not via_ok(cb):
+                    vc = via_c_layers(cb, sa // M.NV, sb // M.NV)
+                    if vc is None:
                         return 'via not allowed'
-                    tot += via_c(cb)
+                    tot += vc
                     if not p.via_head:
                         head = 8                         # (via_head: the heading carries through the via)
     last = int(path[-1])
@@ -162,13 +188,13 @@ def main():
                               pour_penalty=3.0))
     cpu = CpuCore()
     # hard occupancy: sparse blobs of other nets' copper; history on top of the pour floor
-    for arr in (R.cnt_trk, R.cnt_via):
+    for arr in (R.cnt_trk, R.cnt_via_vt):
         m = rng.random(arr.shape) < 0.01
         arr[m] = 1
     R.hist_trk += (rng.random(R.hist_trk.shape) < 0.05) * rng.random(R.hist_trk.shape, dtype=np.float32) * 2
     import ctypes
     i32 = ctypes.POINTER(ctypes.c_int32)
-    gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(i32), R.cnt_via.ctypes.data_as(i32))
+    gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(i32), R.cnt_via_vt.ctypes.data_as(i32))
     R.hist_changed()
     jobs = []
     for net in M.route_nets:

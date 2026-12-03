@@ -136,6 +136,14 @@ class Params:
     physics = 1
     return_vias = 1          # physics: GND return via beside every reference-changing signal via (route.py, S7)
     current_vias = 1         # physics: via arrays sized for the current at every layer change of a current net (C6)
+    # HDI blind / buried / microvia cost multipliers relative to via_cost (Part B)
+    microvia_cost = 0.85
+    blind_via_cost = 1.0
+    buried_via_cost = 1.1
+    allow_stacked_microvias = 0
+    # Coupled differential-pair routing and serpentine length / skew tuning (Part C)
+    diff_pairs = 1
+    length_tune = 1
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -162,9 +170,10 @@ class Router:
     def __init__(self, model, core, params=None, log=print):
         self.m, self.core, self.p, self.log = model, core, params or Params(), log
         M, G = model, model.grid
-        nrc = len(M.rcs)
+        nrc, nvt = len(M.rcs), M.nvt
         self.cnt_trk = np.zeros((nrc, M.nr, G.ny, G.nx), np.int32)
-        self.cnt_via = np.zeros((nrc, G.ny, G.nx), np.int32)
+        self.cnt_via_vt = np.zeros((nrc, nvt, G.ny, G.nx), np.int32)
+        self.cnt_via = self.cnt_via_vt[:, 0] if nvt else np.zeros((nrc, G.ny, G.nx), np.int32)
         # history per (cost profile, routing layer): profile 0 is the plain history (hist_trk is a view of it); the
         # physics profiles p >= 1 hold hist_trk + their static extra cost (sync_hist), see physroute.build_profiles
         self.phys = None
@@ -175,8 +184,12 @@ class Router:
         self._hist_buf = np.zeros((nprof, M.nr, G.ny, G.nx), np.float32)
         self.hist_trk = self._hist_buf[0]
         self.net_prof = self.phys['net_prof'] if self.phys else {}
-        self.hist_via = np.zeros((G.ny, G.nx), np.float32)
+        self.hist_via_vt = np.zeros((nvt, G.ny, G.nx), np.float32)
+        self.hist_via = self.hist_via_vt[0] if nvt else np.zeros((G.ny, G.nx), np.float32)
         self.routes = defaultdict(list)       # net -> list of paths (int64 state indices)
+        self.extra_segs = {}                  # net -> custom exact segs [(li, x1, y1, x2, y2, w)] (diff pairs / tuned)
+        self.extra_vias = {}                  # net -> custom exact vias [(x, y, vt_idx)]
+        self.protected_nets = set()           # nets routed by coupled diff-pair engine (protected from single-ended edits)
         self.stamps = {}                      # net -> int32 [n, 4] spans
         self._stamp_bbox = {}                 # net -> (j0, j1, i0, i1) or None
         self._defer_gpu = False
@@ -185,6 +198,7 @@ class Router:
         self._S = {}
         self.stats = defaultdict(float)
         self.state_layer = np.array([s // M.NV for s in range(M.nr * M.NV)] + [-1], np.int32)
+        self.state_phys = np.array([int(M.rl_phys[s // M.NV]) for s in range(M.nr * M.NV)] + [-1], np.int32)
         self.cmat = M.prob.cmat
         self.cell_isl = {}
         for net in M.route_nets:
@@ -210,6 +224,57 @@ class Router:
         if hasattr(core, 'attach'):
             core.attach(self)
 
+    def vt_cost_mults(self):
+        """Per-via-type relative cost multiplier (float32 [nvt])."""
+        p = self.p
+        km = {'through': 1.0, 'microvia': p.microvia_cost, 'blind': p.blind_via_cost, 'buried': p.buried_via_cost}
+        return np.array([float(vt['cost']) * float(km.get(vt['kind'], 1.0)) for vt in self.m.via_types], np.float32)
+
+    def vt_costs(self, base_via_cost):
+        return (self.vt_cost_mults() * float(base_via_cost)).astype(np.float32)
+
+    def via_meta(self, net, vt):
+        """Return (diameter, drill, span, kind, phys_mask) for net using via type vt."""
+        vtd = self.m.via_types[vt]
+        n = self.m.prob.nets[net]
+        diam = vtd['diameter'] if vtd['diameter'] is not None else n['via_diameter']
+        drill = vtd['drill'] if vtd['drill'] is not None else n['via_drill']
+        return float(diam), float(drill), list(vtd['span']), vtd['kind'], int(vtd['phys_mask'])
+
+    def pick_via_type(self, net, c, la, lb=None, plane_entry=False):
+        """Deterministically choose the lowest-cost legal via type at flat cell c for transition la -> lb (or plane)."""
+        M = self.m
+        if M.nvt == 1:
+            return 0
+        rc0 = M.net_rcs[net][0]
+        vtc = self.vt_costs(self.p.via_cost)
+        ps = int(M.plane_site[net].reshape(-1)[c]) if (plane_entry and net in M.plane_site) else 0
+        la_bit = 1 << la
+        need = la_bit if plane_entry else (la_bit | (1 << lb))
+        best_vt, best_c = None, float('inf')
+        for vt in range(M.nvt):
+            if plane_entry:
+                if not ((int(M.vt_rl_mask[vt]) & la_bit) and (ps & int(M.vt_plane_mask[vt]))):
+                    continue
+            else:
+                if (int(M.vt_rl_mask[vt]) & need) != need:
+                    continue
+            o = int(M.own_via_vt[rc0, vt].reshape(-1)[c])
+            if o != -1 and o != net:
+                continue
+            cost = float(vtc[vt]) * (1.0 + float(self.hist_via_vt[vt].reshape(-1)[c]))
+            if cost < best_c:
+                best_c, best_vt = cost, vt
+        if best_vt is not None:
+            return best_vt
+        # fallback: first spanning via type
+        for vt in range(M.nvt):
+            if plane_entry and (int(M.vt_rl_mask[vt]) & la_bit) and (ps & int(M.vt_plane_mask[vt])):
+                return vt
+            if not plane_entry and (int(M.vt_rl_mask[vt]) & need) == need:
+                return vt
+        return 0
+
     # ------------------------------------------------------------------ search state per net (CPU core)
     def S(self, net):
         if net in self._S:
@@ -225,11 +290,20 @@ class Router:
         own.append(None)
         cnt.append(None)
         hist.append(None)
-        S = dict(nx=M.grid.nx, ny=M.grid.ny, ns=M.ns, own_p=ptr_array(own, i32p), cnt_p=ptr_array(cnt, i32p),
-                 hist_p=ptr_array(hist, f32p), state_layer=self.state_layer, factor=self.factor(),
-                 dirf=np.ascontiguousarray(self.dirf().reshape(-1)),
-                 own_via=M.own_via[rcs[0]], cnt_via=self.cnt_via[rcs[0]], hist_via=self.hist_via,
-                 keep=(own, cnt, hist))
+        ov_list = [M.own_via_vt[rcs[0], vt] for vt in range(M.nvt)]
+        cv_list = [self.cnt_via_vt[rcs[0], vt] for vt in range(M.nvt)]
+        hv_list = [self.hist_via_vt[vt] for vt in range(M.nvt)]
+        S = dict(
+            nx=M.grid.nx, ny=M.grid.ny, ns=M.ns, nvt=M.nvt,
+            own_p=ptr_array(own, i32p), cnt_p=ptr_array(cnt, i32p), hist_p=ptr_array(hist, f32p),
+            state_layer=self.state_layer, state_phys=self.state_phys,
+            factor=self.factor(), dirf=np.ascontiguousarray(self.dirf().reshape(-1)),
+            own_via=M.own_via[rcs[0]], cnt_via=self.cnt_via[rcs[0]], hist_via=self.hist_via,
+            own_via_p=ptr_array(ov_list, i32p), cnt_via_p=ptr_array(cv_list, i32p),
+            hist_via_p=ptr_array(hv_list, f32p),
+            vt_rl_mask=M.vt_rl_mask, vt_plane_mask=M.vt_plane_mask, vt_cost_mult=self.vt_cost_mults(),
+            keep=(own, cnt, hist, ov_list, cv_list, hv_list),
+        )
         self._S[net] = S
         return S
 
@@ -295,8 +369,16 @@ class Router:
         return out
 
     # ------------------------------------------------------------------ geometry
-    def path_geometry(self, net, path):
-        """-> segs [(li, x1, y1, x2, y2, width)], vias [(x, y)] (grid points, collinear runs merged)."""
+    def _is_pour_entry(self, net, s, prev_s, c):
+        M = self.m
+        plane = M.nr * M.NV
+        if s == plane and prev_s < plane and net in M.plane_site:
+            p_phys = int(M.rl_phys[prev_s // M.NV])
+            return bool((int(M.plane_site[net].reshape(-1)[c]) >> p_phys) & 1)
+        return False
+
+    def path_geometry_hdi(self, net, path):
+        """-> segs [(li, x1, y1, x2, y2, width)], vias [(x, y, vt_idx)] (grid points, collinear runs merged)."""
         M, G = self.m, self.m.grid
         N = self.N
         widths = [M.rcs[r][1] for r in M.net_rcs[net]]
@@ -328,57 +410,90 @@ class Router:
                 run.append(ij)
             else:
                 flush()
-                pour_in = False
-                if s == plane and prev_s < plane and net in M.plane_site:   # ends in its pour on this layer: no via
-                    pour_in = bool((int(M.plane_site[net].reshape(-1)[c]) >> (1 + prev_s // M.NV)) & 1)
+                pour_in = self._is_pour_entry(net, s, prev_s, c)
                 if not pour_in and (s == plane or prev_s == plane or (s // M.NV) != (prev_s // M.NV)):
-                    vias.append(G.xy(*ij))
+                    if s == plane:
+                        vt = self.pick_via_type(net, c, prev_s // M.NV, plane_entry=True)
+                    elif prev_s == plane:
+                        vt = self.pick_via_type(net, c, s // M.NV, plane_entry=True)
+                    else:
+                        vt = self.pick_via_type(net, c, prev_s // M.NV, s // M.NV, plane_entry=False)
+                    vias.append((*G.xy(*ij), vt))
                 run, run_s = [ij], s
             prev_s = s
         flush()
         return segs, vias
 
-    def net_geometry(self, net):
+    def path_geometry(self, net, path):
+        segs, vias = self.path_geometry_hdi(net, path)
+        return segs, [(x, y) for (x, y, _) in vias]
+
+    def net_geometry_hdi(self, net):
+        """-> segs [(li, x1, y1, x2, y2, w)], vias [(x, y, vt_idx)] including custom extra_segs/extra_vias."""
+        if net in self.extra_segs or net in self.extra_vias:
+            segs = list(self.extra_segs.get(net, ()))
+            vias = sorted(set((round(x, 6), round(y, 6), int(vt)) for (x, y, vt) in self.extra_vias.get(net, ())))
+            return segs, vias
         segs, vias = [], []
         for p in self.routes[net]:
-            s, v = self.path_geometry(net, p)
+            s, v = self.path_geometry_hdi(net, p)
             segs += s
             vias += v
-        vias = sorted(set((round(x, 6), round(y, 6)) for x, y in vias))
+        vias = sorted(set((round(x, 6), round(y, 6), int(vt)) for (x, y, vt) in vias))
         return segs, vias
 
+    def net_geometry(self, net):
+        segs, vias = self.net_geometry_hdi(net)
+        return segs, sorted(set((x, y) for (x, y, _) in vias))
+
     # ------------------------------------------------------------------ stamping
+    def _stamp_rcp(self, sigB):
+        M = self.m
+        if not hasattr(self, '_rcp_hdi_cache'):
+            self._rcp_hdi_cache = {}
+        hit = self._rcp_hdi_cache.get(sigB)
+        if hit is None:
+            rcp_trk = np.array([(w, float(self.cmat[sig, sigB])) for (sig, w, _, _) in M.rcs], np.float64)
+            rcp_via = np.array([
+                (2.0 * M.rc_vt_via_r(rc, vt), 2.0 * M.rc_vt_drill_r(rc, vt), float(self.cmat[M.rcs[rc][0], sigB]))
+                for rc in range(len(M.rcs)) for vt in range(M.nvt)
+            ], np.float64)
+            hit = (rcp_trk, rcp_via)
+            self._rcp_hdi_cache[sigB] = hit
+        return hit
+
     def stamp(self, net, delta):
-        """Add (+1) or remove (-1) the net's copper in every routing class's count maps (row spans, gr_stamp).
-        self.stamps[net] = int32 [n, 4] spans (map, j, i0, i1): map = rc * nr + li (track maps), nrc * nr + rc (via)."""
+        """Add (+1) or remove (-1) the net's copper in every routing class's count maps (row spans, gr_stamp_hdi)."""
         M, P, G = self.m, self.m.prob, self.m.grid
         core = self.core
-        nrc = len(M.rcs)
+        nrc, nvt = len(M.rcs), M.nvt
         if delta < 0:
             sp = self.stamps.pop(net, None)
             self._stamp_bbox.pop(net, None)
             if sp is not None and len(sp):
-                core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via, sp, -1)
+                core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via_vt, sp, -1, nvt=nvt)
                 if not self._defer_gpu and hasattr(core, 'on_stamp4'):
                     core.on_stamp4(sp, -1)
             return
         t0 = time.perf_counter()
-        segs, vias = self.net_geometry(net)
+        segs, vias = self.net_geometry_hdi(net)
         if not segs and not vias:
             self.stamps[net] = np.zeros((0, 4), np.int32)
             self._stamp_bbox[net] = None
             return
         nB = P.nets[net]
-        sigB = nB['cclass']
-        if not hasattr(self, '_rcp_cache'):
-            self._rcp_cache = {}
-        rcp = self._rcp_cache.get(sigB)
-        if rcp is None:
-            rcp = np.array([(w, float(self.cmat[sig, sigB]), vd, vdr) for (sig, w, vd, vdr) in M.rcs], np.float64)
-            self._rcp_cache[sigB] = rcp
-        sp = core.stamp(G, np.array(segs, np.float64), np.array(vias, np.float64), rcp, M.nr,
-                        nB['via_diameter'] / 2, nB['via_drill'] / 2, P.rules['hole_clearance'],
-                        P.rules['hole_to_hole'], MARGIN, self.cnt_trk, self.cnt_via, +1)
+        rcp_trk, rcp_via = self._stamp_rcp(nB['cclass'])
+        v_arr = []
+        for (x, y, vt) in vias:
+            diam, drill, _, kind, pmask = self.via_meta(net, vt)
+            v_arr.append((x, y, diam / 2.0, drill / 2.0, float(pmask), 1.0 if kind == 'microvia' else 0.0))
+        sp = core.stamp_hdi(
+            G, np.array(segs, np.float64) if segs else np.zeros((0, 6), np.float64),
+            np.array(v_arr, np.float64) if v_arr else np.zeros((0, 6), np.float64),
+            nrc, M.nr, nvt, M.rl_phys, M.vt_phys_mask, rcp_trk, rcp_via,
+            P.rules['hole_clearance'], P.rules['hole_to_hole'], MARGIN,
+            self.cnt_trk, self.cnt_via_vt, +1,
+        )
         if not self._defer_gpu and hasattr(core, 'on_stamp4') and len(sp):
             core.on_stamp4(sp, +1)
         self.stamps[net] = sp
@@ -729,10 +844,11 @@ class Router:
 
     # ------------------------------------------------------------------ scheduler
     def own_sub(self, net, roi):
-        """ROI-local mask of the net's own stamp per state layer (+ via map in the last slot)."""
+        """ROI-local mask of the net's own stamp per state layer (+ per-via-type via maps after nrot)."""
         M = self.m
         i0, j0, i1, j1 = roi
-        out = np.zeros((M.ns, j1 - j0, i1 - i0), np.uint8)
+        nrot = M.nr * M.NV
+        out = np.zeros((nrot + M.nvt, j1 - j0, i1 - i0), np.uint8)
         rcs = M.net_rcs[net]
         sp = self.stamps.get(net)
         if sp is None or not len(sp):
@@ -743,9 +859,10 @@ class Router:
                 sel = sp[sp[:, 0] == rcs[v] * M.nr + li][:, 1:]
                 if len(sel):
                     self.core.spans_mask(np.ascontiguousarray(sel), roi, out[li * M.NV + v])
-        sel = sp[sp[:, 0] == ntrk + rcs[0]][:, 1:]
-        if len(sel):
-            self.core.spans_mask(np.ascontiguousarray(sel), roi, out[M.ns - 1])
+        for vt in range(M.nvt):
+            sel = sp[sp[:, 0] == ntrk + rcs[0] * M.nvt + vt][:, 1:]
+            if len(sel):
+                self.core.spans_mask(np.ascontiguousarray(sel), roi, out[nrot + vt])
         return out
 
     def route_batch(self, nets, pres):
@@ -811,13 +928,14 @@ class Router:
 
     # ------------------------------------------------------------------ conflicts
     def conflicts(self, net, check_own_vias=True):
-        """List of conflicting cells of the net's route: ('t', li, cell) / ('v', cell)."""
+        """List of conflicting cells of the net's route: ('t', li, cell) / ('v', cell) or ('v', cell, vt)."""
+        if net in self.protected_nets:
+            return []
         M, N = self.m, self.N
         rcs = M.net_rcs[net]
         plane = M.nr * M.NV
         ct = self.cnt_trk.reshape(len(M.rcs), M.nr, -1)
-        cv = self.cnt_via[rcs[0]].reshape(-1)
-        ps = M.plane_site[net].reshape(-1) if net in M.plane_site else None
+        cv_vt = self.cnt_via_vt[rcs[0]].reshape(M.nvt, -1)
         out = []
         for path in self.routes[net]:
             path = np.asarray(path, np.int64)
@@ -829,30 +947,30 @@ class Router:
             bad_t = np.zeros(len(path), bool)
             rcv = np.asarray(rcs)[np.where(tr, v, 0)]
             bad_t[tr] = ct[rcv[tr], li[tr], c_arr[tr]] > 1
-            bad_v = np.zeros(len(path), bool)
+            for i in np.nonzero(bad_t)[0].tolist():
+                out.append(('t', int(li[i]), int(c_arr[i])))
             k = np.nonzero((c_arr[1:] == c_arr[:-1]) & (li[1:] != li[:-1]))[0] + 1
-            if len(k):
-                kk = k
-                if ps is not None:
-                    pour = (s_arr[kk] == plane) & (s_arr[kk - 1] < plane)
-                    pour &= ((ps[c_arr[kk]].astype(np.int64) >> (1 + li[kk - 1])) & 1).astype(bool)
-                    kk = kk[~pour]                            # ends in its pour on that layer: no via here
-                bad_v[kk] = cv[c_arr[kk]] > 1
-            for i in np.nonzero(bad_t | bad_v)[0].tolist():
-                if bad_t[i]:
-                    out.append(('t', int(li[i]), int(c_arr[i])))
-                if bad_v[i]:
-                    out.append(('v', int(c_arr[i])))
+            for i in k.tolist():
+                sa, sb, c = int(s_arr[i - 1]), int(s_arr[i]), int(c_arr[i])
+                if self._is_pour_entry(net, sb, sa, c):
+                    continue
+                if sb == plane:
+                    vt = self.pick_via_type(net, c, sa // M.NV, plane_entry=True)
+                elif sa == plane:
+                    vt = self.pick_via_type(net, c, sb // M.NV, plane_entry=True)
+                else:
+                    vt = self.pick_via_type(net, c, sa // M.NV, sb // M.NV, plane_entry=False)
+                if cv_vt[vt, c] > 1:
+                    out.append(('v', c, vt))
         if check_own_vias:
             out += self.own_via_clash(net)
         return out
 
     def own_via_clash(self, net):
-        """('v', cell) for the net's own distinct vias closer than drill + hole-to-hole (a search can place two
-        vias of one path that close; via blocks only cover vias of earlier paths)."""
+        """('v', cell, vt) for the net's own distinct overlapping-span vias closer than drill + hole-to-hole."""
         M, N, G, P = self.m, self.N, self.m.grid, self.m.prob
         plane = M.nr * M.NV
-        cells = set()
+        items = set()
         for path in self.routes[net]:
             path = np.asarray(path, np.int64)
             if len(path) < 2:
@@ -861,19 +979,41 @@ class Router:
             k = np.nonzero((c_arr[1:] == c_arr[:-1]) & ((s_arr[1:] // M.NV) != (s_arr[:-1] // M.NV)))[0] + 1
             for i in k.tolist():
                 sa, sb, c = int(s_arr[i - 1]), int(s_arr[i]), int(c_arr[i])
-                if sb == plane and sa < plane and net in M.plane_site and \
-                        (int(M.plane_site[net].reshape(-1)[c]) >> (1 + sa // M.NV)) & 1:
-                    continue                                  # pour entry, no via
-                cells.add(c)
-        if len(cells) < 2:
+                if self._is_pour_entry(net, sb, sa, c):
+                    continue
+                if sb == plane:
+                    vt = self.pick_via_type(net, c, sa // M.NV, plane_entry=True)
+                elif sa == plane:
+                    vt = self.pick_via_type(net, c, sb // M.NV, plane_entry=True)
+                else:
+                    vt = self.pick_via_type(net, c, sa // M.NV, sb // M.NV, plane_entry=False)
+                items.add((c, vt))
+        if len(items) < 2:
             return []
-        c = np.array(sorted(cells), np.int64)
-        x, y = (c % G.nx) * G.g, (c // G.nx) * G.g
-        lim = P.nets[net]['via_drill'] + P.rules['hole_to_hole'] + MARGIN
-        d = np.hypot(x[:, None] - x[None, :], y[:, None] - y[None, :])
-        np.fill_diagonal(d, np.inf)
-        bad = np.nonzero((d < lim).any(axis=1))[0]
-        return [('v', int(c[i])) for i in bad]
+        lst = sorted(items)
+        out = []
+        h2h = P.rules['hole_to_hole']
+        for a in range(len(lst)):
+            ca, vta = lst[a]
+            xa, ya = (ca % G.nx) * G.g, (ca // G.nx) * G.g
+            _, dra, _, ka, pma = self.via_meta(net, vta)
+            vda = M.via_types[vta]
+            for b in range(a + 1, len(lst)):
+                cb, vtb = lst[b]
+                _, drb, _, kb, pmb = self.via_meta(net, vtb)
+                if (pma & pmb) == 0:
+                    continue                                  # non-overlapping drill spans: legal even at same (x, y)
+                vdb = M.via_types[vtb]
+                if (self.p.allow_stacked_microvias or (vda['allow_stacked'] and vdb['allow_stacked'])) and \
+                        ka == 'microvia' and kb == 'microvia' and \
+                        (vda['l_hi'] == vdb['l_lo'] or vdb['l_hi'] == vda['l_lo']):
+                    continue                                  # stacked same-net microvias allowed
+                xb, yb = (cb % G.nx) * G.g, (cb // G.nx) * G.g
+                lim = 0.5 * (dra + drb) + h2h + MARGIN
+                if math.hypot(xa - xb, ya - yb) < lim:
+                    out.append(('v', ca, vta))
+                    out.append(('v', cb, vtb))
+        return list(dict.fromkeys(out))
 
     # ------------------------------------------------------------------ PathFinder
     def save_routes(self, path):
@@ -899,7 +1039,7 @@ class Router:
             self.routes[net] = [d[k] for k in sorted(d)]
             self.stamp(net, +1)
         self.hist_trk[:] = self.base_hist
-        self.hist_via[:] = 0
+        self.hist_via_vt[:] = 0
         self.hist_changed()
 
     def load_solution(self, sol):
@@ -950,13 +1090,18 @@ class Router:
             t_start = time.perf_counter()
             bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
             return self._post(nets, bad, t_start)
+        t_start = time.perf_counter()
+        if p.diff_pairs and M.prob.diff_pairs:
+            from .diffpair import route_all_diff_pairs
+            dp_res = route_all_diff_pairs(self)
+            self.stats['diff_pairs_routed'] = sum(1 for r in dp_res if r.get('ok'))
+            nets = [n for n in nets if n not in self.protected_nets]
         pres = p.pres0
         todo = nets
-        t_start = time.perf_counter()
         self.history = []
         bad = {}
         stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
-        for it in range(p.max_iter):
+        for it in range(p.max_iter if nets else 0):
             t0 = time.perf_counter()
             batches = self.make_batches(todo)
             for b in batches:
@@ -993,7 +1138,8 @@ class Router:
                     if c[0] == 't':
                         self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
                     else:
-                        self.hist_via.reshape(-1)[c[1]] += p.hist_inc
+                        vt = c[2] if len(c) > 2 else 0
+                        self.hist_via_vt[vt].reshape(-1)[c[1]] += p.hist_inc
             self.hist_changed()
             pres = min(pres * p.pres_mult, p.pres_max)
             todo = [n for n in nets if n in bad]
@@ -1081,7 +1227,14 @@ class Router:
                 self.log(f'bus spacing: {nb_} buses evened, {nm_} pieces moved, {time.perf_counter() - t1:.1f} s')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
-        bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
+        if not bad and p.length_tune and (self.m.prob.diff_pairs or self.m.prob.length_groups):
+            from .length_tune import tune_all
+            t1 = time.perf_counter()
+            lt = tune_all(self)
+            self.stats['length_tune_s'] = time.perf_counter() - t1
+            self.stats['length_tuned_pairs'] = len(lt['pairs'])
+            self.stats['length_tuned_groups'] = len(lt['groups'])
+        bad = {n: c for n in self.m.route_nets for c in [self.conflicts(n)] if c}
         self.stats['total_s'] = time.perf_counter() - t_start
         self.final_conflicts = bad
         # 25 Oct: a pour-net pour left in more pieces than on the unrouted board is a failed route too (KiCad: an
@@ -1121,10 +1274,12 @@ class Router:
 
     def cleanup(self, nets):
         self.hist_trk[:] = self.base_hist
-        self.hist_via[:] = 0
+        self.hist_via_vt[:] = 0
         self.hist_changed()
         better = 0
         for net in nets:
+            if net in self.protected_nets:
+                continue
             old_routes, old_unr = list(self.routes[net]), self.unrouted.get(net)
             old_cost = self.route_cost(net)
             self.route_batch([net], self.p.cleanup_pres)
@@ -1688,16 +1843,13 @@ class Router:
         M, P, G = self.m, self.m.prob, self.m.grid
         nrc = len(M.rcs)
         nB = P.nets[net]
-        sigB = nB['cclass']
-        if not hasattr(self, '_rcp_cache'):
-            self._rcp_cache = {}
-        rcp = self._rcp_cache.get(sigB)
-        if rcp is None:
-            rcp = np.array([(w, float(self.cmat[sig, sigB]), vd, vdr) for (sig, w, vd, vdr) in M.rcs], np.float64)
-            self._rcp_cache[sigB] = rcp
-        sp = self.core.stamp(G, np.array(segs, np.float64), np.zeros((0, 2), np.float64), rcp, M.nr,
-                             nB['via_diameter'] / 2, nB['via_drill'] / 2, P.rules['hole_clearance'],
-                             P.rules['hole_to_hole'], MARGIN, self.cnt_trk, self.cnt_via, +1)
+        rcp_trk, rcp_via = self._stamp_rcp(nB['cclass'])
+        sp = self.core.stamp_hdi(
+            G, np.array(segs, np.float64), np.zeros((0, 6), np.float64),
+            nrc, M.nr, M.nvt, M.rl_phys, M.vt_phys_mask, rcp_trk, rcp_via,
+            P.rules['hole_clearance'], P.rules['hole_to_hole'], MARGIN,
+            self.cnt_trk, self.cnt_via_vt, +1,
+        )
         if not len(sp):
             return False
         hit = False
@@ -1713,7 +1865,7 @@ class Router:
                     hit = True
                     break
         finally:
-            self.core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via, sp, -1)
+            self.core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via_vt, sp, -1, nvt=M.nvt)
         return hit
 
     def blockers(self, net, cells):
@@ -1728,7 +1880,8 @@ class Router:
                 for v in range(M.NV):
                     q.append((rcs[v] * M.nr + c[1], c[2] // G.nx, c[2] % G.nx))
             else:
-                q.append((ntrk + rcs[0], c[1] // G.nx, c[1] % G.nx))
+                vt = c[2] if len(c) > 2 else 0
+                q.append((ntrk + rcs[0] * M.nvt + vt, c[1] // G.nx, c[1] % G.nx))
         q = np.array(q, np.int64)
         out = set()
         for other, sp in self.stamps.items():
@@ -1849,7 +2002,7 @@ class Router:
         success = no net left in conflict. History is restored afterwards."""
         M, p = self.m, self.p
         moved = {}
-        hist_t, hist_v = self.hist_trk.copy(), self.hist_via.copy()
+        hist_t, hist_v = self.hist_trk.copy(), self.hist_via_vt.copy()
         if avoid_pours and hasattr(self, '_pour_reg'):
             for (pn, li, (i0, j0, i1, j1), base, att, zcl, mw, ins) in self._pour_reg:
                 self.hist_trk[li, j0:j1, i0:i1] += ins * np.float32(p.pour_repair_cost)
@@ -1870,13 +2023,14 @@ class Router:
                     if c[0] == 't':
                         self.hist_trk[c[1]].reshape(-1)[c[2]] += p.hist_inc
                     else:
-                        self.hist_via.reshape(-1)[c[1]] += p.hist_inc
+                        vt = c[2] if len(c) > 2 else 0
+                        self.hist_via_vt[vt].reshape(-1)[c[1]] += p.hist_inc
             self.hist_changed()
             for o in bad:
                 if o not in moved:
                     moved[o] = (list(self.routes[o]), self.unrouted.get(o))
                 self.route_batch([o], p.pres_max)
-        self.hist_trk[:], self.hist_via[:] = hist_t, hist_v
+        self.hist_trk[:], self.hist_via_vt[:] = hist_t, hist_v
         self.hist_changed()
         return moved
 
@@ -2206,8 +2360,9 @@ class Router:
         return True
 
     def frozen(self, net):
-        """Nets the post-route passes leave alone: length-matched / coupled nets (problem 'matched': a skew, length
-        or diff-pair rule applies), unless keep_matched=0."""
+        """Nets the post-route passes leave alone: length-matched / coupled nets or protected diff-pair nets."""
+        if net in self.protected_nets:
+            return True
         return bool(self.p.keep_matched and self.m.prob.nets[net].get('matched'))
 
     def pol_via_cost(self):
@@ -2378,7 +2533,7 @@ class Router:
         M = self.m
         n0 = n1 = 0
         for net in nets:
-            if not self.routes[net]:
+            if net in self.protected_nets or not self.routes[net]:
                 continue
             fixed = set()
             for p in self.routes[net]:
@@ -2406,15 +2561,19 @@ class Router:
         M, P = self.m, self.m.prob
         tracks, vias = [], []
         for net in M.route_nets:
-            segs, vs = self.net_geometry(net)
-            segs = split_junctions(segs, vs)
+            segs, vs = self.net_geometry_hdi(net)
+            vs_xy = [(x, y) for (x, y, _) in vs]
+            segs = split_junctions(segs, vs_xy)
             n = P.nets[net]
             for (li, x1, y1, x2, y2, w) in segs:
                 tracks.append(dict(net_name=n['name'], layer=M.rl[li], a=[round(x1, 6), round(y1, 6)],
                                    b=[round(x2, 6), round(y2, 6)], width=w))
-            for (x, y) in vs:
-                vias.append(dict(net_name=n['name'], pos=[x, y], diameter=n['via_diameter'], drill=n['via_drill'],
-                                 span=[P.layer_names[0], P.layer_names[-1]]))
+            for (x, y, vt) in vs:
+                diam, drill, span, kind, _ = self.via_meta(net, vt)
+                vrec = dict(net_name=n['name'], pos=[x, y], diameter=diam, drill=drill, span=span)
+                if kind != 'through' or M.nvt > 1:
+                    vrec['via_type'] = kind
+                vias.append(vrec)
         unrouted = []
         for net, ks in self.unrouted.items():
             for k in ks:
@@ -2500,7 +2659,7 @@ class PolishCore:
         from .core import target_box
         p, g = router.p, router.m.grid.g
         plog = _polish_log()
-        if router.p.polish_gpu and hasattr(self.base, 'plane_idx') and router.m.ns <= 5:
+        if router.p.polish_gpu and hasattr(self.base, 'plane_idx') and router.m.ns <= 49:
             from .gpu import run_jobs_dir
             t0 = time.perf_counter()
             run_jobs_dir(self.base, router, jobs)
@@ -2511,13 +2670,14 @@ class PolishCore:
                           round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=plog, flush=True)
             return
         via_c, wch_c = router.pol_via_cost(), router.pol_wchange()
+        vtc = router.vt_costs(via_c)
         def _one(j):
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
             t0 = time.perf_counter()
             path, cost, e = self.cpu.search_dir(router.S(j.net), j.net, j.roi, j.src, j.tgt, via_c, wch_c,
                                                 g, p.b45, p.b90, p.bexit, ps, vb, target_box(router, j),
-                                                j.smask, j.tmask, float(j.pres), via_head=p.via_head)
+                                                j.smask, j.tmask, float(j.pres), via_head=p.via_head, vt_cost=vtc)
             j.path, j.cost = path, cost
             return e, time.perf_counter() - t0
 

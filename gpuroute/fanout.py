@@ -590,8 +590,36 @@ class Fanout:
                 for j in range(int(math.floor(y0)), int(math.floor(y1)) + 1):
                     self._cu[L][(i, j)].append(it)
         span = [self.layers[0], self.layers[-1]]
+        vlays = list(self.layers)
+        vkind = kind
+        # Use blind/microvia span when problem defines HDI via_types reaching the target layer from L
+        vtypes = self.d.get('via_types') or []
+        if vtypes and len(self.layers) >= 4:
+            p_vts = [vt for vt in vtypes if vt.get('kind') in ('microvia', 'blind') and L in (vt.get('span') or [])]
+            if p_vts:
+                lidx = {nm: idx for idx, nm in enumerate(self.layers)}
+                # For plane nets, prefer the shortest blind/microvia reaching a plane layer of this net
+                plane_ls = {pl for z in self.d.get('zones', []) if z.get('net') == net for pl in z.get('layers', [])}
+                routable_ls = {ly['name'] for ly in self.d.get('layers', []) if ly.get('routable')}
+                chosen = None
+                for vt in sorted(p_vts, key=lambda x: abs(lidx.get(x['span'][-1], 0) - lidx.get(x['span'][0], 0))):
+                    a, b = lidx.get(vt['span'][0], 0), lidx.get(vt['span'][-1], len(self.layers) - 1)
+                    lo, hi = (a, b) if a <= b else (b, a)
+                    sub = self.layers[lo:hi + 1]
+                    if net in self.planes:
+                        if any(pl in plane_ls for pl in sub):
+                            chosen = (vt, sub)
+                            break
+                    elif (kind == 'vip' or vt.get('kind') == 'microvia') and any(rl in routable_ls and rl != L for rl in sub):
+                        chosen = (vt, sub)
+                        break
+                if chosen is not None:
+                    vt, sub = chosen
+                    span = [sub[0], sub[-1]]
+                    vlays = sub
+                    vkind = vt.get('kind', kind)
         v = dict(net=net, pos=[round(pos[0], 6), round(pos[1], 6)], diameter=opt['pad'], drill=opt['drill'],
-                 layers=list(self.layers), span=span, locked=True, src=src, via_type=kind)
+                 layers=vlays, span=span, locked=True, src=src, via_type=vkind)
         self.vias.append(v)
         self.L.add_via(net, v['pos'], opt['pad'], opt['drill'])
         self._fv.append((net, v['pos'][0], v['pos'][1], opt['pad'] / 2, opt['drill'] / 2))

@@ -3,6 +3,22 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **24-Layer PCB Stackup Support (CPU &amp; GPU)**:
+  - Lifted `NSMAX` to `49` (supporting up to 24 copper layers / 24 routable layers) and widened `plane_site` to `uint32_t` physical-layer bitmasks across CPU/GPU kernels and Python model/router so `--pour-net` and multi-plane stackups work on all 24 copper layers.
+  - Added dual-path GPU kernels (`k_relax_gmem`, `k_relax_dir_gmem`) with automatic `maxSharedMemoryPerBlock` fallback for high-layer boards (6–24 layers) while keeping zero-overhead shared-memory fast paths on 2–4 layer boards.
+  - Extended `gpuroute.render` palette to all 24 copper layers (`F.Cu`, `In1.Cu`–`In22.Cu`, `B.Cu`) with span-filtered via rendering.
+- **Blind, Buried, and Laser Microvia (HDI) Routing**:
+  - Backward-compatible `via_types` schema in `problem.json` (up to 16 via types per board) with per-via-type exact-geometry legality, per-span drill/copper clearance, stacked vs. staggered microvia rules, and laser microvia-in-pad (`allow_in_pad`) support.
+  - HDI-aware `gpuroute.fanout`, `gpuroute.viapad`, `gpuroute.signoff` (microvia aspect-ratio &amp; per-span drill checks), `kicad/export.py`, and `kicad/import_solution.py` (`VIATYPE_MICROVIA` / `VIATYPE_BLIND_BURIED` / `VIATYPE_THROUGH` + `--empty` baseline mode).
+- **Coupled Differential-Pair Routing &amp; Serpentine Length/Skew Tuning**:
+  - New `gpuroute.diffpair` module: pair-inflated centreline routing with constant intra-pair gap, 45&deg; mitered parallel P/N tracks, symmetric via pairs at layer changes, and auto-extraction of KiCad diff pairs in `kicad/export.py`.
+  - New `gpuroute.length_tune` module: 45&deg;-chamfered trombone/serpentine meander synthesis for intra-pair skew and bus `length_groups` (including `.kicad_dru` `skew`/`length` rules), verified in `gpuroute.signoff`.
+- **Tests &amp; Examples**:
+  - Added `tests/test_hdi_multilayer.py`, `tests/test_diffpair_tuning.py` (including live 6-layer KiCad HDI + diff-pair + serpentine DRC round-trip), `examples/06_hdi_12layer_microvias.py`, and `examples/07_diffpair_and_length_tuning.py`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

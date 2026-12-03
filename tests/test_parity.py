@@ -36,18 +36,46 @@ def path_cost(R, job, path):
     vb = job.vblock
     i0, j0, i1, j1 = job.roi
 
+    vtc = R.vt_costs(p.via_cost)
+
     def legal(o):
         return o == -1 or o == job.net
 
-    def via_c(c):
+    def via_c_layers(c, la, lb):
         j, i = c // nx, c % nx
-        if not legal(M.own_via[rcs[0]].reshape(-1)[c]):
-            return None
-        b = int(vb[j - j0, i - i0]) if vb is not None else 0
-        if b == 1:
-            return None
-        cv = R.cnt_via[rcs[0]].reshape(-1)[c] - (job.osub[M.ns - 1, j - j0, i - i0] if job.osub is not None else 0)
-        return p.via_cost * (1 + R.hist_via.reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
+        need = (1 << la) | (1 << lb)
+        best = None
+        for vt in range(M.nvt):
+            if (int(M.vt_rl_mask[vt]) & need) != need:
+                continue
+            if not legal(M.own_via_vt[rcs[0], vt].reshape(-1)[c]):
+                continue
+            b = int(vb[vt if vb.ndim == 3 else 0, j - j0, i - i0]) if vb is not None else 0
+            if b == 1:
+                continue
+            cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)
+            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
+            if best is None or cand < best:
+                best = cand
+        return best
+
+    def via_c_plane(c, la, bits):
+        j, i = c // nx, c % nx
+        lbit = 1 << la
+        best = None
+        for vt in range(M.nvt):
+            if not ((int(M.vt_rl_mask[vt]) & lbit) and (bits & int(M.vt_plane_mask[vt]))):
+                continue
+            if not legal(M.own_via_vt[rcs[0], vt].reshape(-1)[c]):
+                continue
+            b = int(vb[vt if vb.ndim == 3 else 0, j - j0, i - i0]) if vb is not None else 0
+            if b == 1:
+                continue
+            cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)
+            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
+            if best is None or cand < best:
+                best = cand
+        return best
 
     tot = 0.0
     for a, b in zip(path[:-1], path[1:]):
@@ -74,17 +102,15 @@ def path_cost(R, job, path):
                 if ps is None:
                     return None
                 bits = int(ps.reshape(-1)[cb])
-                if (bits >> (1 + sa // M.NV)) & 1:          # pour on this layer: no via
+                if (bits >> int(M.rl_phys[sa // M.NV])) & 1:
                     c = p.wchange
-                elif bits & 1:
-                    c = via_c(cb)
                 else:
-                    return None
+                    c = via_c_plane(cb, sa // M.NV, bits)
             else:
                 li, v = sb // M.NV, sb % M.NV
                 if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
                     return None
-                c = p.wchange if (sa // M.NV) == (sb // M.NV) else via_c(cb)
+                c = p.wchange if (sa // M.NV) == (sb // M.NV) else via_c_layers(cb, sa // M.NV, sb // M.NV)
             if c is None:
                 return None
             tot += c
@@ -111,13 +137,13 @@ def main():
     R = Router(M, gpu, Params(pref=a.pref, wrong_way=a.wrong_way, diag_cost=a.diag_cost))
     cpu = CpuCore()
     # random congestion / history (sparse blobs), mirrored to the device
-    for arr in (R.cnt_trk, R.cnt_via):
+    for arr in (R.cnt_trk, R.cnt_via_vt):
         m = rng.random(arr.shape) < 0.02
         arr[m] = rng.integers(1, 4, m.sum())
     R.hist_trk[:] = (rng.random(R.hist_trk.shape) < 0.05) * rng.random(R.hist_trk.shape, dtype=np.float32) * 3
-    R.hist_via[:] = (rng.random(R.hist_via.shape) < 0.05) * rng.random(R.hist_via.shape, dtype=np.float32) * 3
+    R.hist_via_vt[:] = (rng.random(R.hist_via_vt.shape) < 0.05) * rng.random(R.hist_via_vt.shape, dtype=np.float32) * 3
     gpu.lib.grc_upload_counts(R.cnt_trk.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)),
-                              R.cnt_via.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)))
+                              R.cnt_via_vt.ctypes.data_as(__import__('ctypes').POINTER(__import__('ctypes').c_int32)))
     R.hist_changed()
     assert gpu.check_counts()
     jobs = []

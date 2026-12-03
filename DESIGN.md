@@ -93,7 +93,7 @@ No network access in code (no telemetry, no update checks). CPU worker thread co
   lateral step, in both cores (CPU/GPU parity kept). Params `pref` (per routable layer `h` / `v` / `-`), `wrong_way`,
   `diag_cost`. With `diag_cost` above sqrt 2 (1.6 on the carrier) a diagonal costs more than the L it replaces, so
   45-degree runs only appear as short transitions.
-- Polish (`polish=1`, CPU only, after clean-up and smoothing): every net is re-routed alone, against the others'
+- Polish (`polish=1`, CPU or GPU via `polish_gpu=1`, after clean-up and smoothing): every net is re-routed alone, against the others'
   copper as hard obstacles, by `gr_search_dir`, a Dijkstra/A* over (state layer, cell, heading). It adds bend costs
   (`b45`, `b90`, nothing beyond 90 degrees), `bexit` for a diagonal first step out of a pad / via or a diagonal entry
   into a target, and per-cell masks so T-junctions leave straight track runs only perpendicularly (no acute
@@ -105,3 +105,17 @@ No network access in code (no telemetry, no update checks). CPU worker thread co
   clean-up resets history to that floor and the polish includes it.
 - Clearance export: two matrices, routed copper vs tracks/vias (`matrix`) and vs pads (`matrix_pad`), so a rule that
   excludes pads (pair keep-outs from other signals' tracks) no longer keeps the router off fine-pitch pads.
+
+## Rev 3: 24-layer stackups, HDI blind/buried/microvias, coupled diff pairs & serpentine length tuning
+- **24-layer scalability (CPU & GPU)**:
+  - `NSMAX` lifted from `8` to `49` (up to 24 routable layers x 2 width variants + 1 plane state) across `csrc/gpu_core.cu`, `csrc/cpu_core.cpp`, `gpuroute/gpu.py`, and `gpuroute/router.py`; `plane_site` widened from `uint8_t` to `uint32_t` physical-layer bitmask (supporting planes and `--pour-net` zones on all 24 copper layers); 64-bit tile dirty masks (`uint64_t`).
+  - Dual-path GPU tile relaxation: `k_relax` and `k_relax_dir` keep the fast LDS/shared-memory path for low layer counts (`shm <= device maxSharedMemoryPerBlock`, zero regression on 2–4 layer boards) and automatically dispatch to global-memory-backed `k_relax_gmem` / `k_relax_dir_gmem` (< 1 KB LDS) for high-layer boards (6–24 layers) without LDS overflow.
+  - `gpuroute/render.py` provides distinct colors for all 24 copper layers (`F.Cu`, `In1.Cu`..`In22.Cu`, `B.Cu`) and filters vias by physical layer span.
+- **Blind, buried, and laser microvias (HDI)**:
+  - Backward-compatible `via_types` schema in `problem.json` (up to `MAX_VT = 16` via types per board; defaults to a single through-hole via `[first_layer, last_layer]` when absent).
+  - Exact per-via-type legality and occupancy maps `own_via_vt[nrc, nvt, ny, nx]`, `cnt_via_vt`, `hist_via_vt` (with zero-copy `[:, 0]` legacy views for single-via-type boards): copper clearance, keepouts, SMD-pad wicking, and drill hole-to-hole checks are evaluated strictly on each via type's physical layer span (non-overlapping spans never block each other; laser microvias support `allow_in_pad=True` and optional `allow_stacked`).
+  - `gr_search` / `gr_search_dir` (CPU & GPU) iterate over all legal `vt` connecting `(s_from, s_to)` or reaching a plane bit (`vt_plane_mask[vt] & plane_site[cell]`), picking the minimum-cost legal via type.
+  - `kicad/export.py` exports `.kicad_pro`/`.kicad_pcb` microvia & blind/buried rules and via types; `kicad/import_solution.py` sets `VIATYPE_MICROVIA` / `VIATYPE_BLIND_BURIED` / `VIATYPE_THROUGH` before `SetLayerPair`; `gpuroute/fanout.py` emits minimal microvia/blind spans; `gpuroute/signoff.py` checks microvia aspect ratios (`<= 0.8:1` / `1.0:1`) and per-span drill clearances.
+- **Coupled differential pairs (`gpuroute/diffpair.py`) & serpentine length/skew tuning (`gpuroute/length_tune.py`)**:
+  - Differential pairs (`diff_pairs` in `problem.json`, auto-extracted by `kicad/export.py` from KiCad naming, netclasses, and `.kicad_dru`) route before single-ended PathFinder using a pair-inflated centreline legality map + `search_dir` with axis-aligned departure/arrival headings, exact 45-degree mitered parallel P/N offset tracks, symmetric via pairs at layer changes (HDI-aware), and outward-diagonal fan-in/fan-out stubs.
+  - Post-route `length_tune.py` matches intra-pair skew and `length_groups` bus skew using exact-geometry 45-degree chamfered trombone/serpentine meanders (`>= 3W` self-spacing, arc-length-aware self-clearance & partner-gap verification, conflict/pour-guard rollback), verified by `signoff.py` SI checks and KiCad `.kicad_dru` skew rules.

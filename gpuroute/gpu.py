@@ -1,14 +1,7 @@
-"""ctypes binding to the GPU core (csrc/gpu_core.cu): libgpuroute_cuda.so (nvcc) or libgpuroute_hip.so (hipcc,
-ROCm). One source for both through csrc/gpu_runtime.h. Same job interface as core.CpuCore.
+"""GPU compute core: one source (csrc/gpu_core.cu) compiled for CUDA (nvcc) or HIP/ROCm (hipcc).
 
-The static maps are uploaded once (attach); count-map stamps are mirrored as span adds (on_stamp), history once
-per PathFinder iteration (on_hist). Every batch of jobs runs in one call (one set of sweeps over all jobs' tiles).
-
-Device: the runtime's visible devices (CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES / ROCR_VISIBLE_DEVICES), then
-$GPUROUTE_DEVICE (index among the visible ones, default 0). Toolchains: $NVCC (default nvcc on PATH or
-/usr/local/cuda/bin/nvcc), $GPUROUTE_CUDA_ARCH (auto-detected or native); $HIPCC (default $ROCM_PATH/bin/hipcc,
-/opt/rocm/bin/hipcc, or hipcc on PATH), $GPUROUTE_HIP_ARCH (auto-detected via amdgpu-arch/rocminfo). The HIP
-library gets an rpath to its ROCm lib directory so non-default ROCm installs resolve cleanly.
+Implements the same Router core interface as CpuCore (plus attach / on_stamp / on_hist so the maps live on the GPU).
+Supports up to 24 routable signal layers (NSMAX = 49) and up to MAX_VT = 16 via types / drill spans.
 """
 import ctypes as C
 import os
@@ -18,15 +11,12 @@ import subprocess
 
 import numpy as np
 
-from .core import BUILD, REPO, CpuCore, _ptr, i32p, i64p, f32p, u8p, target_box
+from .core import BUILD, REPO, CpuCore, _ptr, i32p, i64p, f32p, u8p, u32p, target_box
 
-NSMAX = 8
+NSMAX = 49
+MAX_VT = 16
 TILE = 16
 SRC = [os.path.join(REPO, 'csrc', f) for f in ('gpu_core.cu', 'gpu_runtime.h')]
-
-
-def _stale(so):
-    return not os.path.exists(so) or os.path.getmtime(so) < max(os.path.getmtime(f) for f in SRC)
 
 
 def find_nvcc():
@@ -35,10 +25,10 @@ def find_nvcc():
     found = shutil.which('nvcc')
     if found:
         return found
-    default = '/usr/local/cuda/bin/nvcc'
-    if os.path.exists(default):
-        return default
-    raise FileNotFoundError('nvcc not found (set $NVCC or add CUDA to PATH)')
+    for p in ('/usr/local/cuda/bin/nvcc', '/opt/cuda/bin/nvcc'):
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError('nvcc not found (set $NVCC or install CUDA toolkit)')
 
 
 def find_hipcc():
@@ -105,7 +95,6 @@ def build_lib(backend, src_name, lib_name, arch=None):
         arch = arch or detect_hip_arch()
         cmd = [compiler, '-O3', f'--offload-arch={arch}', '-std=c++17', '-shared', '-fPIC', '-o', None, src[0]]
         if root != '/usr':
-            # clang searches /usr/include before the ROCm headers: a distribution HIP there would shadow this one
             lib = os.path.join(root, 'lib')
             cmd[1:1] = [f'--rocm-path={root}', '-isystem', os.path.join(root, 'include'), f'-L{lib}',
                         f'-Wl,-rpath,{lib}']
@@ -119,15 +108,13 @@ def build_lib(backend, src_name, lib_name, arch=None):
                     return so
         except OSError:
             pass
-    tmp = f'{so}.tmp.{os.getpid()}'
+    tmp = f'{so}.tmp.{os.getpid()}.so'
     cmd[cmd.index(None)] = tmp
     try:
         subprocess.run(cmd, check=True)
         os.replace(tmp, so)
-        tmp_meta = f'{meta_path}.tmp.{os.getpid()}'
-        with open(tmp_meta, 'w') as f:
+        with open(meta_path, 'w') as f:
             f.write(meta + '\n')
-        os.replace(tmp_meta, meta_path)
     finally:
         if os.path.exists(tmp):
             try:
@@ -142,15 +129,22 @@ def build_cuda(arch=None):
 
 
 class JobC(C.Structure):
-    _fields_ = [('i0', C.c_int32), ('j0', C.c_int32), ('w', C.c_int32), ('h', C.c_int32),
-                ('net', C.c_int32), ('ns', C.c_int32), ('tiles_x', C.c_int32), ('tiles_y', C.c_int32),
-                ('own_off', C.c_int64 * NSMAX), ('cnt_off', C.c_int64 * NSMAX), ('hist_off', C.c_int64 * NSMAX),
-                ('state_layer', C.c_int32 * NSMAX), ('factor', C.c_float * NSMAX),
-                ('dirf', (C.c_float * 3) * NSMAX),
-                ('own_via_off', C.c_int64), ('cnt_via_off', C.c_int64), ('plane_off', C.c_int64),
-                ('vblock_off', C.c_int64), ('st_off', C.c_int64), ('tgt_off', C.c_int64), ('tile_off', C.c_int64),
-                ('pres', C.c_float), ('via_cost', C.c_float), ('wchange', C.c_float), ('g', C.c_float),
-                ('tbox', C.c_int32 * 4), ('osub_off', C.c_int64)]
+    _fields_ = [
+        ('i0', C.c_int32), ('j0', C.c_int32), ('w', C.c_int32), ('h', C.c_int32),
+        ('net', C.c_int32), ('ns', C.c_int32), ('tiles_x', C.c_int32), ('tiles_y', C.c_int32),
+        ('nvt', C.c_int32), ('vblock_nvt', C.c_int32),
+        ('own_off', C.c_int64 * NSMAX), ('cnt_off', C.c_int64 * NSMAX), ('hist_off', C.c_int64 * NSMAX),
+        ('state_layer', C.c_int32 * NSMAX), ('state_phys', C.c_int32 * NSMAX),
+        ('factor', C.c_float * NSMAX), ('dirf', (C.c_float * 3) * NSMAX),
+        ('vt_own_off', C.c_int64 * MAX_VT), ('vt_cnt_off', C.c_int64 * MAX_VT),
+        ('vt_hist_off', C.c_int64 * MAX_VT),
+        ('vt_rl_mask', C.c_uint32 * MAX_VT), ('vt_plane_mask', C.c_uint32 * MAX_VT),
+        ('vt_cost', C.c_float * MAX_VT),
+        ('plane_off', C.c_int64), ('vblock_off', C.c_int64),
+        ('st_off', C.c_int64), ('tgt_off', C.c_int64), ('tile_off', C.c_int64),
+        ('pres', C.c_float), ('wchange', C.c_float), ('g', C.c_float),
+        ('tbox', C.c_int32 * 4), ('osub_off', C.c_int64),
+    ]
 
 
 class GpuCore:
@@ -168,16 +162,16 @@ class GpuCore:
             raise RuntimeError(f'{backend}: no GPU device {dev} ({L.grc_device_count()} visible)')
         if L.grc_set_device(dev):
             raise RuntimeError(f'{backend}: cannot select device {dev}')
-        L.grc_init.argtypes = [C.c_int, C.c_int, i32p, C.c_size_t, i32p, C.c_size_t, C.c_size_t, u8p, C.c_size_t]
+        L.grc_init.argtypes = [C.c_int, C.c_int, i32p, C.c_size_t, i32p, C.c_size_t,
+                               C.c_size_t, C.c_size_t, u32p, C.c_size_t]
         L.grc_span_add.argtypes = [C.c_int, C.c_int64, C.c_int, i32p, C.c_int64, C.c_int32]
         L.grc_upload_hist.argtypes = [f32p, f32p]
         L.grc_span_add4.argtypes = [C.c_int, i32p, C.c_int64, C.c_int32]
         L.grc_upload_counts.argtypes = [i32p, i32p]
         L.grc_download_counts.argtypes = [i32p, i32p]
         L.grc_search_batch.argtypes = [C.c_int, C.POINTER(JobC), C.c_int64, C.c_int64, C.c_int64, i64p, i32p,
-                                       C.c_int64,
-                                       i64p, C.c_int64, u8p, C.c_int64, u8p, i64p, C.c_int64, C.c_int, i64p, i32p,
-                                       f32p, i64p, C.c_float]
+                                       C.c_int64, i64p, C.c_int64, u8p, C.c_int64, u8p, i64p, C.c_int64, C.c_int,
+                                       i64p, i32p, f32p, i64p, C.c_float]
         L.grc_search_dir_batch.argtypes = [C.c_int, C.POINTER(JobC), C.c_int64, C.c_int64, C.c_int64,
                                            C.c_int64, i64p, i64p, u8p, i32p, C.c_int64, i64p, u8p,
                                            C.c_int64, u8p, i64p, C.c_int64, C.c_int, i64p, i32p, f32p, i64p,
@@ -203,8 +197,11 @@ class GpuCore:
     def stamp(self, *a):
         return self.cpu.stamp(*a)
 
-    def apply_spans(self, *a):
-        self.cpu.apply_spans(*a)
+    def stamp_hdi(self, *a):
+        return self.cpu.stamp_hdi(*a)
+
+    def apply_spans(self, *a, **kw):
+        self.cpu.apply_spans(*a, **kw)
 
     def on_stamp4(self, spans, delta):
         sp = np.ascontiguousarray(spans, np.int32)
@@ -226,23 +223,24 @@ class GpuCore:
         planes = []
         for net, m in M.plane_site.items():
             self.plane_idx[net] = len(planes)
-            planes.append(m)
-        pl = np.ascontiguousarray(np.stack(planes) if planes else np.zeros(1, np.uint8))
-        self._keep = (np.ascontiguousarray(M.own_trk), np.ascontiguousarray(M.own_via), pl)
+            planes.append(np.ascontiguousarray(m, np.uint32))
+        pl = np.ascontiguousarray(np.stack(planes) if planes else np.zeros(1, np.uint32), np.uint32)
+        self._keep = (np.ascontiguousarray(M.own_trk), np.ascontiguousarray(M.own_via_vt), pl)
         r = self.lib.grc_init(M.grid.nx, M.grid.ny, _ptr(self._keep[0], i32p), M.own_trk.size,
-                              _ptr(self._keep[1], i32p), M.own_via.size, router._hist_buf.size,
-                              _ptr(pl, u8p), pl.size if planes else 0)
+                              _ptr(self._keep[1], i32p), M.own_via_vt.size,
+                              router._hist_buf.size, router.hist_via_vt.size,
+                              _ptr(pl, u32p), pl.size if planes else 0)
         if r:
             raise RuntimeError(f'grc_init failed ({r})')
-        self.lib.grc_upload_counts(_ptr(router.cnt_trk, i32p), _ptr(router.cnt_via, i32p))
+        self.lib.grc_upload_counts(_ptr(router.cnt_trk, i32p), _ptr(router.cnt_via_vt, i32p))
         self.on_hist()
 
-    def on_stamp(self, kind, rc, li, spans, delta):
+    def on_stamp(self, kind, rc, li, spans, delta, vt=0):
         M = self.router.m
         if kind == 't':
             off, which = (rc * M.nr + li) * self.N, 0
         else:
-            off, which = rc * self.N, 1
+            off, which = (rc * M.nvt + vt) * self.N, 1
         sp = np.ascontiguousarray(spans, np.int32)
         r = self.lib.grc_span_add(which, off, M.grid.nx, _ptr(sp, i32p), len(sp), delta)
         if r:
@@ -250,14 +248,47 @@ class GpuCore:
 
     def on_hist(self):
         R = self.router
-        self.lib.grc_upload_hist(_ptr(R._hist_buf, f32p), _ptr(R.hist_via, f32p))
+        self.lib.grc_upload_hist(_ptr(R._hist_buf, f32p), _ptr(R.hist_via_vt, f32p))
 
     def check_counts(self):
         """Debug: device count maps equal the host's."""
         R = self.router
-        a, b = np.empty_like(R.cnt_trk), np.empty_like(R.cnt_via)
+        a, b = np.empty_like(R.cnt_trk), np.empty_like(R.cnt_via_vt)
         self.lib.grc_download_counts(_ptr(a, i32p), _ptr(b, i32p))
-        return bool((a == R.cnt_trk).all() and (b == R.cnt_via).all())
+        return bool((a == R.cnt_trk).all() and (b == R.cnt_via_vt).all())
+
+    def _fill_job_common(self, J, router, j, tile_sz, factor, dirf, vtc):
+        M, N = router.m, self.N
+        i0, j0, i1, j1 = j.roi
+        w, h = i1 - i0, j1 - j0
+        ns = M.ns
+        J.i0, J.j0, J.w, J.h = i0, j0, w, h
+        J.net, J.ns = j.net, ns
+        J.tiles_x, J.tiles_y = (w + tile_sz - 1) // tile_sz, (h + tile_sz - 1) // tile_sz
+        J.nvt = M.nvt
+        rcs = M.net_rcs[j.net]
+        for s in range(ns):
+            if s < M.nr * M.NV:
+                li, v = s // M.NV, s % M.NV
+                J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
+                J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
+                J.state_layer[s] = li
+                J.state_phys[s] = M.rl_phys[li]
+            else:
+                J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1
+                J.state_layer[s] = -1
+                J.state_phys[s] = -1
+            J.factor[s] = factor[s]
+            for c_ in range(3):
+                J.dirf[s][c_] = dirf[s, c_]
+        for vt in range(M.nvt):
+            J.vt_own_off[vt] = J.vt_cnt_off[vt] = (rcs[0] * M.nvt + vt) * N
+            J.vt_hist_off[vt] = vt * N
+            J.vt_rl_mask[vt] = int(M.vt_rl_mask[vt])
+            J.vt_plane_mask[vt] = int(M.vt_plane_mask[vt])
+            J.vt_cost[vt] = float(vtc[vt])
+        J.plane_off = self.plane_idx[j.net] * N if (j.plane and j.net in self.plane_idx) else -1
+        return w, h
 
     def run_jobs(self, router, jobs):
         M, p = router.m, router.p
@@ -268,6 +299,7 @@ class GpuCore:
         ns = M.ns
         factor = router.factor()
         dirf = router.dirf()
+        vtc = router.vt_costs(p.via_cost)
         arr = (JobC * len(gpu))()
         srcs, sjob, tgts, inits, vbs, oss = [], [], [], [], [], []
         st_off = tile_off = vb_off = os_off = 0
@@ -275,7 +307,6 @@ class GpuCore:
         dec = {}
 
         def decomp(a):
-            # fan-out jobs of one round share the tree array: split it into (s, j, i) once per batch
             key = id(a)
             if key not in dec:
                 s_, c_ = np.divmod(a, N)
@@ -285,41 +316,28 @@ class GpuCore:
 
         for k, j in enumerate(gpu):
             i0, j0, i1, j1 = j.roi
-            w, h = i1 - i0, j1 - j0
-            maxwh = max(maxwh, w + h)
             J = arr[k]
-            J.i0, J.j0, J.w, J.h, J.net, J.ns = i0, j0, w, h, j.net, ns
-            J.tiles_x, J.tiles_y = (w + TILE - 1) // TILE, (h + TILE - 1) // TILE
-            rcs = M.net_rcs[j.net]
-            for s in range(ns):
-                if s < M.nr * M.NV:
-                    li, v = s // M.NV, s % M.NV
-                    J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
-                    J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
-                    J.state_layer[s] = li
-                else:
-                    J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1
-                    J.state_layer[s] = -1
-                J.factor[s] = factor[s]
-                for c_ in range(3):
-                    J.dirf[s][c_] = dirf[s, c_]
-            J.own_via_off = J.cnt_via_off = rcs[0] * N
-            J.plane_off = self.plane_idx[j.net] * N if (j.plane and j.net in self.plane_idx) else -1
+            w, h = self._fill_job_common(J, router, j, TILE, factor, dirf, vtc)
+            maxwh = max(maxwh, w + h)
             if j.vblock is not None:
+                vb_arr = np.ascontiguousarray(j.vblock, np.uint8)
+                J.vblock_nvt = vb_arr.shape[0] if vb_arr.ndim == 3 else 1
                 J.vblock_off = vb_off
-                vbs.append(np.ascontiguousarray(j.vblock, np.uint8).reshape(-1))
-                vb_off += w * h
+                vbs.append(vb_arr.reshape(-1))
+                vb_off += vb_arr.size
             else:
+                J.vblock_nvt = 0
                 J.vblock_off = -1
             if j.osub is not None:
+                os_arr = np.ascontiguousarray(j.osub, np.uint8)
                 J.osub_off = os_off
-                oss.append(np.ascontiguousarray(j.osub, np.uint8).reshape(-1))
-                os_off += ns * w * h
+                oss.append(os_arr.reshape(-1))
+                os_off += os_arr.size
             else:
                 J.osub_off = -1
             J.st_off = J.tgt_off = st_off
             J.tile_off = tile_off
-            J.pres, J.via_cost, J.wchange, J.g = j.pres, p.via_cost, p.wchange, M.grid.g
+            J.pres, J.wchange, J.g = j.pres, p.wchange, M.grid.g
             tb = target_box(router, j, multi=False)
             J.tbox[:] = list(tb) if tb is not None else [1, 0, 0, 0]
 
@@ -331,8 +349,6 @@ class GpuCore:
             s, y, x = local(j.src)
             srcs.append(st_off + s * (w * h) + y * w + x)
             sjob.append(np.full(len(s), k, np.int32))
-            # a source is written straight into the state array, it never 'changes' in a relaxation: activate
-            # every tile whose halo contains it, not just its own
             ts = []
             for dy in (-1, 0, 1):
                 for dx in (-1, 0, 1):
@@ -357,8 +373,8 @@ class GpuCore:
             best = np.empty(len(gpu), np.float32)
             stats = np.zeros(8, np.int64)
             r = self.lib.grc_search_batch(len(gpu), arr, st_off, tile_off, len(src), _ptr(src, i64p),
-                                          _ptr(srcj, i32p), len(tgt),
-                                          _ptr(tgt, i64p), vb_off, _ptr(vb, u8p), os_off, _ptr(osb, u8p),
+                                          _ptr(srcj, i32p), len(tgt), _ptr(tgt, i64p),
+                                          vb_off, _ptr(vb, u8p), os_off, _ptr(osb, u8p),
                                           _ptr(init, i64p), len(init), cap,
                                           _ptr(path, i64p), _ptr(plen, i32p), _ptr(best, f32p), _ptr(stats, i64p),
                                           p.delta)
@@ -393,51 +409,37 @@ def make_core(backend, device=None):
 
 
 TDIR = 8          # tile size of the direction-aware search (csrc/gpu_core.cu TD)
-NSDIR = 5
+NSDIR = NSMAX
 
 
 def run_jobs_dir(core, router, jobs):
-    """Direction-aware searches (polish) on the GPU: same contract as CpuCore.search_dir per job (j.smask / j.tmask
-    aligned with j.src / j.tgt). Sets j.path, j.cost."""
+    """Direction-aware searches (polish) on the GPU: same contract as CpuCore.search_dir per job."""
     M, p = router.m, router.p
     N, nx = core.N, M.grid.nx
     ns = M.ns
     factor, dirf = router.factor(), router.dirf()
+    vtc = router.vt_costs(router.pol_via_cost())
     arr = (JobC * len(jobs))()
     srcs, srcm, srcmask, sjob, tgtm, tgtmask, inits, vbs = [], [], [], [], [], [], [], []
     st_off = m_off = tile_off = vb_off = 0
     maxwh = 0
     for k, j in enumerate(jobs):
         i0, j0, i1, j1 = j.roi
-        w, h = i1 - i0, j1 - j0
-        maxwh = max(maxwh, w + h)
         J = arr[k]
-        J.i0, J.j0, J.w, J.h, J.net, J.ns = i0, j0, w, h, j.net, ns
-        J.tiles_x, J.tiles_y = (w + TDIR - 1) // TDIR, (h + TDIR - 1) // TDIR
-        rcs = M.net_rcs[j.net]
-        for s in range(ns):
-            if s < M.nr * M.NV:
-                li, v = s // M.NV, s % M.NV
-                J.own_off[s] = J.cnt_off[s] = (rcs[v] * M.nr + li) * N
-                J.hist_off[s] = (router.prof(j.net, v) * M.nr + li) * N
-                J.state_layer[s] = li
-            else:
-                J.own_off[s] = J.cnt_off[s] = J.hist_off[s] = -1
-                J.state_layer[s] = -1
-            J.factor[s] = factor[s]
-            for c_ in range(3):
-                J.dirf[s][c_] = dirf[s, c_]
-        J.own_via_off = J.cnt_via_off = rcs[0] * N
-        J.plane_off = core.plane_idx[j.net] * N if (j.plane and j.net in core.plane_idx) else -1
+        w, h = core._fill_job_common(J, router, j, TDIR, factor, dirf, vtc)
+        maxwh = max(maxwh, w + h)
         if j.vblock is not None:
+            vb_arr = np.ascontiguousarray(j.vblock, np.uint8)
+            J.vblock_nvt = vb_arr.shape[0] if vb_arr.ndim == 3 else 1
             J.vblock_off = vb_off
-            vbs.append(np.ascontiguousarray(j.vblock, np.uint8).reshape(-1))
-            vb_off += w * h
+            vbs.append(vb_arr.reshape(-1))
+            vb_off += vb_arr.size
         else:
+            J.vblock_nvt = 0
             J.vblock_off = -1
         J.osub_off = -1
         J.st_off, J.tgt_off, J.tile_off = st_off, m_off, tile_off
-        J.pres, J.via_cost, J.wchange, J.g = float(j.pres), router.pol_via_cost(), router.pol_wchange(), M.grid.g
+        J.pres, J.wchange, J.g = float(j.pres), router.pol_wchange(), M.grid.g
         tb = target_box(router, j, multi=False)
         J.tbox[:] = list(tb) if tb is not None else [1, 0, 0, 0]
 

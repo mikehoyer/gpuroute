@@ -38,6 +38,8 @@ jobs:
           python3 tests/test_placer.py
           python3 tests/test_kicad_parsers.py
           python3 tests/test_pcb_regressions.py
+          python3 tests/test_hdi_multilayer.py
+          python3 tests/test_diffpair_tuning.py
 
       - name: Smoke-test runnable examples (CPU)
         run: |
@@ -46,3 +48,5 @@ jobs:
           python3 examples/03_bga_fanout_and_6layer.py --backend cpu --threads 2 --out /tmp/ci-examples/03
           python3 examples/04_placement_pipeline.py --backend cpu --threads 2 --out /tmp/ci-examples/04
           python3 examples/05_physics_signoff.py --backend cpu --threads 2 --out /tmp/ci-examples/05
+          python3 examples/06_hdi_12layer_microvias.py --backend cpu --threads 2 --out /tmp/ci-examples/06
+          python3 examples/07_diffpair_and_length_tuning.py --backend cpu --threads 2 --out /tmp/ci-examples/07

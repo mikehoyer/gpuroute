@@ -78,6 +78,20 @@ def smd_pads(prob_d):
     return out
 
 
+def _via_layer_set(prob_d, v):
+    if v.get('layers'):
+        return set(v['layers'])
+    span = v.get('span')
+    if span and len(span) >= 2:
+        names = [l['name'] for l in prob_d.get('layers', [])]
+        if span[0] in names and span[-1] in names:
+            a, b = names.index(span[0]), names.index(span[-1])
+            lo, hi = (a, b) if a <= b else (b, a)
+            return set(names[lo:hi + 1])
+        return set(span)
+    return set()
+
+
 def violations(prob_d, vias, gap=None):
     """vias: [dict(pos, diameter, layers or span, net, ...)] -> [(via index, pad index, edge distance mm, vip)] for
     every via whose copper edge is closer than gap to an SMD pad's copper on a layer the via has; vip = the via centre
@@ -89,7 +103,7 @@ def violations(prob_d, vias, gap=None):
     for vi, v in enumerate(vias):
         x, y = v['pos']
         rv = v['diameter'] / 2
-        lays = set(v.get('layers') or v.get('span') or ())
+        lays = _via_layer_set(prob_d, v)
         best = None
         for (k, L, pts, r), b in zip(pads, bb):
             if lays and L not in lays:
@@ -116,10 +130,13 @@ def exempt(prob_d, vpos, d_edge):
     return None
 
 
-def block_mask(grid, prob_d, rv, gap):
-    """[ny, nx] bool: through-via centres (radius rv) whose copper edge would be closer than gap to an SMD pad."""
+def block_mask(grid, prob_d, rv, gap, layers=None):
+    """[ny, nx] bool: via centres (radius rv) whose copper edge would be closer than gap to an SMD pad on `layers`."""
     m = np.zeros((grid.ny, grid.nx), bool)
-    for (_, _, pts, r) in smd_pads(prob_d):
+    lay_set = set(layers) if layers is not None else None
+    for (_, L, pts, r) in smd_pads(prob_d):
+        if lay_set is not None and L not in lay_set:
+            continue
         i0, j0, i1, j1 = grid.window(*geom.bbox(pts, r + rv + gap + 0.1))
         if i1 <= i0 or j1 <= j0:
             continue

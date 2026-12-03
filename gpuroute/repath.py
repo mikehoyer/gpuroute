@@ -447,7 +447,7 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
     subs = {n: {} for n in group}
 
     def _apply(sp, delta):
-        core.apply_spans(G, nrc, M.nr, R.cnt_trk, R.cnt_via, sp, delta)
+        core.apply_spans(G, nrc, M.nr, R.cnt_trk, R.cnt_via_vt, sp, delta, nvt=M.nvt)
         if hasattr(core, 'on_stamp4'):
             core.on_stamp4(sp, delta)
 
@@ -549,7 +549,7 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
                 if di * di + dj * dj <= rr * rr and 0 <= cj + dj < roi[3] - roi[1] and 0 <= ci + di < roi[2] - roi[0]:
                     bc.append((cj + dj, ci + di))
     ban_cells = np.array(bc, np.int64).reshape(-1, 2)
-    hist_t, hist_v = R.hist_trk.copy(), R.hist_via.copy()
+    hist_t, hist_v = R.hist_trk.copy(), R.hist_via_vt.copy()
     ok = False
     weigh(+hard_w)
     try:
@@ -616,14 +616,15 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
                         if c[0] == 't':
                             R.hist_trk[c[1]][sl] += np.float32(hist_inc)
                         else:
-                            R.hist_via[sl] += np.float32(hist_inc)
+                            vt = c[2] if len(c) > 2 else 0
+                            R.hist_via_vt[vt][sl] += np.float32(hist_inc)
                             R.hist_trk[:, sl[0], sl[1]] += np.float32(hist_inc)
                 R.hist_changed(ctx.base)
                 pres = min(pres * pres_mult, R.p.repath_pres_max)
     finally:
         if not ok:
             weigh(-hard_w)
-        R.hist_trk[:], R.hist_via[:] = hist_t, hist_v
+        R.hist_trk[:], R.hist_via_vt[:] = hist_t, hist_v
         R.hist_changed()
     if not ok and dbg.get('_repath_debug') and 'bad' in dir() and bad:
         for n, cs in bad.items():
@@ -707,7 +708,7 @@ def negotiated_polish(R, nets, short_mm=1.5, hop_mm=3.0, iters=30):
                 k[i] += x
         return m, k
     m0, k0 = objective()
-    hist_t, hist_v = R.hist_trk.copy(), R.hist_via.copy()
+    hist_t, hist_v = R.hist_trk.copy(), R.hist_via_vt.copy()
     ok = False
     try:
         with PolishCtx(R) as ctx:
@@ -777,12 +778,13 @@ def negotiated_polish(R, nets, short_mm=1.5, hop_mm=3.0, iters=30):
                         if c[0] == 't':
                             R.hist_trk[c[1]][sl] += np.float32(R.p.repath_hist_inc)
                         else:
-                            R.hist_via[sl] += np.float32(R.p.repath_hist_inc)
+                            vt = c[2] if len(c) > 2 else 0
+                            R.hist_via_vt[vt][sl] += np.float32(R.p.repath_hist_inc)
                             R.hist_trk[:, sl[0], sl[1]] += np.float32(R.p.repath_hist_inc)
                 R.hist_changed(ctx.base)
                 pres = min(pres * R.p.repath_pres_mult, R.p.repath_pres_max)
     finally:
-        R.hist_trk[:], R.hist_via[:] = hist_t, hist_v
+        R.hist_trk[:], R.hist_via_vt[:] = hist_t, hist_v
         R.hist_changed()
     keep = False
     if ok and not any(R.unrouted.get(n) != old_unr[n] for n in movable) \

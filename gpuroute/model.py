@@ -111,13 +111,21 @@ class Model:
         G = self.grid
         self.rl = prob.routable                       # routable layer names (state layers 0..nr-1)
         self.nr = len(self.rl)
+        self.rl_phys = np.array(prob.rl_phys, dtype=np.int32)
+        self.via_types = prob.via_types
+        self.nvt = len(self.via_types)
+        self.has_hdi = self.nvt > 1 or any(vt['kind'] != 'through' for vt in self.via_types)
+        self.vt_phys_mask = np.array([vt['phys_mask'] for vt in self.via_types], dtype=np.uint32)
+        self.vt_rl_mask = np.array([vt['rl_mask'] for vt in self.via_types], dtype=np.uint32)
+        self.vt_plane_mask = np.array([vt['plane_mask'] for vt in self.via_types], dtype=np.uint32)
         self.skip = set(skip_nets)
         self._islands()
         self._classes()
         self._static_maps()
         self._plane_sites()
         self._attach()
-        log(f'model: grid {G.nx} x {G.ny} @ {pitch} mm, {self.nr} routable layers, {len(self.rcs)} routing classes, '
+        hdi_s = f', {self.nvt} via types' if self.nvt > 1 else ''
+        log(f'model: grid {G.nx} x {G.ny} @ {pitch} mm, {self.nr} routable layers{hdi_s}, {len(self.rcs)} routing classes, '
             f'{len(self.route_nets)} nets to route, {sum(len(self.net_islands[n]) for n in self.route_nets)} islands')
 
     # ------------------------------------------------------------------ islands
@@ -138,9 +146,11 @@ class Model:
                                   kind='track', src=k, through=False, pos=t['a'], ref=f'track{k}'))
         for k, v in enumerate(P['vias']):
             if v['net'] > 0:
-                for L in v['layers']:
+                vlays = self.prob.via_layers(v)
+                for L in vlays:
                     items.append(dict(net=v['net'], layer=L, pts=[v['pos']], r=v['diameter'] / 2, kind='via',
-                                      src=k, through=True, pos=v['pos'], ref=f'via{k}'))
+                                      src=k, through=len(vlays) == len(self.prob.layer_names), pos=v['pos'],
+                                      ref=f'via{k}'))
         return items
 
     def _islands(self):
@@ -256,13 +266,22 @@ class Model:
     def rc_drill_r(self, rc):
         return self.rcs[rc][3] / 2
 
+    def rc_vt_via_r(self, rc, vt):
+        d = self.via_types[vt]['diameter']
+        return d / 2 if d is not None else self.rcs[rc][2] / 2
+
+    def rc_vt_drill_r(self, rc, vt):
+        d = self.via_types[vt]['drill']
+        return d / 2 if d is not None else self.rcs[rc][3] / 2
+
     # ------------------------------------------------------------------ static maps
     def _static_maps(self):
         P, G = self.prob, self.grid
         R = P.rules
-        nrc = len(self.rcs)
+        nrc, nvt = len(self.rcs), self.nvt
         self.own_trk = np.full((nrc, self.nr, G.ny, G.nx), -1, dtype=np.int32)
-        self.own_via = np.full((nrc, G.ny, G.nx), -1, dtype=np.int32)
+        self.own_via_vt = np.full((nrc, nvt, G.ny, G.nx), -1, dtype=np.int32)
+        self.own_via = self.own_via_vt[:, 0] if nvt else np.full((nrc, G.ny, G.nx), -1, dtype=np.int32)
         if nrc == 0:
             inside = np.zeros((G.ny, G.nx), bool)
             for reg in P.d['outline']:
@@ -276,9 +295,9 @@ class Model:
         sig = [k[0] for k in self.rcs]
         maxc = float(max(cm.max(), cm_pad.max()))
         lc_max = max([p['local_clearance'] for p in P.d['pads']] + [0.0])
-        reach = max(max(self.rc_via_r(r), self.rc_track_r(r)) for r in range(nrc)) + max(maxc, lc_max,
-                                                                                            R['hole_clearance'],
-                                                                                            R['hole_to_hole']) + 0.1
+        max_r = max(max(self.rc_track_r(r) for r in range(nrc)),
+                    max(self.rc_vt_via_r(r, vt) for r in range(nrc) for vt in range(nvt)))
+        reach = max_r + max(maxc, lc_max, R['hole_clearance'], R['hole_to_hole']) + 0.1
 
         def window(pts, r):
             x0, y0, x1, y1 = geom.bbox(pts, r + reach)
@@ -288,9 +307,10 @@ class Model:
 
         if self.native:
             self._static_native(reach)
-        # copper on every layer (vias go through all of them; tracks only on routable ones)
-        for L in ([] if self.native else P.layer_names):
+        # copper on every layer (tracks on routable layers; each via type checked only on layers in its span)
+        for ph, L in enumerate([] if self.native else P.layer_names):
             li = self.rl.index(L) if L in self.rl else None
+            pbit = 1 << ph
             for c in P.copper(L):
                 sl, X, Y = window(c['pts'], c['r'])
                 d = geom.prim_dist(X, Y, c['pts'], c['r'])
@@ -300,24 +320,41 @@ class Model:
                     cl = max(float(cmx[sig[rc], csig]), c['lc'])
                     if li is not None:
                         merge_owner(self.own_trk[rc, li][sl], d < self.rc_track_r(rc) + cl + MARGIN, c['net'])
-                    rv = self.rc_via_r(rc)
-                    blk = d < max(rv + cl, self.rc_drill_r(rc) + R['hole_clearance']) + MARGIN
-                    merge_owner(self.own_via[rc][sl], blk, c['net'])
-                    if c['kind'] == 'pad' and c.get('smd'):
-                        merge_owner(self.own_via[rc][sl], d < rv + MARGIN, -1)     # no via in an SMD pad
-        # holes: hole-to-hole for vias (any net), NPTH clearance for tracks and vias
+                    for vt in range(nvt):
+                        if not (self.via_types[vt]['phys_mask'] & pbit):
+                            continue
+                        rv = self.rc_vt_via_r(rc, vt)
+                        dr = self.rc_vt_drill_r(rc, vt)
+                        blk = d < max(rv + cl, dr + R['hole_clearance']) + MARGIN
+                        merge_owner(self.own_via_vt[rc, vt][sl], blk, c['net'])
+                        if c['kind'] == 'pad' and c.get('smd') and not self.via_types[vt]['allow_in_pad']:
+                            merge_owner(self.own_via_vt[rc, vt][sl], d < rv + MARGIN, -1)
+        # holes: hole-to-hole for overlapping drill spans; NPTH clearance for all tracks and vias
         for h in ([] if self.native else P.holes()):
             sl, X, Y = window(h['pts'], h['r'])
             d = geom.prim_dist(X, Y, h['pts'], h['r'])
+            hpm = h['phys_mask']
             for rc in range(nrc):
-                merge_owner(self.own_via[rc][sl], d < self.rc_drill_r(rc) + R['hole_to_hole'] + MARGIN, -1)
                 if h['kind'] == 'npth':
                     cl = max(R['hole_clearance'], h['lc'])
                     for li in range(self.nr):
                         merge_owner(self.own_trk[rc, li][sl], d < self.rc_track_r(rc) + cl + MARGIN, -1)
-                    merge_owner(self.own_via[rc][sl], d < self.rc_via_r(rc) + cl + MARGIN, -1)
-        # rule areas
+                    for vt in range(nvt):
+                        merge_owner(self.own_via_vt[rc, vt][sl], d < self.rc_vt_drill_r(rc, vt) + R['hole_to_hole'] + MARGIN, -1)
+                        merge_owner(self.own_via_vt[rc, vt][sl], d < self.rc_vt_via_r(rc, vt) + cl + MARGIN, -1)
+                else:
+                    for vt in range(nvt):
+                        vtd = self.via_types[vt]
+                        if not (vtd['phys_mask'] & hpm):
+                            continue
+                        stacked_ok = (vtd['allow_stacked'] and vtd['kind'] == 'microvia' and h['is_microvia']
+                                      and h['net'] > 0 and (h['l_hi'] == vtd['l_lo'] or vtd['l_hi'] == h['l_lo']))
+                        merge_owner(self.own_via_vt[rc, vt][sl],
+                                    d < self.rc_vt_drill_r(rc, vt) + R['hole_to_hole'] + MARGIN,
+                                    h['net'] if stacked_ok else -1)
+        # rule areas (each via type blocked only if its span touches a keepout layer)
         for k in P.d['keepouts']:
+            klays = set(k['layers'])
             for reg in k['outline']:
                 x0, y0, x1, y1 = geom.bbox(reg['outer'], reach)
                 i0, j0, i1, j1 = G.window(x0, y0, x1, y1)
@@ -326,10 +363,12 @@ class Model:
                 for rc in range(nrc):
                     if k['no_tracks']:
                         for li, L in enumerate(self.rl):
-                            if L in k['layers']:
+                            if L in klays:
                                 merge_owner(self.own_trk[rc, li][sl], d < self.rc_track_r(rc) + MARGIN, -1)
                     if k['no_vias']:
-                        merge_owner(self.own_via[rc][sl], d < self.rc_via_r(rc) + MARGIN, -1)
+                        for vt in range(nvt):
+                            if any(L in klays for L in self.via_types[vt]['layers']):
+                                merge_owner(self.own_via_vt[rc, vt][sl], d < self.rc_vt_via_r(rc, vt) + MARGIN, -1)
         # board outline: inside, and edge clearance from every outline/cutout edge
         inside = np.zeros((G.ny, G.nx), bool)
         dedge = np.full((G.ny, G.nx), np.inf)
@@ -338,21 +377,30 @@ class Model:
             inside |= ins
             dedge = np.minimum(dedge, db)
         ec = R['edge_clearance']
+        vec = R.get('via_edge_clearance', ec)
         for rc in range(nrc):
             for li in range(self.nr):
                 merge_owner(self.own_trk[rc, li], ~inside | (dedge < self.rc_track_r(rc) + ec + MARGIN + EDGE_GRID), -1)
-            merge_owner(self.own_via[rc], ~inside | (dedge < self.rc_via_r(rc) + R.get('via_edge_clearance', ec) + MARGIN
-                                                    + EDGE_GRID), -1)
+            for vt in range(nvt):
+                merge_owner(self.own_via_vt[rc, vt],
+                            ~inside | (dedge < self.rc_vt_via_r(rc, vt) + vec + MARGIN + EDGE_GRID), -1)
         self.inside = inside
-        # Solder-wicking prevention: no via copper within via_pad_gap of any SMD pad's copper, same net included
+        # Solder-wicking prevention: no non-VIP via copper within via_pad_gap of an SMD pad on a layer the via touches
         from . import viapad
         self.via_pad_gap = viapad.gap_of(P.d)
         if self.via_pad_gap > 0:
-            for rv in sorted({self.rc_via_r(r) for r in range(nrc)}):
-                blk = viapad.block_mask(G, P.d, rv + MARGIN, self.via_pad_gap)
+            cache = {}
+            for vt in range(nvt):
+                vtd = self.via_types[vt]
+                if vtd['allow_in_pad']:
+                    continue
+                vlays = tuple(vtd['layers'])
                 for rc in range(nrc):
-                    if self.rc_via_r(rc) == rv:
-                        merge_owner(self.own_via[rc], blk, -1)
+                    rv = self.rc_vt_via_r(rc, vt)
+                    key = (rv, vlays)
+                    if key not in cache:
+                        cache[key] = viapad.block_mask(G, P.d, rv + MARGIN, self.via_pad_gap, layers=vlays)
+                    merge_owner(self.own_via_vt[rc, vt], cache[key], -1)
 
     def region_dist(self, win, reg):
         if self.native:
@@ -362,22 +410,29 @@ class Model:
         return geom.poly_region_dist(X, Y, reg)
 
     def _static_native(self, reach):
-        """Copper and hole obstacles in C++ (gr_static_copper / gr_static_holes, identical to the loops below)."""
-        from .core import cpu_lib, _ptr, i32p, f64p, u8p
+        """Copper and hole obstacles in C++ (gr_static_copper_hdi / gr_static_holes_hdi, bit-identical to numpy)."""
+        from .core import cpu_lib, _ptr, i32p, f64p, u8p, u32p
         P, G, R = self.prob, self.grid, self.prob.rules
-        nrc = len(self.rcs)
-        tr = np.array([self.rc_track_r(r) for r in range(nrc)])
-        vr = np.array([self.rc_via_r(r) for r in range(nrc)])
-        dr = np.array([self.rc_drill_r(r) for r in range(nrc)])
+        nrc, nvt = len(self.rcs), self.nvt
+        tr = np.array([self.rc_track_r(r) for r in range(nrc)], np.float64)
+        vr_vt = np.array([[self.rc_vt_via_r(r, vt) for vt in range(nvt)] for r in range(nrc)], np.float64).reshape(-1)
+        dr_vt = np.array([[self.rc_vt_drill_r(r, vt) for vt in range(nvt)] for r in range(nrc)], np.float64).reshape(-1)
+        vt_pmask = np.ascontiguousarray(self.vt_phys_mask, np.uint32)
+        vt_vip = np.array([1 if vt['allow_in_pad'] else 0 for vt in self.via_types], np.uint8)
+        vt_lo = np.array([vt['l_lo'] for vt in self.via_types], np.int32)
+        vt_hi = np.array([vt['l_hi'] for vt in self.via_types], np.int32)
+        vt_micro = np.array([1 if vt['kind'] == 'microvia' else 0 for vt in self.via_types], np.uint8)
+        vt_stacked = np.array([1 if vt['allow_stacked'] else 0 for vt in self.via_types], np.uint8)
         sig = np.array([k[0] for k in self.rcs], np.int32)
         cm = np.ascontiguousarray(P.cmat, np.float64)
         cmp_ = np.ascontiguousarray(P.cmat_pad, np.float64)
-        li_, net_, cs_, fl_, lc_, r_, np_, pts = [], [], [], [], [], [], [], []
-        for L in P.layer_names:
+        li_, ph_, net_, cs_, fl_, lc_, r_, np_, pts = [], [], [], [], [], [], [], [], []
+        for ph, L in enumerate(P.layer_names):
             li = self.rl.index(L) if L in self.rl else -1
             for c in P.copper(L):
                 q = np.asarray(c['pts'], np.float64).reshape(-1, 2)
                 li_.append(li)
+                ph_.append(ph)
                 net_.append(c['net'])
                 cs_.append(P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0)
                 fl_.append((1 if c['kind'] in ('pad', 'graphic') else 0) | (2 if (c['kind'] == 'pad' and c.get('smd')) else 0))
@@ -386,55 +441,73 @@ class Model:
                 np_.append(len(q))
                 pts.append(q)
         L_ = cpu_lib()
-        a = [np.ascontiguousarray(x, t) for x, t in ((li_, np.int32), (net_, np.int32), (cs_, np.int32),
-                                                     (fl_, np.uint8), (lc_, np.float64), (r_, np.float64),
-                                                     (np_, np.int32))]
+        a = [np.ascontiguousarray(x, t) for x, t in (
+            (li_, np.int32), (ph_, np.int32), (net_, np.int32), (cs_, np.int32),
+            (fl_, np.uint8), (lc_, np.float64), (r_, np.float64), (np_, np.int32),
+        )]
         pa = np.ascontiguousarray(np.concatenate(pts).reshape(-1) if pts else np.zeros(2))
-        L_.gr_static_copper(G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
-                            _ptr(sig, i32p), cm.shape[0], _ptr(cm, f64p), _ptr(cmp_, f64p), reach,
-                            R['hole_clearance'], MARGIN, len(li_), _ptr(a[0], i32p), _ptr(a[1], i32p),
-                            _ptr(a[2], i32p), _ptr(a[3], u8p), _ptr(a[4], f64p), _ptr(a[5], f64p), _ptr(a[6], i32p),
-                            _ptr(pa, f64p), _ptr(self.own_trk, i32p), _ptr(self.own_via, i32p))
+        L_.gr_static_copper_hdi(
+            G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, nvt,
+            _ptr(tr, f64p), _ptr(vr_vt, f64p), _ptr(dr_vt, f64p), _ptr(vt_pmask, u32p), _ptr(vt_vip, u8p),
+            _ptr(sig, i32p), cm.shape[0], _ptr(cm, f64p), _ptr(cmp_, f64p), reach, R['hole_clearance'], MARGIN,
+            len(li_), _ptr(a[0], i32p), _ptr(a[1], i32p), _ptr(a[2], i32p), _ptr(a[3], i32p),
+            _ptr(a[4], u8p), _ptr(a[5], f64p), _ptr(a[6], f64p), _ptr(a[7], i32p), _ptr(pa, f64p),
+            _ptr(self.own_trk, i32p), _ptr(self.own_via_vt, i32p),
+        )
         hs = P.holes()
         npth = np.array([h['kind'] == 'npth' for h in hs], np.uint8)
+        hpm = np.array([h['phys_mask'] for h in hs], np.uint32)
+        hlo = np.array([h['l_lo'] for h in hs], np.int32)
+        hhi = np.array([h['l_hi'] for h in hs], np.int32)
+        hmicro = np.array([1 if h['is_microvia'] else 0 for h in hs], np.uint8)
+        hnet = np.array([h['net'] for h in hs], np.int32)
         hlc = np.array([h['lc'] for h in hs], np.float64)
         hr = np.array([h['r'] for h in hs], np.float64)
         hq = [np.asarray(h['pts'], np.float64).reshape(-1, 2) for h in hs]
         hn = np.array([len(q) for q in hq], np.int32)
         hp = np.ascontiguousarray(np.concatenate(hq).reshape(-1) if hq else np.zeros(2))
-        L_.gr_static_holes(G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, _ptr(tr, f64p), _ptr(vr, f64p), _ptr(dr, f64p),
-                           reach, R['hole_clearance'], R['hole_to_hole'], MARGIN, len(hs), _ptr(npth, u8p),
-                           _ptr(hlc, f64p), _ptr(hr, f64p), _ptr(hn, i32p), _ptr(hp, f64p), _ptr(self.own_trk, i32p),
-                           _ptr(self.own_via, i32p))
+        L_.gr_static_holes_hdi(
+            G.nx, G.ny, G.x0, G.y0, G.g, nrc, self.nr, nvt,
+            _ptr(tr, f64p), _ptr(vr_vt, f64p), _ptr(dr_vt, f64p),
+            _ptr(vt_pmask, u32p), _ptr(vt_lo, i32p), _ptr(vt_hi, i32p), _ptr(vt_micro, u8p), _ptr(vt_stacked, u8p),
+            reach, R['hole_clearance'], R['hole_to_hole'], MARGIN, len(hs),
+            _ptr(npth, u8p), _ptr(hpm, u32p), _ptr(hlo, i32p), _ptr(hhi, i32p), _ptr(hmicro, u8p), _ptr(hnet, i32p),
+            _ptr(hlc, f64p), _ptr(hr, f64p), _ptr(hn, i32p), _ptr(hp, f64p),
+            _ptr(self.own_trk, i32p), _ptr(self.own_via_vt, i32p),
+        )
 
     # ------------------------------------------------------------------ planes
     def _plane_sites(self):
-        """plane_site[net] uint8 [ny, nx] bit mask: bit 0 = a via of that net centred here lands well inside its plane
-        zone (inner plane layers); bit 1 + li = a track of that net on routing layer li may end here, well inside its
-        pour on that layer (a pour treated as a plane: no via)."""
+        """plane_site[net] uint32 [ny, nx] bit mask: bit p (physical copper layer index 0..23) = cell is inside
+        this net's plane zone (plane layers) or routing-layer pour (--pour-net)."""
         P, G = self.prob, self.grid
         self.plane_site = {}
         for net, regs in self.planes.items():
             if net not in self.route_nets:
                 continue
-            rv = self.rc_via_r(self.net_rcs[net][0])
+            rc0 = self.net_rcs[net][0]
+            rv = min(self.rc_vt_via_r(rc0, vt) for vt in range(self.nvt))
             rt = max(self.rc_track_r(r) for r in self.net_rcs[net])
-            m = np.zeros((G.ny, G.nx), np.uint8)
+            m = np.zeros((G.ny, G.nx), np.uint32)
             for (L, reg) in regs:
                 pour = L in self.pour_layers.get(net, ())
-                bit = (2 << self.rl.index(L)) if pour else 1
+                bit = np.uint32(1 << P.layer_idx[L])
                 i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer']))
                 _, ins, db = self.region_dist((i0, j0, i1, j1), reg)
                 ok = ins & (db >= (rt + 0.4 if pour else rv + 0.25))
-                m[j0:j1, i0:i1] |= np.where(ok, bit, 0).astype(np.uint8)
-            # rule areas that forbid pour (on any layer: conservative)
+                m[j0:j1, i0:i1] |= np.where(ok, bit, np.uint32(0))
+            # rule areas that forbid pour (per layer when specified)
             for k in P.d['keepouts']:
                 if not k['no_pour']:
                     continue
+                kmask = np.uint32(sum(1 << P.layer_idx[L] for L in k['layers'] if L in P.layer_idx))
+                if not kmask:
+                    kmask = np.uint32(0xFFFFFFFF)
                 for reg in k['outline']:
                     i0, j0, i1, j1 = G.window(*geom.bbox(reg['outer'], rv + 0.3))
                     d, _, _ = self.region_dist((i0, j0, i1, j1), reg)
-                    m[j0:j1, i0:i1] *= (d >= rv + 0.25)
+                    clear = d < rv + 0.25
+                    m[j0:j1, i0:i1] &= np.where(clear, ~kmask, np.uint32(0xFFFFFFFF))
             self.plane_site[net] = m
 
     # ------------------------------------------------------------------ attach cells

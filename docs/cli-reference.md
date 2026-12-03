@@ -164,8 +164,19 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `wrong_way` | `1.0` | Step cost multiplier perpendicular to a layer's preferred direction |
 | `diag_cost` | `1.0` | Step cost multiplier for 45&deg; diagonal steps |
 | `via_cost` | `1.5` | Via penalty in mm of track equivalent |
+| `microvia_cost` | `0.85` | Cost multiplier for laser microvias (when `via_types` defines microvias) |
+| `blind_via_cost` | `1.0` | Cost multiplier for mechanical blind vias |
+| `buried_via_cost` | `1.1` | Cost multiplier for buried core vias |
+| `allow_stacked_microvias` | `0` | Allow stacking microvias directly on top of adjacent microvia spans (`0` = staggered only) |
 | `wchange` | `0.05` | Width-change (neck-down) transition penalty |
 | `neck_factor` | `1.5` | Step cost multiplier on necked-down cells |
+
+### Differential Pairs &amp; Serpentine Length Tuning
+
+| Parameter | Default | Description |
+|---|---|---|
+| `diff_pairs` | `1` | Enable coupled differential-pair routing (`gpuroute.diffpair`) for pairs declared in `problem.json` (`diff_pairs`) or auto-detected from KiCad `_P`/`_N` / `+`/`-` naming |
+| `length_tune` | `1` | Enable post-route 45&deg;-chamfered serpentine/trombone length &amp; intra-pair skew tuning (`gpuroute.length_tune`) for `diff_pairs` and `length_groups` |
 
 ### Direction-Aware 45&deg; Polish
 

@@ -29,6 +29,7 @@ typedef hipDeviceProp_t gpuDeviceProp_t;
 #define gpuGetDeviceProperties     hipGetDeviceProperties
 #define gpuDeviceGetAttribute      hipDeviceGetAttribute
 #define gpuDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
+#define gpuDevAttrMaxSharedMemoryPerBlock hipDeviceAttributeMaxSharedMemoryPerBlock
 #define gpuOccupancyMaxActiveBlocksPerMultiprocessor hipOccupancyMaxActiveBlocksPerMultiprocessor
 // "AMD Radeon RX 7900 XTX gfx1100"
 #define GPU_ARCH_NAME(prop, buf, len) snprintf((buf), (len), "%s", (prop).gcnArchName)
@@ -57,6 +58,7 @@ typedef cudaDeviceProp gpuDeviceProp_t;
 #define gpuGetDeviceProperties     cudaGetDeviceProperties
 #define gpuDeviceGetAttribute      cudaDeviceGetAttribute
 #define gpuDevAttrMultiProcessorCount cudaDevAttrMultiProcessorCount
+#define gpuDevAttrMaxSharedMemoryPerBlock cudaDevAttrMaxSharedMemoryPerBlock
 #define gpuOccupancyMaxActiveBlocksPerMultiprocessor cudaOccupancyMaxActiveBlocksPerMultiprocessor
 #define GPU_ARCH_NAME(prop, buf, len) snprintf((buf), (len), "sm_%d%d", (prop).major, (prop).minor)
 

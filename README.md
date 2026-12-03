@@ -36,6 +36,11 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 | <img src="docs/images/placement-before.png" alt="Before placement optimization" width="420"> | <img src="docs/images/placement-after.png" alt="After placement optimization" width="420"> |
 | Scattered decaps, courtyard overlaps, long Manhattan wirelength | 0 placement FAILs, shorter routed length, automatic plane fanout ([example](examples/04_placement_pipeline.py)) |
 
+| 6-Layer 2 oz Cu 4-in-1 FOC Drone ESC (`F450-Silent4 Rev-A`) | Front Power Stage (`F.Cu`) &amp; Back Control Side (`B.Cu`) |
+| :---: | :---: |
+| <img src="docs/images/f450-silent4-6layer.png" alt="6-layer 2 oz Cu F450-Silent4 4-in-1 FOC ESC routed with gpuroute" width="420"> | <img src="docs/images/f450-silent4-front.png" alt="F450-Silent4 front power stage" width="205"> <img src="docs/images/f450-silent4-back.png" alt="F450-Silent4 back MCU and brake chopper side" width="205"> |
+| 65 &times; 65 mm, 278 parts, 217 nets, 1,385 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,572 tracks, 811 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_f450_silent4_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + `XT60` on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
+
 ---
 
 ## End-to-End Pipeline
@@ -63,6 +68,9 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 ## Key Features
 
 - **GPU & CPU Autorouting (`gpuroute.route`)**
+  - **Up to 24-layer PCB stackups** (up to 24 copper layers, 32-bit physical-layer plane/pour bitmasks, LDS-safe dual-path GPU kernels with automatic global-memory fallback for high-layer boards and zero overhead on 2–4 layer boards).
+  - **Blind, buried, and laser microvia (HDI) routing** with per-span static legality, per-span drill/copper clearances, stacked vs. staggered microvia rules, and automatic KiCad `VIATYPE_MICROVIA` / `VIATYPE_BLIND_BURIED` / `VIATYPE_THROUGH` round-trip.
+  - **Coupled differential-pair routing (`gpuroute.diffpair`) &amp; serpentine length/skew tuning (`gpuroute.length_tune`)** with pair-inflated centreline search, 45&deg; mitered parallel P/N offset tracks, symmetric via pairs at layer changes, and 45&deg;-chamfered trombone meanders for intra-pair skew and bus length matching.
   - Exact-geometry obstacle rasterization against pads (rect, roundrect, oval, circle, polygon), locked copper, board outlines, milled cutouts, rule areas/keepouts, mounting holes, and per-netclass / `.kicad_dru` clearance matrices.
   - PathFinder negotiated-congestion routing with direction-aware 45&deg; polish (`b45`, `b90`, `bexit`, via heading preservation), plane & pour fan-out, decap-first routing (`decap_first`), defect-group repathing (`repath`), staircase/jog/chamfer cleanup (`clean`), and parallel bus spreading (`bus_space`).
   - Single GPU kernel source (`csrc/gpu_core.cu`) compiled for **NVIDIA CUDA** (`nvcc`) or **AMD ROCm/HIP** (`hipcc`), plus a multi-threaded **C++17 CPU** backend (`csrc/cpu_core.cpp`) with verified CPU/GPU cost parity (`< 1e-6` relative difference).
@@ -126,6 +134,15 @@ python3 examples/04_placement_pipeline.py --backend cpu
 
 # Controlled-impedance solve + 4-layer 3 A buck routing + physics sign-off
 python3 examples/05_physics_signoff.py --backend cpu
+
+# 12-layer HDI BGA microvia-in-pad fanout + blind/buried/microvia routing + DFM sign-off
+python3 examples/06_hdi_12layer_microvias.py --backend cpu
+
+# Coupled 90/100 Ohm differential pairs + 4-bit serpentine bus length tuning + SI/DFM sign-off
+python3 examples/07_diffpair_and_length_tuning.py --backend cpu
+
+# Real-world 6-layer 2 oz Cu 4-in-1 Silent FOC Drone ESC (278 parts, 217 nets, 1,385 pads; GPU recommended)
+python3 examples/08_f450_silent4_esc.py --backend auto --kicad --signoff
 ```
 
 ### KiCad End-to-End Workflow

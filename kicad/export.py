@@ -334,6 +334,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         if r['condition'] is None and c and 'min' in c:
             min_track = max(min_track, c['min'])
 
+    min_via_d = max(rules_pro.get('min_via_diameter', 0.0), mm(getattr(ds, 'm_ViasMinSize', 0)))
+    min_via_h = max(rules_pro.get('min_through_hole_diameter', 0.0), mm(getattr(ds, 'm_MinThroughDrill', 0)))
     for n in nets:
         A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
         w = _nc_val(classes, n['netclass'], 'track_width', 0.2)
@@ -343,8 +345,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
             if 'max' in tw:
                 w = min(w, tw['max'])
         V = dict(NetClass=n['netclass'], NetName=n['name'], Type='Via')
-        vd = _nc_val(classes, n['netclass'], 'via_diameter', 0.6)
-        vh = _nc_val(classes, n['netclass'], 'via_drill', 0.3)
+        vd = max(_nc_val(classes, n['netclass'], 'via_diameter', 0.6), min_via_d)
+        vh = max(_nc_val(classes, n['netclass'], 'via_drill', 0.3), min_via_h)
         m = dru.matching_opt(rules, 'via_diameter', V)
         if m and 'min' in m:
             vd = max(vd, m['min'])
@@ -393,14 +395,27 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                 fp_value=fp.GetValue()))
 
     # ---------------- tracks / vias ----------------
+    vt_micro = getattr(pcbnew, 'VIATYPE_MICROVIA', 1)
+    vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
+    vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
     tracks, vias = [], []
     for t in board.GetTracks():
         c = t.GetClass()
         if c == 'PCB_VIA':
             lays = [lname[int(l)] for l in cu if t.IsOnLayer(l) and _flash_layer(t, l)]
             span = [lname[int(l)] for l in cu if t.IsOnLayer(l)]
-            vias.append(dict(net=int(t.GetNetCode()), pos=xy(t.GetPosition()), diameter=mm(_via_width(t, cu)),
-                             drill=mm(_via_drill(t)), layers=lays, span=span, locked=bool(t.IsLocked())))
+            vt_code = t.GetViaType() if hasattr(t, 'GetViaType') else vt_through
+            if vt_code == vt_micro:
+                vkind = 'microvia'
+            elif vt_code == vt_blind or (len(span) >= 2 and (span[0] != layers[0]['name'] or span[-1] != layers[-1]['name'])):
+                vkind = 'blind' if (span and (span[0] == layers[0]['name'] or span[-1] == layers[-1]['name'])) else 'buried'
+            else:
+                vkind = 'through'
+            vrec = dict(net=int(t.GetNetCode()), pos=xy(t.GetPosition()), diameter=mm(_via_width(t, cu)),
+                        drill=mm(_via_drill(t)), layers=lays, span=span, locked=bool(t.IsLocked()))
+            if vkind != 'through':
+                vrec['via_type'] = vkind
+            vias.append(vrec)
         elif c == 'PCB_TRACK':
             tracks.append(dict(net=int(t.GetNetCode()), layer=lname[int(t.GetLayer())], a=xy(t.GetStart()),
                                b=xy(t.GetEnd()), width=mm(t.GetWidth()), locked=bool(t.IsLocked())))
@@ -476,6 +491,53 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
         graphics=graphics)
+    # HDI via_types (blind, buried, microvias) when enabled in .kicad_pro/.kicad_pcb or present on the board
+    ds_rules = pro.get('board', {}).get('design_settings', {}).get('rules', {}) if pro else {}
+    uv_allowed = (bool(ds_rules.get('microvias_allowed', False))
+                  or bool(getattr(ds, 'm_MicroViasAllowed', False))
+                  or any(v.get('via_type') == 'microvia' for v in vias))
+    bb_allowed = (bool(ds_rules.get('blind_buried_vias_allowed', False))
+                  or bool(getattr(ds, 'm_BlindBuriedViaAllowed', False))
+                  or any(v.get('via_type') in ('blind', 'buried') for v in vias))
+    if (uv_allowed or bb_allowed) and len(layers) >= 4:
+        lnames = [l['name'] for l in layers]
+        vtypes = [dict(name='through', kind='through', span=[lnames[0], lnames[-1]],
+                       diameter=None, drill=None, cost=1.0, allow_in_pad=False)]
+        seen_spans = {(lnames[0], lnames[-1], 'through')}
+        if uv_allowed:
+            uv_h = max(float(ds_rules.get('min_microvia_drill', 0.0)),
+                       _nc_val(classes, 'Default', 'microvia_drill', 0.10),
+                       mm(getattr(ds, 'm_MicroViasMinDrill', 0)))
+            min_ann = max(float(ds_rules.get('min_via_annular_width', 0.0)),
+                          mm(getattr(ds, 'm_ViasMinAnnularWidth', 0)))
+            uv_d = max(float(ds_rules.get('min_microvia_diameter', 0.0)),
+                       _nc_val(classes, 'Default', 'microvia_diameter', 0.25),
+                       mm(getattr(ds, 'm_MicroViasMinSize', 0)),
+                       uv_h + 2.0 * min_ann)
+            for nm_uv, sp_uv in (('u_top', [lnames[0], lnames[1]]), ('u_bot', [lnames[-2], lnames[-1]])):
+                key_uv = (sp_uv[0], sp_uv[1], 'microvia')
+                if key_uv not in seen_spans:
+                    seen_spans.add(key_uv)
+                    vtypes.append(dict(name=nm_uv, kind='microvia', span=sp_uv,
+                                       diameter=round(uv_d, 6), drill=round(uv_h, 6), cost=1.0, allow_in_pad=True))
+        for v in vias:
+            vk = v.get('via_type')
+            sp_v = v.get('span') or []
+            if vk in ('blind', 'buried', 'microvia') and len(sp_v) >= 2:
+                key_v = (sp_v[0], sp_v[-1], vk)
+                if key_v not in seen_spans:
+                    seen_spans.add(key_v)
+                    vtypes.append(dict(name=f'{vk}_{sp_v[0]}_{sp_v[-1]}', kind=vk, span=[sp_v[0], sp_v[-1]],
+                                       diameter=round(v['diameter'], 6), drill=round(v['drill'], 6),
+                                       cost=1.0, allow_in_pad=(vk == 'microvia')))
+        prob['via_types'] = vtypes
+    # Auto-detect differential pairs & length-matching groups from KiCad naming, netclasses, and .kicad_dru
+    diff_pairs = _extract_diff_pairs(nets, classes, rules)
+    if diff_pairs:
+        prob['diff_pairs'] = diff_pairs
+    length_groups = _extract_length_groups(nets, rules)
+    if length_groups:
+        prob['length_groups'] = length_groups
     if footprints:
         prob['footprints'] = export_footprints(board)
     if physics_path is not None:
@@ -613,6 +675,82 @@ def main():
           f"{len(prob['tracks'])} tracks, {len(prob['vias'])} vias, {len(prob['zones'])} zones, "
           f"{len(prob['keepouts'])} rule areas, {len(prob['graphics'])} copper graphics, {len(c)} clearance signatures, "
           f"{n_rules} custom rules")
+
+
+def _extract_diff_pairs(nets, classes, rules):
+    """Detect KiCad differential pairs (+ / -, _P / _N, _DP / _DN) with netclass & .kicad_dru constraints."""
+    by_name = {n['name']: n for n in nets if n['id'] > 0 and n['name']}
+    suffixes = (('+', '-'), ('_P', '_N'), ('_p', '_n'), ('_DP', '_DN'), ('_dp', '_dn'))
+    seen = set()
+    out = []
+    for nm in sorted(by_name):
+        if nm in seen:
+            continue
+        for sp, sn in suffixes:
+            if nm.endswith(sp):
+                base = nm[:-len(sp)]
+                partner = base + sn
+                if partner in by_name and partner not in seen:
+                    np_, nn_ = by_name[nm], by_name[partner]
+                    nc = np_['netclass']
+                    # Require either a diff-pair netclass/name hint or a matching DRU diff_pair/skew rule
+                    has_hint = ('diff' in nc.lower() or np_.get('matched') or nn_.get('matched'))
+                    if not has_hint:
+                        break
+                    w = _nc_val(classes, nc, 'diff_pair_width', np_['track_width'])
+                    gap = _nc_val(classes, nc, 'diff_pair_gap', np_['clearance'])
+                    vgap = _nc_val(classes, nc, 'diff_pair_via_gap', gap)
+                    max_skew, max_unc = 0.25, 2.5
+                    A = dict(NetClass=nc, NetName=nm, Type='Track')
+                    dg = dru.matching_opt(rules, 'diff_pair_gap', A)
+                    if dg:
+                        gap = dg.get('opt', dg.get('min', gap))
+                    du = dru.matching_opt(rules, 'diff_pair_uncoupled', A)
+                    if du and 'max' in du:
+                        max_unc = float(du['max'])
+                    sk = dru.matching_opt(rules, 'skew', A)
+                    if sk and 'max' in sk:
+                        max_skew = float(sk['max'])
+                    seen.add(nm)
+                    seen.add(partner)
+                    out.append(dict(
+                        name=base.lstrip('/') or nm, p=nm, n=partner,
+                        width=round(float(w), 6), gap=round(float(gap), 6),
+                        via_gap=round(float(vgap), 6), max_skew_mm=round(float(max_skew), 6),
+                        max_uncoupled_mm=round(float(max_unc), 6),
+                    ))
+                    break
+    return out
+
+
+def _extract_length_groups(nets, rules):
+    """Extract inter-net length / skew groups declared in .kicad_dru."""
+    out = []
+    for r in rules:
+        cs = r['constraints']
+        if not (set(cs) & {'length', 'skew'}):
+            continue
+        matched = []
+        for n in nets:
+            if n['id'] <= 0 or not n['name']:
+                continue
+            A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
+            if r['condition'] is None or dru.evaluate(r['condition'], A, {}) is True:
+                matched.append(n['name'])
+        if not matched:
+            continue
+        lc = cs.get('length') or {}
+        sc = cs.get('skew') or {}
+        out.append(dict(
+            name=r['name'] or f'len_group_{len(out)}',
+            nets=sorted(matched),
+            min_mm=float(lc['min']) if 'min' in lc else None,
+            max_mm=float(lc['max']) if 'max' in lc else None,
+            target_mm=float(lc['opt']) if 'opt' in lc else None,
+            max_skew_mm=float(sc['max']) if 'max' in sc else 0.25,
+            meander_gap_mult=3.0,
+        ))
+    return out
 
 
 def arc_points(s, m, e, err):

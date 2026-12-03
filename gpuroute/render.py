@@ -27,6 +27,22 @@ COLORS = {
     'In4.Cu': (158, 102, 196),
     'In5.Cu': (64, 184, 184),
     'In6.Cu': (210, 120, 165),
+    'In7.Cu': (112, 188, 92),
+    'In8.Cu': (224, 152, 74),
+    'In9.Cu': (118, 148, 224),
+    'In10.Cu': (208, 98, 134),
+    'In11.Cu': (88, 198, 152),
+    'In12.Cu': (182, 148, 86),
+    'In13.Cu': (146, 118, 212),
+    'In14.Cu': (218, 184, 82),
+    'In15.Cu': (76, 162, 196),
+    'In16.Cu': (198, 114, 96),
+    'In17.Cu': (138, 194, 112),
+    'In18.Cu': (186, 118, 184),
+    'In19.Cu': (96, 178, 172),
+    'In20.Cu': (214, 142, 116),
+    'In21.Cu': (142, 164, 218),
+    'In22.Cu': (176, 184, 96),
 }
 _EXTRA_COLORS = ((120, 180, 90), (210, 150, 80), (140, 140, 210), (190, 110, 140))
 
@@ -70,15 +86,18 @@ def layer_mask(prob, grid, layer, sol=None, holes=True):
             if t['layer'] == layer:
                 stamp(m, grid, [t['a'], t['b']], t['width'] / 2)
         for v in sol['vias']:
-            if layer in v.get('layers', prob.layer_names):
+            if layer in prob.via_layers(v):
                 stamp(m, grid, [v['pos']], v['diameter'] / 2)
     if holes:
         hm = np.zeros_like(m)
+        pidx = prob.layer_idx.get(layer)
         for h in prob.holes():
-            stamp(hm, grid, h['pts'], h['r'])
+            if pidx is None or (h.get('phys_mask', ~0) & (1 << pidx)):
+                stamp(hm, grid, h['pts'], h['r'])
         if sol:
             for v in sol['vias']:
-                stamp(hm, grid, [v['pos']], v['drill'] / 2)
+                if layer in prob.via_layers(v):
+                    stamp(hm, grid, [v['pos']], v['drill'] / 2)
         m &= ~hm
     return m
 
@@ -170,9 +189,9 @@ def side_view(prob, sol, ppm, side, box=None):
     img[routed] = img[routed] * 0.1 + base * 0.9
     img[pads] = img[pads] * 0.1 + np.array((214, 180, 90)) * 0.9
     _hatch_keepouts(img, grid, prob.d['keepouts'], layers=(me, other), period=4, alpha=0.5)
-    vias = [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in prob.d['vias']]
+    vias = [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in prob.d['vias'] if me in prob.via_layers(v)]
     if sol:
-        vias += [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in sol['vias']]
+        vias += [(v['pos'], v['diameter'] / 2, v['drill'] / 2) for v in sol['vias'] if me in prob.via_layers(v)]
     ring = np.zeros((grid.ny, grid.nx), bool)
     hole = np.zeros_like(ring)
     for pos, r, dr in vias:

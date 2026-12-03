@@ -51,7 +51,7 @@ class Board:
             else:
                 vlays = list(self.layers)
             self.vias.append(dict(net=v['net'], pos=tuple(v['pos']), d=v['diameter'], drill=v['drill'],
-                                  layers=vlays, routed=False))
+                                  layers=vlays, routed=False, via_type=v.get('via_type', 'through')))
         if sol:
             for t in sol['tracks']:
                 self.tracks.append(dict(net=self.net_id[t['net_name']], layer=t['layer'], a=tuple(t['a']),
@@ -60,7 +60,8 @@ class Board:
                 span = v.get('span') or [self.layers[0], self.layers[-1]]
                 i0, i1 = self.layers.index(span[0]), self.layers.index(span[-1])
                 self.vias.append(dict(net=self.net_id[v['net_name']], pos=tuple(v['pos']), d=v['diameter'],
-                                      drill=v['drill'], layers=self.layers[min(i0, i1):max(i0, i1) + 1], routed=True))
+                                      drill=v['drill'], layers=self.layers[min(i0, i1):max(i0, i1) + 1], routed=True,
+                                      via_type=v.get('via_type', 'through')))
         self.pads = []
         for k, p in enumerate(prob_d['pads']):
             for L in p['layers']:
@@ -806,6 +807,47 @@ def check_si(B, R, log):
     # ---- S11 bundles (25 Oct, owner: 'unnecessary wiggles ... evenly spaced'): pitch spread in each bus of routed
     # tracks, and wiggles (lateral offsets < 2 x pitch) inside buses (gpuroute/busmetrics.py)
     check_buses(B, R)
+    # ---- S12 declared diff_pairs and length_groups skew / length checks
+    check_diff_and_length(B, R)
+
+
+def check_diff_and_length(B, R):
+    bt = B.ph.stackup.get('board_t', 1.6)
+    nl_tot = max(2, len(B.layers))
+
+    def net_total_len(nid):
+        tlen = sum(seg_len(t) for t in B.tracks if t['net'] == nid)
+        vlen = sum(bt * max(1, len(v['layers']) - 1) / max(1, nl_tot - 1) for v in B.vias if v['net'] == nid)
+        return tlen + vlen
+
+    seen_pairs = set()
+    for dp in B.d.get('diff_pairs') or []:
+        pn, nn = B.net_id.get(dp['p']), B.net_id.get(dp['n'])
+        if pn is None or nn is None:
+            continue
+        key = tuple(sorted((pn, nn)))
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        lp, ln = net_total_len(pn), net_total_len(nn)
+        skew = abs(lp - ln)
+        lim = float(dp.get('max_skew_mm', B.ph.defaults['skew_mm']))
+        R.add('si', 'diff-pair length skew', 'FAIL' if skew > lim + 1e-4 else 'PASS',
+              f'{skew:.3f} mm (P {lp:.2f} / N {ln:.2f})', f'<= {lim:.3f} mm',
+              dp.get('name') or f"{dp['p']}/{dp['n']}", 'S3 HS p.33-34')
+    for lg in B.d.get('length_groups') or []:
+        lens = {nm: net_total_len(B.net_id[nm]) for nm in lg.get('nets', []) if nm in B.net_id}
+        if not lens:
+            continue
+        lo, hi = min(lens.values()), max(lens.values())
+        skew = hi - lo
+        lim = float(lg.get('max_skew_mm', 0.25))
+        bad_range = ((lg.get('min_mm') is not None and lo < float(lg['min_mm']) - 1e-3) or
+                     (lg.get('max_mm') is not None and hi > float(lg['max_mm']) + 1e-3))
+        st = 'FAIL' if (skew > lim + 1e-3 or bad_range) else 'PASS'
+        R.add('si', 'length group skew', st,
+              f'skew {skew:.3f} mm ({lo:.2f}..{hi:.2f} mm across {len(lens)} nets)',
+              f'<= {lim:.3f} mm', lg.get('name', 'group'), 'S3 length-match')
 
 
 def check_buses(B, R):
@@ -1188,15 +1230,27 @@ def check_dfm(B, R, log):
             R.add('dfm', 'min copper spacing (tracks, vias, pads)', st,
                   f'{worst:.3f} mm; {cnt_mid} pairs < {D["min_space"]}, {cnt_lo} < {D["min_space_floor"]}',
                   f"{D['min_space']} ({D['min_space_floor']} floor)", L, 'M1 CT p.7, p.15', det)
-    # M2 rings / aspect ratio
-    bad_v = [v for v in B.vias if (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
+    # M2 rings / aspect ratio (microvias checked separately from mechanical through/blind/buried vias)
+    bad_v = [v for v in B.vias if v.get('via_type') != 'microvia' and (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
+    bad_uv = [v for v in B.vias if v.get('via_type') == 'microvia' and (v['d'] - v['drill']) / 2 < 0.05 - 1e-6]
     bt = ph.stackup.get('board_t', 1.6)
-    ar = max((bt / v['drill'] for v in B.vias if v['drill'] > 0), default=0)
-    R.add('dfm', 'via annular ring', 'FAIL' if bad_v else 'PASS',
-          f"min {min(((v['d'] - v['drill']) / 2 for v in B.vias), default=0):.3f} mm; {len(bad_v)} under",
-          f">= {D['via_ring']} (0.3/0.6)", 'vias', 'M2 VIA p.32')
+    mech_vias = [v for v in B.vias if v.get('via_type') != 'microvia' and v['drill'] > 0]
+    uv_vias = [v for v in B.vias if v.get('via_type') == 'microvia' and v['drill'] > 0]
+    nl_tot = max(2, len(B.layers))
+    def _via_span_t(v):
+        frac = max(1, len(v['layers']) - 1) / max(1, nl_tot - 1)
+        return bt * frac
+    ar = max((_via_span_t(v) / v['drill'] for v in mech_vias), default=0.0)
+    R.add('dfm', 'via annular ring', 'FAIL' if (bad_v or bad_uv) else 'PASS',
+          f"min {min(((v['d'] - v['drill']) / 2 for v in B.vias), default=0):.3f} mm; {len(bad_v) + len(bad_uv)} under",
+          f">= {D['via_ring']} (microvia >= 0.05)", 'vias', 'M2 VIA p.32')
     R.add('dfm', 'via aspect ratio', 'FAIL' if ar > 10 else ('WARN' if ar > 8 else 'PASS'), f'{ar:.1f}:1', '<= 8:1',
           'vias', 'M2 HDI p.12; VIA p.31')
+    if uv_vias:
+        diel_t = min((d.get('t', 0.08) for d in ph.stackup.get('diel', []) if d.get('t', 0) > 0), default=0.08)
+        uar = max(diel_t / v['drill'] for v in uv_vias)
+        R.add('dfm', 'microvia aspect ratio', 'FAIL' if uar > 1.0 + 1e-6 else ('WARN' if uar > 0.8 + 1e-6 else 'PASS'),
+              f'{uar:.2f}:1 ({len(uv_vias)} microvias)', '<= 0.8:1 (1.0 max)', 'microvias', 'M2 HDI p.12; IPC-2226')
     pth = [p for p in B.d['pads'] if p['hole'] and p['plated'] and p['shape']]
     bad_p = []
     for p in pth:
@@ -1208,9 +1262,11 @@ def check_dfm(B, R, log):
             bad_p.append(f"{p['ref']}.{p['num']}: {ring:.3f} mm")
     R.add('dfm', 'PTH annular ring', 'WARN' if bad_p else 'PASS', f'{len(bad_p)} under', f">= {D['pth_ring']} mm",
           'PTH pads', 'DFM p.39-45 (THT ring >= 0.25)', bad_p)
-    # M3 hole to copper / hole to hole
-    holes = [(np.array([v['pos']]), v['drill'] / 2, v['net'], 'via') for v in B.vias]
-    holes += [(np.asarray(p['hole']['pts']), p['hole']['r'], p['net'], 'npth' if not p['plated'] else 'pth')
+    # M3 hole to copper / hole to hole (per overlapping layer span for blind/buried/microvias)
+    all_lays = frozenset(B.layers)
+    holes = [(np.array([v['pos']]), v['drill'] / 2, v['net'], v.get('via_type', 'via'), frozenset(v['layers']))
+             for v in B.vias]
+    holes += [(np.asarray(p['hole']['pts']), p['hole']['r'], p['net'], 'npth' if not p['plated'] else 'pth', all_lays)
               for p in B.d['pads'] if p['hole']]
     hb = Bucket(1.0)
     for k, hh in enumerate(holes):
@@ -1220,6 +1276,8 @@ def check_dfm(B, R, log):
         for (k2, q) in hb.near(geom.bbox(hh[0], hh[1])):
             if k2 <= k:
                 continue
+            if not (hh[4] & q[4]):
+                continue                                      # non-overlapping blind/buried drill spans
             d = poly_poly_dist(hh[0], hh[1], q[0], q[1])
             if hh[2] == q[2] and d < 0:
                 continue
@@ -1236,6 +1294,8 @@ def check_dfm(B, R, log):
         for p in pr:
             bk.add(geom.bbox(p[1], p[2]), p)
         for hh in holes:
+            if L not in hh[4]:
+                continue                                      # hole does not pass through layer L
             for q in bk.near(geom.bbox(hh[0], hh[1] + 0.3)):
                 if q[0] == hh[2] and q[0] > 0:
                     continue
@@ -1391,25 +1451,27 @@ def check_dfm(B, R, log):
         R.add('dfm', 'solder-mask dams between pads', 'INFO' if dams else 'PASS',
               f'{len(dams)} dams under {D["mask_dam"]} mm (gang openings)', f">= {D['mask_dam']} or deliberate gang opening",
               'SMD pads', 'M7 CT p.17-20', sorted(set(dams)))
-    # M8 via in pad
+    # M8 via in pad (laser microvias and exposed thermal pads are deliberate VIP)
     vip = []
     for v in B.vias:
+        is_uv = v.get('via_type') == 'microvia'
         for p in B.pads:
             if p['pad']['kind'] not in ('smd', 'conn') or p['layer'] not in v['layers']:
                 continue
             if float(geom.prim_dist(np.array(v['pos'][0]), np.array(v['pos'][1]), p['pts'], p['r'])) <= v['d'] / 2 - 1e-6:
-                ep = ph.parts.get(p['ref'], {}).get('ep') == p['num']
-                vip.append((ep, f"{p['ref']}.{p['num']} ({'thermal pad' if ep else B.net_name.get(p['net'], '')})"))
+                ep = is_uv or ph.parts.get(p['ref'], {}).get('ep') == p['num']
+                vip.append((ep, f"{p['ref']}.{p['num']} ({'microvia VIP' if is_uv else ('thermal pad' if ep else B.net_name.get(p['net'], ''))})"))
                 break
     n_sig = sum(1 for ep, _ in vip if not ep)
     R.add('dfm', 'vias in SMD pads', 'WARN' if n_sig else 'PASS',
-          f'{len(vip)} ({n_sig} outside thermal pads)', 'Type VII only, or thermal pads', 'all', 'M8 VIA p.15-17; DFM p.65',
-          sorted({s for ep, s in vip if not ep}))
-    # M8b via-to-pad wicking (25 Oct, owner): via copper >= via_pad_gap from every SMD pad, own net included
+          f'{len(vip)} ({n_sig} outside thermal/microvia pads)', 'Type VII / microvia, or thermal pads', 'all',
+          'M8 VIA p.15-17; DFM p.65', sorted({s for ep, s in vip if not ep}))
+    # M8b via-to-pad wicking (25 Oct, owner): non-microvia copper >= via_pad_gap from every SMD pad, own net included
     from .viapad import violations, gap_of
     gap = gap_of(B.d)
-    vv = [dict(pos=v['pos'], diameter=v['d'], layers=[L for L in v['layers'] if L in B.outer]) for v in B.vias]
-    wick = [x for x in violations(B.d, vv, gap) if not x[3]]
+    vv = [dict(pos=v['pos'], diameter=v['d'], layers=[L for L in v['layers'] if L in B.outer])
+          for v in B.vias]
+    wick = [x for x in violations(B.d, vv, gap) if not x[3] and B.vias[x[0]].get('via_type') != 'microvia']
     from .viapad import exempt as vp_exempt
     exm = [(x, vp_exempt(B.d, B.vias[x[0]]['pos'], x[2])) for x in wick]
     wick = [x for x, why in exm if why is None]

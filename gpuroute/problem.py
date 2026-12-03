@@ -1,8 +1,11 @@
-"""problem.json / solution.json access helpers: copper primitives per layer, nets, islands."""
+"""problem.json / solution.json access helpers: copper primitives per layer, nets, via spans, islands."""
 import json
 import os
 
 import numpy as np
+
+MAX_LAYERS = 24
+MAX_VIA_TYPES = 16
 
 
 class Problem:
@@ -16,14 +19,96 @@ class Problem:
             raise ValueError('not a gpuroute problem file')
         self.d = d
         self.layers = d['layers']
+        if len(self.layers) > MAX_LAYERS:
+            raise ValueError(f'gpuroute supports at most {MAX_LAYERS} copper layers (got {len(self.layers)})')
         self.layer_names = [l['name'] for l in self.layers]
+        self.layer_idx = {l['name']: i for i, l in enumerate(self.layers)}
         self.routable = [l['name'] for l in self.layers if l['routable']]
+        self.rl_phys = [self.layer_idx[L] for L in self.routable]
+        self.plane_phys_mask = sum(1 << i for i, l in enumerate(self.layers) if l['type'] == 'plane')
         self.nets = {n['id']: n for n in d['nets']}
         self.net_by_name = {n['name']: n for n in d['nets']}
         self.cmat = np.array(d['clearance']['matrix'], dtype=np.float64)
         # against pads (older problem files: one matrix for everything)
         self.cmat_pad = np.array(d['clearance'].get('matrix_pad', d['clearance']['matrix']), dtype=np.float64)
         self.rules = d['rules']
+        self.via_types = self._normalize_via_types(d.get('via_types'))
+        self.diff_pairs = list(d.get('diff_pairs') or [])
+        self.length_groups = list(d.get('length_groups') or [])
+
+    def span_bounds(self, span=None, layers=None):
+        """Return (l_lo, l_hi) inclusive physical copper layer indices for a via's span or layer list."""
+        nl = len(self.layer_names)
+        if nl == 0:
+            return 0, 0
+        if span and len(span) >= 2 and span[0] in self.layer_idx and span[-1] in self.layer_idx:
+            a, b = self.layer_idx[span[0]], self.layer_idx[span[-1]]
+            return (a, b) if a <= b else (b, a)
+        if layers:
+            idxs = [self.layer_idx[L] for L in layers if L in self.layer_idx]
+            if idxs:
+                return min(idxs), max(idxs)
+        return 0, nl - 1
+
+    def via_layers(self, via):
+        """List of physical copper layer names spanned by a via dict (from 'span' or 'layers')."""
+        lo, hi = self.span_bounds(via.get('span'), via.get('layers'))
+        return self.layer_names[lo:hi + 1]
+
+    def via_phys_mask(self, via):
+        lo, hi = self.span_bounds(via.get('span'), via.get('layers'))
+        return sum(1 << p for p in range(lo, hi + 1))
+
+    def _normalize_via_types(self, raw):
+        nl = len(self.layer_names)
+        if nl == 0:
+            return []
+        if not raw:
+            raw = [dict(name='through', kind='through', span=[self.layer_names[0], self.layer_names[-1]],
+                        diameter=None, drill=None, cost=1.0, allow_in_pad=False, allow_stacked=False)]
+        if len(raw) > MAX_VIA_TYPES:
+            raise ValueError(f'at most {MAX_VIA_TYPES} via_types supported (got {len(raw)})')
+        out = []
+        for idx, vt in enumerate(raw):
+            lo, hi = self.span_bounds(vt.get('span'), vt.get('layers'))
+            span = [self.layer_names[lo], self.layer_names[hi]]
+            layers = self.layer_names[lo:hi + 1]
+            phys_mask = sum(1 << p for p in range(lo, hi + 1))
+            rl_mask = sum(1 << li for li, p in enumerate(self.rl_phys) if lo <= p <= hi)
+            plane_mask = phys_mask & self.plane_phys_mask
+            kind = vt.get('kind')
+            if not kind:
+                if lo == 0 and hi == nl - 1:
+                    kind = 'through'
+                elif (hi - lo == 1) and (lo == 0 or hi == nl - 1):
+                    kind = 'microvia'
+                elif lo == 0 or hi == nl - 1:
+                    kind = 'blind'
+                else:
+                    kind = 'buried'
+            allow_in_pad = bool(vt['allow_in_pad']) if 'allow_in_pad' in vt else (kind == 'microvia')
+            allow_stacked = bool(vt.get('allow_stacked', False))
+            diam = float(vt['diameter']) if vt.get('diameter') is not None else None
+            drill = float(vt['drill']) if vt.get('drill') is not None else None
+            out.append(dict(
+                id=idx,
+                name=str(vt.get('name') or f'{kind}_{span[0]}_{span[1]}'),
+                kind=kind,
+                span=span,
+                l_lo=lo,
+                l_hi=hi,
+                layers=layers,
+                phys_mask=phys_mask,
+                rl_mask=rl_mask,
+                plane_mask=plane_mask,
+                diameter=diam,
+                drill=drill,
+                cost=float(vt.get('cost', 1.0)),
+                allow_in_pad=allow_in_pad,
+                allow_stacked=allow_stacked,
+                stagger_min=float(vt.get('stagger_min', 0.0)),
+            ))
+        return out
 
     def outline_bbox(self):
         if not self.d.get('outline'):
@@ -46,7 +131,7 @@ class Problem:
             if t['layer'] == layer:
                 out.append(dict(kind='track', net=t['net'], pts=[t['a'], t['b']], r=t['width'] / 2, src=k, lc=0.0))
         for k, v in enumerate(self.d['vias']):
-            if layer in v['layers']:
+            if layer in self.via_layers(v):
                 out.append(dict(kind='via', net=v['net'], pts=[v['pos']], r=v['diameter'] / 2, src=k, lc=0.0))
         for k, g in enumerate(self.d.get('graphics', [])):
             if g['layer'] == layer:
@@ -54,14 +139,21 @@ class Problem:
         return out
 
     def holes(self):
-        """All drilled holes: dict(net, pts, r, plated). Pads and fixed vias."""
+        """All drilled holes: dict(net, pts, r, plated, phys_mask, l_lo, l_hi, is_microvia). Pads and fixed vias."""
+        nl = len(self.layer_names)
+        full_mask = (1 << nl) - 1
         out = []
         for p in self.d['pads']:
             if p['hole']:
                 out.append(dict(net=p['net'], pts=p['hole']['pts'], r=p['hole']['r'], plated=p['plated'],
-                                lc=p['local_clearance'], kind='npth' if p['kind'] == 'npth' else 'pth'))
+                                lc=p['local_clearance'], kind='npth' if p['kind'] == 'npth' else 'pth',
+                                phys_mask=full_mask, l_lo=0, l_hi=max(0, nl - 1), is_microvia=False))
         for v in self.d['vias']:
-            out.append(dict(net=v['net'], pts=[v['pos']], r=v['drill'] / 2, plated=True, lc=0.0, kind='via'))
+            lo, hi = self.span_bounds(v.get('span'), v.get('layers'))
+            pm = sum(1 << i for i in range(lo, hi + 1))
+            is_uv = v.get('via_type') == 'microvia'
+            out.append(dict(net=v['net'], pts=[v['pos']], r=v['drill'] / 2, plated=True, lc=0.0, kind='via',
+                            phys_mask=pm, l_lo=lo, l_hi=hi, is_microvia=is_uv))
         return out
 
 

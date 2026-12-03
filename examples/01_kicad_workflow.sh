@@ -36,12 +36,15 @@ python3 -m gpuroute.route "$OUT/problem.json" "$OUT/solution.json" \
     --param pref=-,v \
     --param wrong_way=1.3 \
     --param diag_cost=1.6 \
+    --param pour_penalty=3.0 \
     --param via_cost=2.0 \
     --param b45=0.8 \
     --param b90=2.0 \
     --param bexit=0.8 \
     --param polish=1 \
     --param polish_passes=3 \
+    --param polish_via_cost=10 \
+    --param polish_wchange=1.0 \
     --param clean=1 \
     --param bus_space=1 \
     --param pour_guard=1
