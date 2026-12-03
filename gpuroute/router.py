@@ -72,10 +72,11 @@ class Params:
     b45 = 0.5            # mm-equivalent cost of a 45-degree turn
     b90 = 1.5            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
     bexit = 0.5          # diagonal first step out of a pad / via, or diagonal entry into a target
-    via_head = 0         # 25 Oct (hand routing): the heading carries through a via in the direction-aware search, so
-                         # the step after it pays its turn from the arriving direction: no via hairpins (0 = free exit)
+    via_head = 1         # heading carries through mid-air vias (prefer 45-deg chamfers over 90-deg turns; 0 = free exit)
+    pth_as_via = 1       # same-net PTH pad barrels act as 0-cost layer-transition portals (no extra via emitted)
+    no_neck_first = 1    # polish: prefer full-width route with 0 neck-down whenever all islands allow nominal width
     polish_margin = 3.0  # mm around the net's islands (no full-board fallback in the polish)
-    polish_via_cost = -1.0   # polish: via cost (-1 = via_cost); higher = via minimisation (M7)
+    polish_via_cost = -1.0   # polish: via cost (-1 = max(via_cost, 6.0)); higher = via minimisation (M7)
     polish_wchange = -1.0    # polish: width-change cost (-1 = max(wchange, 2.5, 3*b45)); higher = fewer neck-downs
     widen_necks = 1          # post-polish: widen or nudge necked-down runs back to nominal width when space exists
     pad_center = 1           # 1: center-anchor PTH pads during polish & snap ends to center; 2: PTH + SMD <= 4 mm
@@ -352,7 +353,8 @@ class Router:
 
     def factor(self):
         M = self.m
-        return np.array([1.0 if s % M.NV == 0 else self.p.neck_factor for s in range(M.nr * M.NV)] + [1.0],
+        nf = 1e4 if getattr(self, '_force_full_width', False) else self.p.neck_factor
+        return np.array([1.0 if s % M.NV == 0 else nf for s in range(M.nr * M.NV)] + [1.0],
                         np.float32)
 
     def dirf(self):
@@ -372,6 +374,65 @@ class Router:
         return out
 
     # ------------------------------------------------------------------ geometry
+    def pth_portal_cells(self, net):
+        """Frozenset of flat grid cells (jc * nx + ic) at the centers of same-net plated through-hole pads that are
+        legal on >= 2 routable layers, allowing 0-cost layer transitions through the PTH barrel (no extra via)."""
+        if not hasattr(self, '_pth_portals'):
+            self._pth_portals = {}
+        hit = self._pth_portals.get(net)
+        if hit is not None:
+            return hit
+        M, G, P = self.m, self.m.grid, self.m.prob
+        if M.nr < 2:
+            out = frozenset()
+            self._pth_portals[net] = out
+            return out
+        rl_set = set(M.rl)
+        rcs = M.net_rcs[net]
+        cells = set()
+        for pad in P.d['pads']:
+            if pad['net'] != net or not (pad.get('plated') or pad.get('kind') == 'pth'):
+                continue
+            if sum(1 for L in pad['layers'] if L in rl_set) < 2:
+                continue
+            ic, jc = G.ij(*pad['pos'])
+            if not (0 <= ic < G.nx and 0 <= jc < G.ny):
+                continue
+            ok_layers = sum(1 for li in range(M.nr)
+                            if any(M.own_trk[rcs[v], li, jc, ic] in (-1, net) for v in range(M.NV)))
+            if ok_layers >= 2:
+                cells.add(jc * G.nx + ic)
+        out = frozenset(cells)
+        self._pth_portals[net] = out
+        return out
+
+    def _is_pth_portal(self, net, c):
+        return bool(self.p.pth_as_via and c in self.pth_portal_cells(net))
+
+    def apply_pth_portals(self, net, roi, vb):
+        """Stamp byte 255 (0-cost PTH layer-transition portal) onto `vb` at same-net PTH centers inside `roi`."""
+        if not self.p.pth_as_via or self.m.nr < 2:
+            return vb
+        cells = self.pth_portal_cells(net)
+        if not cells:
+            return vb
+        G = self.m.grid
+        i0, j0, i1, j1 = roi
+        pts = [(c % G.nx - i0, c // G.nx - j0) for c in cells
+               if i0 <= c % G.nx < i1 and j0 <= c // G.nx < j1]
+        if not pts:
+            return vb
+        if vb is None:
+            vb = np.zeros((j1 - j0, i1 - i0), np.uint8)
+        else:
+            vb = np.array(vb, np.uint8, copy=True)
+        for dx, dy in pts:
+            if vb.ndim == 3:
+                vb[:, dy, dx] = 255
+            else:
+                vb[dy, dx] = 255
+        return vb
+
     def _is_pour_entry(self, net, s, prev_s, c):
         M = self.m
         plane = M.nr * M.NV
@@ -414,7 +475,8 @@ class Router:
             else:
                 flush()
                 pour_in = self._is_pour_entry(net, s, prev_s, c)
-                if not pour_in and (s == plane or prev_s == plane or (s // M.NV) != (prev_s // M.NV)):
+                pth_in = self._is_pth_portal(net, c)
+                if not pour_in and not pth_in and (s == plane or prev_s == plane or (s // M.NV) != (prev_s // M.NV)):
                     if s == plane:
                         vt = self.pick_via_type(net, c, prev_s // M.NV, plane_entry=True)
                     elif prev_s == plane:
@@ -582,8 +644,8 @@ class Router:
         return far
 
     def far_units(self):
-        """via_far_cost in the via_block surcharge's 0.5 mm units (2 .. 254)."""
-        return int(min(254, max(1, round(self.p.via_far_cost / 0.5))))
+        """via_far_cost in the via_block surcharge's 0.5 mm units (1 .. 253, keeping 255 reserved for PTH portals)."""
+        return int(min(253, max(1, round(self.p.via_far_cost / 0.5))))
 
     def vblock(self, roi, cells):
         if len(cells) == 0:
@@ -658,14 +720,28 @@ class Router:
         self._decap[net] = out
         return out
 
+    def _filter_full_width(self, arr):
+        M, N = self.m, self.N
+        if M.NV <= 1 or not len(arr):
+            return arr
+        s = arr // N
+        keep = (s >= M.nr * M.NV) | ((s % M.NV) == 0)
+        return arr[keep]
+
     def _tree_connect(self, net, src, tgt, tboxes, vias, rois, pres, pm):
         """One tree-growth search (generator: yields the job(s), returns the path, empty if none)."""
         pol = self.polishing
+        if getattr(self, '_force_full_width', False):
+            src = self._filter_full_width(src)
+            tgt = self._filter_full_width(tgt)
+            if not len(src) or not len(tgt):
+                return np.zeros(0, np.int64)
         path = np.zeros(0, np.int64)
         for roi in rois:
             vb = self.vblock(roi, self.via_block_cells(net, vias))
             if (pol and getattr(self, '_near_pass', False)) or (not pol and self.p.via_near_route):
                 vb = self.near_vblock(net, roi, vb)
+            vb = self.apply_pth_portals(net, roi, vb)
             job = Job(net, roi, src, tgt, False, vb, pres)
             job.tboxes = tboxes
             if pol:
@@ -692,7 +768,10 @@ class Router:
         pol = self.polishing
         if pol:
             pm = dict(self.fixed_masks(net))
-            rois = (self.roi(np.concatenate([allc, self._polish_old.get(net, allc)]), self.p.polish_margin),)
+            if getattr(self, '_force_full_width', False):
+                rois = (self.roi(np.concatenate([allc, self._polish_old.get(net, allc)]), max(self.p.polish_margin, 16.0)),)
+            else:
+                rois = (self.roi(np.concatenate([allc, self._polish_old.get(net, allc)]), self.p.polish_margin),)
         else:
             pm = None
             rois = (bbox_roi, self.full_roi())
@@ -790,8 +869,13 @@ class Router:
             if not rd:
                 continue
             tarr = np.array(tree, np.int64)
+            if getattr(self, '_force_full_width', False):
+                tarr = self._filter_full_width(tarr)
             vbc = self.via_block_cells(net, vias)
-            js = [Job(net, rois[k], att[k], tarr, True, self.vblock(rois[k], vbc), pres, tag=k) for k in rd]
+            js = [Job(net, rois[k],
+                      self._filter_full_width(att[k]) if getattr(self, '_force_full_width', False) else att[k],
+                      tarr, True, self.apply_pth_portals(net, rois[k], self.vblock(rois[k], vbc)), pres, tag=k)
+                  for k in rd]
             if pol:
                 for j in js:
                     self.pol_job_masks(j, pm)
@@ -816,9 +900,13 @@ class Router:
             ok = False
             for margin, padr in (((5.0, True), (5.0, False)) if pol else ((5.0, True), (None, True))):
                 roi = self.roi(att[k], margin) if margin else self.full_roi()
-                vb = self.vblock(roi, self.via_block_cells(net, vias))
+                vb = self.apply_pth_portals(net, roi, self.vblock(roi, self.via_block_cells(net, vias)))
                 tarr = np.array(tree, np.int64)
-                job = Job(net, roi, att[k], tarr, True, vb, pres, tag=k)
+                src_k = att[k]
+                if getattr(self, '_force_full_width', False):
+                    tarr = self._filter_full_width(tarr)
+                    src_k = self._filter_full_width(src_k)
+                job = Job(net, roi, src_k, tarr, True, vb, pres, tag=k)
                 if pol:
                     self.pol_job_masks(job, pm, pad=padr)
                 jobs = yield [job]
@@ -955,7 +1043,7 @@ class Router:
             k = np.nonzero((c_arr[1:] == c_arr[:-1]) & (li[1:] != li[:-1]))[0] + 1
             for i in k.tolist():
                 sa, sb, c = int(s_arr[i - 1]), int(s_arr[i]), int(c_arr[i])
-                if self._is_pour_entry(net, sb, sa, c):
+                if self._is_pour_entry(net, sb, sa, c) or self._is_pth_portal(net, c):
                     continue
                 if sb == plane:
                     vt = self.pick_via_type(net, c, sa // M.NV, plane_entry=True)
@@ -982,7 +1070,7 @@ class Router:
             k = np.nonzero((c_arr[1:] == c_arr[:-1]) & ((s_arr[1:] // M.NV) != (s_arr[:-1] // M.NV)))[0] + 1
             for i in k.tolist():
                 sa, sb, c = int(s_arr[i - 1]), int(s_arr[i]), int(c_arr[i])
-                if self._is_pour_entry(net, sb, sa, c):
+                if self._is_pour_entry(net, sb, sa, c) or self._is_pth_portal(net, c):
                     continue
                 if sb == plane:
                     vt = self.pick_via_type(net, c, sa // M.NV, plane_entry=True)
@@ -1236,6 +1324,12 @@ class Router:
                 nb_, nm_ = space_buses(self, nets, gap_mm=p.bus_max_gap_mm)
                 self.stats['bus_spaced'], self.stats['bus_moves'] = nb_, nm_
                 self.log(f'bus spacing: {nb_} buses evened, {nm_} pieces moved, {time.perf_counter() - t1:.1f} s')
+            if p.clean or p.pad_center:
+                from .optimize import center_smd_jumpers
+                nj_c = center_smd_jumpers(self, nets)
+                self.stats['smd_jumpers_centered'] = nj_c
+                if nj_c:
+                    self.log(f'SMD jumper centering: {nj_c} pad-to-pad jumpers centered')
             if p.pad_center:
                 nc_p = self.center_all_pad_ends(nets)
                 self.stats['pad_ends_centered'] = nc_p
@@ -2525,15 +2619,43 @@ class Router:
         return bool(self.p.keep_matched and self.m.prob.nets[net].get('matched'))
 
     def pol_via_cost(self):
-        """Via cost of the polish search and its acceptance metric (polish_via_cost, default via_cost): raising it
-        makes the polish trade track length for fewer vias (via minimisation)."""
-        return self.p.polish_via_cost if self.p.polish_via_cost >= 0 else self.p.via_cost
+        """Via cost of the polish search and its acceptance metric (polish_via_cost; -1 = max(via_cost, 3.0)):
+        discourages unnecessary vias next to same-net PTH pads or short layer hops."""
+        if self.p.polish_via_cost >= 0:
+            return self.p.polish_via_cost
+        return max(self.p.via_cost, 3.0)
 
     def pol_wchange(self):
         """Width-change cost in the polish (polish_wchange; -1 = strong default hysteresis against gratuitous neck-downs)."""
+        if getattr(self, '_force_full_width', False):
+            return 1e5
         if self.p.polish_wchange >= 0:
             return self.p.polish_wchange
         return max(self.p.wchange, 2.5, 3.0 * self.p.b45)
+
+    def net_necked_mm(self, net):
+        """Total track length (mm) of `net` currently routed below nominal width."""
+        M = self.m
+        if M.NV <= 1:
+            return 0.0
+        nom_w = M.rcs[M.net_rcs[net][0]][1]
+        segs, _ = self.net_geometry(net)
+        return sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, w) in segs if w < nom_w - 1e-6)
+
+    def can_route_full_width(self, net):
+        """True if every attachable island of `net` has at least one legal full-width (v == 0) attach cell."""
+        M, N = self.m, self.N
+        if M.NV <= 1:
+            return True
+        plane = M.nr * M.NV
+        for a in M.attach[net]:
+            arr = np.asarray(a, np.int64)
+            if not len(arr):
+                continue
+            s = arr // N
+            if not ((s >= plane) | ((s % M.NV) == 0)).any():
+                return False
+        return True
 
     def polish_metric(self, net):
         """The polish search's cost of the net's current routes (length x factors + bends + exits + vias)."""
@@ -2593,6 +2715,10 @@ class Router:
                     head = k
                 elif sa < plane and sb < plane and sa // M.NV == sb // M.NV:
                     tot += self.pol_wchange()
+                elif self._is_pth_portal(net, cb):
+                    if sa < plane and sb < plane and (sa % M.NV) != (sb % M.NV):
+                        tot += self.pol_wchange()
+                    head = None
                 else:
                     tot += self.pol_via_cost()
                     if near is not None and not near.reshape(-1)[cb]:
@@ -2623,9 +2749,11 @@ class Router:
                     continue                    # length-matched / coupled: keep its negotiated length
                 old_routes, old_unr = list(self.routes[net]), self.unrouted.get(net)
                 old_cost = self.polish_metric(net)
+                old_neck = self.net_necked_mm(net) if (self.p.no_neck_first and self.m.NV > 1) else 0.0
                 cells = [r % self.N for r in old_routes if len(r)]
                 self._polish_old[net] = np.concatenate(cells) if cells else np.zeros(0, np.int64)
                 passes = (self.p.via_near_mm > 0 and net not in self.m.plane_site,)
+                new_cost = old_cost
                 for near_pass in passes:
                     self._near_pass = near_pass
                     try:
@@ -2633,7 +2761,9 @@ class Router:
                     finally:
                         self._near_pass = False
                     new_cost = self.polish_metric(net)
+                    new_neck = self.net_necked_mm(net) if (self.p.no_neck_first and self.m.NV > 1) else 0.0
                     why = ('conflict' if self.conflicts_near(net) else 'unrouted' if self.unrouted.get(net) != old_unr
+                           else 'necked' if (self.p.no_neck_first and old_neck < 1e-6 and new_neck > 1e-6)
                            else 'dearer' if new_cost > old_cost + 1e-6 else 'guard' if not self.pour_ok() else None)
                     if why:
                         self.stats[f'polish_reject_{why}' + ('_near' if near_pass else '')] += 1
@@ -2646,7 +2776,33 @@ class Router:
                         if near_pass:
                             self.stats['polish_near_kept'] += 1
                         break
-                if new_cost < old_cost - 1e-6:
+                # Full-width-first trial: if this net still has necked-down segments but every island allows
+                # nominal width, try routing full-width only (wider ROI) and prefer it over any necked route.
+                fw_kept = False
+                if self.p.no_neck_first and self.m.NV > 1 and self.net_necked_mm(net) > 1e-6 \
+                        and self.can_route_full_width(net):
+                    cur_routes, cur_unr = list(self.routes[net]), self.unrouted.get(net)
+                    cur_segs, _ = self.net_geometry(net)
+                    cur_len = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in cur_segs)
+                    self._force_full_width = True
+                    try:
+                        self.route_batch([net], 0.0)
+                    finally:
+                        self._force_full_width = False
+                    fw_segs, _ = self.net_geometry(net)
+                    fw_len = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in fw_segs)
+                    fw_ok = (not self.conflicts_near(net) and self.unrouted.get(net) == cur_unr
+                             and self.net_necked_mm(net) < 1e-6 and fw_len <= cur_len + 60.0 and self.pour_ok())
+                    if fw_ok:
+                        self.stats['polish_full_width_kept'] += 1
+                        new_cost = self.polish_metric(net)
+                        fw_kept = True
+                    else:
+                        self.stamp(net, -1)
+                        self.routes[net] = cur_routes
+                        self._set_unrouted(net, cur_unr or [])
+                        self.stamp(net, +1)
+                if fw_kept or new_cost < old_cost - 1e-6:
                     better += 1
                 c0 += old_cost
                 c1 += new_cost

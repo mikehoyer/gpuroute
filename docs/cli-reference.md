@@ -163,15 +163,17 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `pref` | `-` | Preferred direction per routable layer: comma-separated `h`, `v`, or `-` (e.g. `-,v` or `h,v,h,v`) |
 | `wrong_way` | `1.0` | Step cost multiplier perpendicular to a layer's preferred direction |
 | `diag_cost` | `1.0` | Step cost multiplier for 45&deg; diagonal steps |
-| `via_cost` | `1.5` | Via penalty in mm of track equivalent |
+| `via_cost` | `1.5` | Via penalty in mm of track equivalent (polish defaults to `max(via_cost, 3.0)`) |
+| `pth_as_via` | `1` | Allow same-net PTH pad barrels to act as 0-cost layer-transition portals without emitting extra vias |
 | `microvia_cost` | `0.85` | Cost multiplier for laser microvias (when `via_types` defines microvias) |
 | `blind_via_cost` | `1.0` | Cost multiplier for mechanical blind vias |
 | `buried_via_cost` | `1.1` | Cost multiplier for buried core vias |
 | `allow_stacked_microvias` | `0` | Allow stacking microvias directly on top of adjacent microvia spans (`0` = staggered only) |
 | `wchange` | `1.0` | Width-change (neck-down) transition penalty (mm equivalent; polish defaults to `max(wchange, 2.5, 3*b45)`) |
 | `neck_factor` | `3.0` | Step cost multiplier on necked-down cells |
+| `no_neck_first` | `1` | During polish, prefer full-width routes with 0 neck-down whenever every island allows nominal width |
 | `widen_necks` | `1` | Post-polish pass that restores necked-down runs to full nominal width (in place or via 45&deg; lateral nudge) |
-| `pad_center` | `1` | Center-anchor PTH/pad terminals during polish and snap pad track ends to pad centers |
+| `pad_center` | `1` | Center-anchor PTH/pad terminals during polish, center SMD pad-to-pad jumpers, and snap pad ends to pad centers |
 
 ### Differential Pairs &amp; Serpentine Length Tuning
 
@@ -190,10 +192,10 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | `b45` | `0.5` | Penalty for a 45&deg; bend (mm equivalent) |
 | `b90` | `1.5` | Penalty for a 90&deg; bend (larger than `2 * b45` encourages chamfered corners) |
 | `bexit` | `0.5` | Penalty for diagonal pad/via exit or entry |
-| `via_head` | `0` | Carry trace heading through vias so post-via turns pay bend cost (prevents via hairpins) |
+| `via_head` | `1` | Carry trace heading through mid-air vias so post-via turns prefer 45&deg; chamfers over 90&deg; turns (PTH portals reset heading) |
 | `pad_axis` | `0` | Enforce straight centre-line approach (`pad_approach` mm) on non-round pads |
 | `polish_margin` | `3.0` | ROI padding around each net during polish (mm) |
-| `polish_via_cost` | `-1.0` | Override `via_cost` during polish (`-1` = inherit `via_cost`) |
+| `polish_via_cost` | `-1.0` | Override `via_cost` during polish (`-1` = `max(via_cost, 3.0)`) |
 | `via_near_mm` | `0.0` | Prefer vias within this distance of fixed copper (`via_far_cost`, `via_near_route`) |
 
 ### Post-Route Cleanup, Repathing &amp; Bus Spacing

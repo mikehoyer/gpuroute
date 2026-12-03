@@ -413,15 +413,15 @@ def clean(router, nets, jog_mm=0.5, chamfer_mm=0.25, stair_mm=0.15):
     chamfered, staircases straightened)."""
     C = Cleaner(router)
     g = router.m.grid.g
-    cm = int(round(chamfer_mm / g))
     tj = tc = ts = 0
     for net in nets:
         if router.frozen(net):
             continue
-        # Jog and stair limits scale with the net's pitch (track width + clearance): a lateral offset below 2 pitches
-        # on a run that could be straight is a wiggle, not a lane change.
+        # Jog, stair, and chamfer limits scale with the net's pitch (track width + clearance): a lateral offset below
+        # 2 pitches on a run that could be straight is a wiggle, and wider traces get proportional 45-degree chamfers.
         pitch = pitch_of(router, net)
         jc = int(round(max(jog_mm, 2 * pitch * (jog_mm > 0)) / g))
+        cm = int(round(max(chamfer_mm, min(0.8, 1.0 * pitch)) / g)) if chamfer_mm > 0 else 0
         sc = int(round(max(stair_mm, 2 * pitch * (stair_mm > 0)) / g))
         a, b, c = C.clean_net(net, jc, cm, sc)
         tj += a
@@ -972,3 +972,134 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
             moved += best[3]
     router.log(f'bus spacing: {dict(C.why)}')
     return spaced, moved
+
+
+def center_smd_jumpers(router, nets):
+    """Post-polish pass: center short direct orthogonal jumpers between two adjacent same-net SMD pads onto the
+    vertical/horizontal midpoint of the two pads' overlapping span (reverted per edit on any conflict or pour split)."""
+    from . import geom
+    C = Cleaner(router)
+    R, M, G, N, nx = router, router.m, router.m.grid, router.N, router.m.grid.nx
+    P = M.prob
+    plane = M.nr * M.NV
+    centered = 0
+    for net in nets:
+        if R.frozen(net) or not R.routes[net]:
+            continue
+        pth_refs = {(pd['ref'] + '.' + pd['num']) for pd in P.d['pads']
+                    if pd['net'] == net and (pd.get('plated') or pd.get('kind') == 'pth')}
+        pads_by_li = {}
+        cell_to_pad = {}
+        for isl in M.net_islands[net]:
+            for idx in isl['items']:
+                it = M.items[idx]
+                if it['kind'] != 'pad' or it['layer'] not in M.rl:
+                    continue
+                if it.get('ref', '') in pth_refs:
+                    continue
+                li = M.rl.index(it['layer'])
+                x0, y0, x1, y1 = geom.bbox(it['pts'], it['r'])
+                cx, cy = it['pos'] if it.get('pos') else ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+                ic, jc = G.ij(cx, cy)
+                i0, j0, i1, j1 = G.window(x0, y0, x1, y1)
+                X, Y = G.coords(i0, j0, i1, j1)
+                jj, ii = np.nonzero(geom.prim_dist(X, Y, it['pts'], it['r']) <= 0.0)
+                pcells = {int(b + j0) * nx + int(a + i0) for a, b in zip(ii, jj)}
+                if not pcells:
+                    continue
+                rec = dict(id=idx, li=li, bbox=(x0, y0, x1, y1), ic=ic, jc=jc, cells=pcells)
+                pads_by_li.setdefault(li, []).append(rec)
+                for c in pcells:
+                    cell_to_pad[(li, c)] = rec
+        if not any(len(v) >= 2 for v in pads_by_li.values()):
+            continue
+        for pi in range(len(R.routes[net])):
+            p = np.asarray(R.routes[net][pi], np.int64).tolist()
+            if len(p) < 2:
+                continue
+            runs = C.runs(p)
+            if len(runs) != 1 or runs[0][1] != 0 or runs[0][2] != len(p) - 1:
+                continue
+            s = runs[0][0]
+            if s >= plane:
+                continue
+            li = s // M.NV
+            cells = [c % N for c in p]
+            P_pcs = pieces(cells, nx)
+            if len(P_pcs) != 1:
+                continue
+            k, _, _ = P_pcs[0]
+            if k not in (0, 1, 2, 3):
+                continue
+            Pa = cell_to_pad.get((li, cells[0]))
+            Pb = cell_to_pad.get((li, cells[-1]))
+            if Pa is None or Pb is None or Pa['id'] == Pb['id']:
+                continue
+            # Ensure no other path branches off an interior non-pad cell of this jumper
+            other_cells = set()
+            for pj, op in enumerate(R.routes[net]):
+                if pj == pi:
+                    continue
+                oa = np.asarray(op, np.int64)
+                os_ = oa // N
+                sel = (os_ < plane) & ((os_ // M.NV) == li)
+                other_cells.update((oa[sel] % N).tolist())
+            shared = set(cells) & other_cells
+            if any(c not in Pa['cells'] and c not in Pb['cells'] for c in shared):
+                continue
+            if k in (0, 1):                                   # horizontal jumper
+                y_lo = max(Pa['bbox'][1], Pb['bbox'][1])
+                y_hi = min(Pa['bbox'][3], Pb['bbox'][3])
+                if y_hi - y_lo < 0.05:
+                    continue
+                jc_mid = G.ij(0.5 * (Pa['bbox'][0] + Pb['bbox'][2]), 0.5 * (y_lo + y_hi))[1]
+                if cells[0] // nx == jc_mid:
+                    continue
+                a_cols = sorted(c % nx for c in Pa['cells'] if c // nx == jc_mid)
+                b_cols = sorted(c % nx for c in Pb['cells'] if c // nx == jc_mid)
+                if not a_cols or not b_cols:
+                    continue
+                ia = Pa['ic'] if Pa['ic'] in a_cols else a_cols[len(a_cols) // 2]
+                ib = Pb['ic'] if Pb['ic'] in b_cols else b_cols[len(b_cols) // 2]
+                if ia == ib:
+                    continue
+                step = 1 if ib > ia else -1
+                new_cells = [jc_mid * nx + i for i in range(ia, ib + step, step)]
+            else:                                             # vertical jumper
+                x_lo = max(Pa['bbox'][0], Pb['bbox'][0])
+                x_hi = min(Pa['bbox'][2], Pb['bbox'][2])
+                if x_hi - x_lo < 0.05:
+                    continue
+                ic_mid = G.ij(0.5 * (x_lo + x_hi), 0.5 * (Pa['bbox'][1] + Pb['bbox'][3]))[0]
+                if cells[0] % nx == ic_mid:
+                    continue
+                a_rows = sorted(c // nx for c in Pa['cells'] if c % nx == ic_mid)
+                b_rows = sorted(c // nx for c in Pb['cells'] if c % nx == ic_mid)
+                if not a_rows or not b_rows:
+                    continue
+                ja = Pa['jc'] if Pa['jc'] in a_rows else a_rows[len(a_rows) // 2]
+                jb = Pb['jc'] if Pb['jc'] in b_rows else b_rows[len(b_rows) // 2]
+                if ja == jb:
+                    continue
+                step = 1 if jb > ja else -1
+                new_cells = [j * nx + ic_mid for j in range(ja, jb + step, step)]
+            # Do not accidentally touch a third same-net pad along the centered segment
+            if any((cell_to_pad.get((li, c)) is not None and
+                    cell_to_pad[(li, c)]['id'] not in (Pa['id'], Pb['id'])) for c in new_cells):
+                continue
+            old_routes = list(R.routes[net])
+            R.stamp(net, -1)
+            if not C.legal(net, s, new_cells):
+                R.stamp(net, +1)
+                continue
+            new_routes = list(old_routes)
+            new_routes[pi] = np.array([s * N + c for c in new_cells], np.int64)
+            R.routes[net] = new_routes
+            R.stamp(net, +1)
+            if R.conflicts_near(net) or not R.pour_ok():
+                R.stamp(net, -1)
+                R.routes[net] = old_routes
+                R.stamp(net, +1)
+                continue
+            centered += 1
+    return centered

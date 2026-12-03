@@ -519,6 +519,7 @@ def _try_group_neg_local(R, group, box, short_mm, hop_mm, st, movable, margin_mm
                     if vb is None:
                         vb = np.zeros((roi[3] - roi[1], roi[2] - roi[0]), np.uint8)
                     vb[ban_cells[:, 0], ban_cells[:, 1]] = 1          # no via on a hairpin / hop via (and round it)
+                vb = R.apply_pth_portals(n, roi, vb)
                 job = Job(n, roi, np.array([p[a]], np.int64), np.array([p[b]], np.int64), False, vb, pres)
                 job.tboxes = np.array([R.cell_box([p[b]])], np.int32)
                 if ri > 0 and rngs[ri - 1][1] == a and (pi, ri - 1) in subs[n]:

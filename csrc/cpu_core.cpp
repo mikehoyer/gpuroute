@@ -962,8 +962,8 @@ struct Cmp { bool operator()(const Node& a, const Node& b) const { return a.d > 
 
 static inline bool legal_own(int32_t o, int net) { return o == -1 || o == net; }
 
-// via_block byte b (both searches): 0 free, 1 no via, b >= 2 via allowed at + (b - 1) * 0.5 mm
-static inline float via_surcharge(uint8_t b) { return b >= 2 ? 0.5f * (float)(b - 1) : 0.f; }
+// via_block byte b (both searches): 0 free, 1 no via, 2..254 via allowed at + (b - 1) * 0.5 mm, 255 same-net PTH portal (0-cost layer change)
+static inline float via_surcharge(uint8_t b) { return (b >= 2 && b < 255) ? 0.5f * (float)(b - 1) : 0.f; }
 
 // Multi-source / multi-target A* inside the ROI [i0,i1) x [j0,j1) on ns state layers and nvt via types.
 // plane_site: uint32 bitmask per cell (bit p = physical copper layer p has plane/pour for this net).
@@ -1059,15 +1059,19 @@ int gr_search(int nx, int ny, int ns, int nvt,
                 if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)l; push(nd_ + hxy(ni + i0, nj + j0), (int32_t)nl); }
             }
         }
-        // layer / width transitions at the same cell (per-via-type costs)
+        // layer / width transitions at the same cell (per-via-type costs; via_block == 255 is a 0-cost PTH portal)
+        const bool pth_portal = (via_block && vblock_nvt > 0 && via_block[r] == 255);
+        const int nv = (nrot >= 2 && state_layer[0] == state_layer[1]) ? 2 : 1;
         float vc[16];
-        for (int vt = 0; vt < nvt; ++vt) {
-            const uint8_t vbb = (via_block && vblock_nvt > 0)
-                                    ? via_block[(vblock_nvt > 1 ? (int64_t)vt * lplane : 0) + r] : 0;
-            bool ok = legal_own(own_via_vt[vt][gx], net) && vbb != 1;
-            if (!ok) { vc[vt] = INFINITY; continue; }
-            int cv = cnt_via_vt[vt][gx] - (own_sub ? own_sub[(nrot + vt) * lplane + r] : 0);
-            vc[vt] = vt_cost[vt] * (1.f + hist_via_vt[vt][gx]) * (1.f + pres * (float)cv) + via_surcharge(vbb);
+        if (!pth_portal) {
+            for (int vt = 0; vt < nvt; ++vt) {
+                const uint8_t vbb = (via_block && vblock_nvt > 0)
+                                        ? via_block[(vblock_nvt > 1 ? (int64_t)vt * lplane : 0) + r] : 0;
+                bool ok = legal_own(own_via_vt[vt][gx], net) && vbb != 1;
+                if (!ok) { vc[vt] = INFINITY; continue; }
+                int cv = cnt_via_vt[vt][gx] - (own_sub ? own_sub[(nrot + vt) * lplane + r] : 0);
+                vc[vt] = vt_cost[vt] * (1.f + hist_via_vt[vt][gx]) * (1.f + pres * (float)cv) + via_surcharge(vbb);
+            }
         }
         const int ls = state_layer[s];
         const uint32_t ls_bit = ls >= 0 ? (1u << ls) : 0u;
@@ -1080,11 +1084,15 @@ int gr_search(int nx, int ny, int ns, int nvt,
                 const uint32_t ps = plane_site[gx];
                 if ((ps >> state_phys[s]) & 1u) {
                     c = wchange;                                       // a pour on this layer: track ends in it
-                } else {
+                } else if (pth_portal && ps != 0u) {
+                    c = 0.f;                                           // PTH barrel already spans all copper layers
+                } else if (!pth_portal) {
                     for (int vt = 0; vt < nvt; ++vt) {
                         if (vc[vt] < c && (vt_rl_mask[vt] & ls_bit) && (ps & vt_plane_mask[vt])) c = vc[vt];
                     }
                     if (c == INFINITY) continue;
+                } else {
+                    continue;
                 }
             } else if (is_plane) {
                 continue;                                              // the plane is a terminal
@@ -1092,6 +1100,8 @@ int gr_search(int nx, int ny, int ns, int nvt,
                 if (!legal_own(own[t][gx], net)) continue;
                 if (state_layer[t] == ls) {
                     c = wchange;
+                } else if (pth_portal) {
+                    c = ((s % nv) != (t % nv)) ? wchange : 0.f;
                 } else {
                     const uint32_t need = ls_bit | (1u << state_layer[t]);
                     for (int vt = 0; vt < nvt; ++vt) {
@@ -1237,13 +1247,17 @@ int gr_search_dir(int nx, int ny, int ns, int nvt,
                 if (nd_ < stn.d) { stn.d = nd_; stn.par = (int32_t)L; push(nd_ + hxy(ni + i0, nj + j0), (int32_t)NL); }
             }
         }
+        const bool pth_portal = (via_block && vblock_nvt > 0 && via_block[r] == 255);
+        const int nv = (ns >= 2 && state_layer[0] >= 0 && state_layer[0] == state_layer[1]) ? 2 : 1;
         float vc[16];
-        for (int vt = 0; vt < nvt; ++vt) {
-            const uint8_t vbb = (via_block && vblock_nvt > 0)
-                                    ? via_block[(vblock_nvt > 1 ? (int64_t)vt * lplane : 0) + r] : 0;
-            const int cvn = cnt_via_vt[vt][gx];
-            bool ok = legal_own(own_via_vt[vt][gx], net) && (cvn <= 0 || pres > 0) && vbb != 1;
-            vc[vt] = ok ? vt_cost[vt] * (cvn > 0 ? 1.f + pres * (float)cvn : 1.f) + via_surcharge(vbb) : INFINITY;
+        if (!pth_portal) {
+            for (int vt = 0; vt < nvt; ++vt) {
+                const uint8_t vbb = (via_block && vblock_nvt > 0)
+                                        ? via_block[(vblock_nvt > 1 ? (int64_t)vt * lplane : 0) + r] : 0;
+                const int cvn = cnt_via_vt[vt][gx];
+                bool ok = legal_own(own_via_vt[vt][gx], net) && (cvn <= 0 || pres > 0) && vbb != 1;
+                vc[vt] = ok ? vt_cost[vt] * (cvn > 0 ? 1.f + pres * (float)cvn : 1.f) + via_surcharge(vbb) : INFINITY;
+            }
         }
         const int ls = state_layer[s];
         const uint32_t ls_bit = ls >= 0 ? (1u << ls) : 0u;
@@ -1256,11 +1270,15 @@ int gr_search_dir(int nx, int ny, int ns, int nvt,
                 const uint32_t ps = plane_site[gx];
                 if ((ps >> state_phys[s]) & 1u) {
                     c = wchange;                                       // pour on this layer, no via
-                } else {
+                } else if (pth_portal && ps != 0u) {
+                    c = 0.f;                                           // PTH barrel already spans all copper layers
+                } else if (!pth_portal) {
                     for (int vt = 0; vt < nvt; ++vt) {
                         if (vc[vt] < c && (vt_rl_mask[vt] & ls_bit) && (ps & vt_plane_mask[vt])) c = vc[vt];
                     }
                     if (c == INFINITY) continue;
+                } else {
+                    continue;
                 }
                 nd2 = 8;
             } else if (is_plane) {
@@ -1269,6 +1287,9 @@ int gr_search_dir(int nx, int ny, int ns, int nvt,
                 if (!legal_own(own[t][gx], net) || (cnt[t][gx] > 0 && pres <= 0)) continue;
                 if (state_layer[t] == ls) {
                     c = wchange; nd2 = d;
+                } else if (pth_portal) {
+                    c = ((s % nv) != (t % nv)) ? wchange : 0.f;
+                    nd2 = 8;                                           // PTH barrel: free exit heading on target layer
                 } else {
                     const uint32_t need = ls_bit | (1u << state_layer[t]);
                     for (int vt = 0; vt < nvt; ++vt) {

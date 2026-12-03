@@ -177,6 +177,7 @@ def test_12layer_hdi_bga_and_signoff():
         pad('RX', k + 1, nm, cx + 8.5 * math.cos(ang), cy + 8.0 * math.sin(ang), 0.45, 0.45,
             layer=dst_layers[k % len(dst_layers)])
     raw = finish()
+    raw['rules']['hole_to_hole'] = 0.25
     fo = fanout.Fanout(copy.deepcopy(raw), rules.load('fanout'), fab='jlc_vip', signals='plane', log=lambda *a: None)
     fo.run(['U1'])
     # Fanout should emit blind/microvias (not all full through-stack)

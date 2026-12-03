@@ -222,6 +222,73 @@ def test_neck_down_avoidance_pth_center_and_even_bus_spacing():
           f'bus_spaced={sol["stats"].get("bus_spaced")}): PASS')
 
 
+def test_pth_as_via_full_width_first_and_smd_jumper_centering():
+    """Regression for Round-2 aesthetics:
+    1) Same-net PTH pad barrel acts as a 0-cost layer-transition portal (pth_as_via=1 -> 0 extra vias).
+    2) no_neck_first=1 routes a wide trace full-width around a tight 2-pin gap instead of necking down (0 necked_mm).
+    3) center_smd_jumpers centers a short direct jumper between two adjacent oblong SMD pads onto their midpoint row."""
+    import tools.sol_stats as ss
+    from gpuroute import Model, Params, Router
+    from gpuroute.core import CpuCore
+
+    assert Params.via_head == 1 and Params.pth_as_via == 1 and Params.no_neck_first == 1
+
+    B = S.Board(40, 30)
+
+    def add_pth(ref, num, net, x, y, w=1.6, h=1.6, drill=0.9):
+        B.pad(ref, num, net, x, y, w, h, shape='circle', layer='F.Cu', kind='pth')
+        p = B.pads[-1]
+        p['layers'] = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
+        p['plated'] = True
+        p['hole'] = dict(pts=[[round(x, 6), round(y, 6)]], r=round(drill / 2.0, 6))
+
+    # 1. PTH-as-via portal: /PORT has 3 PTH pads; an F.Cu blocker crosses between P1 and P2, and a B.Cu blocker
+    #    crosses between P2 and P3. Using P2's PTH barrel as the layer transition yields 0 vias!
+    add_pth('P1', 1, '/PORT', 4.0, 6.0)
+    add_pth('P2', 1, '/PORT', 14.0, 6.0)
+    add_pth('P3', 1, '/PORT', 24.0, 6.0)
+    B.pad('BF', 1, '/BLK_F', 9.0, 3.0, 1.0, 1.0, layer='F.Cu', kind='smd')
+    B.pad('BF', 2, '/BLK_F', 9.0, 9.0, 1.0, 1.0, layer='F.Cu', kind='smd')
+    B.pad('BB', 1, '/BLK_B', 19.0, 3.0, 1.0, 1.0, layer='B.Cu', kind='smd')
+    B.pad('BB', 2, '/BLK_B', 19.0, 9.0, 1.0, 1.0, layer='B.Cu', kind='smd')
+
+    # 2. Full-width-first: /WIDE (0.8 mm track, 0.2 mm neck) connects x=4..32 at y=16.0 across a vertical 4-pin
+    #    column (pitch 2.54 mm, 1.6 mm pads -> 0.94 mm gap fits 0.2 mm neck but NOT 0.8 mm + 2*0.2 mm clearance).
+    #    no_neck_first=1 must route cleanly around the column at full 0.8 mm width (0 necked_mm).
+    add_pth('W1', 1, '/WIDE', 4.0, 16.0)
+    add_pth('W2', 1, '/WIDE', 32.0, 16.0)
+    for k in range(4):
+        yk = 12.19 + k * 2.54
+        add_pth('COL', k + 1, f'/COL{k}', 18.0, yk, w=1.6, h=1.6, drill=0.9)
+        B.pad('COLB', k + 1, f'/COL{k}', 21.0, yk, 0.8, 0.8, layer='F.Cu', kind='smd')
+
+    # 3. Adjacent oblong vertical SMD pads on /JMP -> horizontal jumper must be centered near y=25.0 (within 0.1 mm).
+    B.pad('J', 1, '/JMP', 8.0, 25.0, 1.0, 3.2, layer='F.Cu', kind='smd')
+    B.pad('J', 2, '/JMP', 10.2, 25.0, 1.0, 3.2, layer='F.Cu', kind='smd')
+    B.pad('J', 3, '/JMP', 14.0, 23.8, 0.8, 0.8, layer='F.Cu', kind='smd')
+
+    d = B.problem()
+    d['rules']['min_track_width'] = 0.2
+    for n in d['nets']:
+        if n['name'] == '/WIDE':
+            n['track_width'] = 0.8
+    P = Problem(d)
+    M = Model(P, pitch=0.05)
+    R = Router(M, CpuCore(4), Params(max_iter=80, polish=1, polish_passes=2, clean=1, pref='h,v', wrong_way=1.25))
+    assert R.run(), 'routing failed'
+    sol = R.solution()
+    assert not sol['unrouted'] and not sol['conflicts']
+    port_vias = [v for v in sol['vias'] if v['net_name'] == '/PORT']
+    assert len(port_vias) == 0, f'expected /PORT to switch layers through PTH barrel with 0 vias, got {port_vias}'
+    st = ss.stats(sol, pads=ss.PadIndex(P), prob=P)
+    assert st['necked_mm'] == 0.0, f'expected 0 necked_mm with no_neck_first=1, got {st}'
+    jmp_segs = [t for t in sol['tracks'] if t['net_name'] == '/JMP' and abs(t['a'][1] - t['b'][1]) < 1e-4
+                and min(t['a'][0], t['b'][0]) <= 8.6 and max(t['a'][0], t['b'][0]) >= 9.6]
+    assert jmp_segs, f'missing /JMP horizontal jumper: {[t for t in sol["tracks"] if t["net_name"] == "/JMP"]}'
+    assert all(abs(t['a'][1] - 25.0) <= 0.11 for t in jmp_segs), f'expected /JMP jumper centered at y=25.0, got {jmp_segs}'
+    print(f'PTH-as-via (port_vias=0) + no_neck_first (necked_mm=0.0) + SMD jumper centering (y={jmp_segs[0]["a"][1]:.2f}): PASS')
+
+
 if __name__ == '__main__':
     test_fanout_row_stagger_for_surface_pin()
     test_placer_decap_beyond_max_move()
@@ -229,4 +296,5 @@ if __name__ == '__main__':
     test_render_cutouts_and_6layer()
     test_export_copper_text_and_empty_power_layer()
     test_neck_down_avoidance_pth_center_and_even_bus_spacing()
+    test_pth_as_via_full_width_first_and_smd_jumper_centering()
     print('test_pcb_regressions: PASS')

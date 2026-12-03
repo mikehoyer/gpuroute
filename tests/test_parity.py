@@ -41,6 +41,12 @@ def path_cost(R, job, path):
     def legal(o):
         return o == -1 or o == job.net
 
+    def is_pth_portal(c):
+        if vb is None:
+            return False
+        j, i = c // nx, c % nx
+        return int(vb[0, j - j0, i - i0] if vb.ndim == 3 else vb[j - j0, i - i0]) == 255
+
     def via_c_layers(c, la, lb):
         j, i = c // nx, c % nx
         need = (1 << la) | (1 << lb)
@@ -54,7 +60,7 @@ def path_cost(R, job, path):
             if b == 1:
                 continue
             cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)
-            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
+            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if 2 <= b < 255 else 0.0)
             if best is None or cand < best:
                 best = cand
         return best
@@ -72,7 +78,7 @@ def path_cost(R, job, path):
             if b == 1:
                 continue
             cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)
-            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if b >= 2 else 0.0)
+            cand = float(vtc[vt]) * (1 + R.hist_via_vt[vt].reshape(-1)[c]) * (1 + job.pres * cv) + (0.5 * (b - 1) if 2 <= b < 255 else 0.0)
             if best is None or cand < best:
                 best = cand
         return best
@@ -98,19 +104,27 @@ def path_cost(R, job, path):
         else:
             if ca != cb or sa == plane_s:
                 return None
+            pth = is_pth_portal(cb)
             if sb == plane_s:
                 if ps is None:
                     return None
                 bits = int(ps.reshape(-1)[cb])
                 if (bits >> int(M.rl_phys[sa // M.NV])) & 1:
                     c = p.wchange
+                elif pth and bits != 0:
+                    c = 0.0
                 else:
                     c = via_c_plane(cb, sa // M.NV, bits)
             else:
                 li, v = sb // M.NV, sb % M.NV
                 if not legal(M.own_trk[rcs[v], li].reshape(-1)[cb]):
                     return None
-                c = p.wchange if (sa // M.NV) == (sb // M.NV) else via_c_layers(cb, sa // M.NV, sb // M.NV)
+                if (sa // M.NV) == (sb // M.NV):
+                    c = p.wchange
+                elif pth:
+                    c = p.wchange if (sa % M.NV) != (sb % M.NV) else 0.0
+                else:
+                    c = via_c_layers(cb, sa // M.NV, sb // M.NV)
             if c is None:
                 return None
             tot += c

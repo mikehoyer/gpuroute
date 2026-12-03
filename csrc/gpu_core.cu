@@ -318,6 +318,8 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
     float C_self[NSMAX];
     float V_self[MAX_VT];
     uint32_t PL_self = 0u;
+    bool pth_portal = false;
+    const int nv = (nrot >= 2 && J.state_layer[0] == J.state_layer[1]) ? 2 : 1;
     const int64_t cell = (int64_t)y * w + x;
     if (in) {
         const int64_t bidx = (int64_t)(J.j0 + y) * nx + (J.i0 + x);
@@ -329,7 +331,9 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
             }
             C_self[s] = c;
         }
+        pth_portal = (J.vblock_off >= 0 && J.vblock_nvt > 0 && vb[J.vblock_off + cell] == 255);
         for (int vt = 0; vt < J.nvt; ++vt) {
+            if (pth_portal) { V_self[vt] = INFINITY; continue; }
             const uint8_t vbb = (J.vblock_off >= 0 && J.vblock_nvt > 0)
                                     ? vb[J.vblock_off + (J.vblock_nvt > 1 ? (int64_t)vt * plane_sz : 0) + cell] : 0;
             bool vok = legal(own_via[J.vt_own_off[vt] + bidx], J.net) && vbb != 1;
@@ -337,7 +341,7 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
             int cv = cnt_via[J.vt_cnt_off[vt] + bidx] -
                      (J.osub_off >= 0 ? osub[J.osub_off + (nrot + vt) * plane_sz + cell] : 0);
             V_self[vt] = J.vt_cost[vt] * (1.f + hist_via[J.vt_hist_off[vt] + bidx]) * (1.f + J.pres * (float)cv)
-                         + (vbb >= 2 ? 0.5f * (float)(vbb - 1) : 0.f);
+                         + ((vbb >= 2 && vbb < 255) ? 0.5f * (float)(vbb - 1) : 0.f);
         }
         PL_self = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0u;
     } else {
@@ -413,7 +417,9 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
                         else tv = ((my_ch >> t) & 1ULL) ? next_v[t] : jst[t * plane_sz + cell];
                         if (tv == INF_PACK) continue;
                         const int lt = J.state_layer[t];
-                        float tc = (lt == ls) ? J.wchange : best_via_layers(J, V_self, lt, ls);
+                        float tc = (lt == ls) ? J.wchange
+                                 : (pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
+                                               : best_via_layers(J, V_self, lt, ls));
                         if (tc == INFINITY) continue;
                         u64 cand = pack(pdist(tv) + tc, (uint32_t)(t * plane_sz + cell));
                         if (cand < bestv) bestv = cand;
@@ -463,7 +469,8 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
             for (int t = 0; t < nrot; ++t) {
                 u64 tv = USE_SHM ? SX(t, ly + 1, lx + 1) : jst[t * plane_sz + cell];
                 if (tv == INF_PACK) continue;
-                float tc = best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self);
+                float tc = ((PL_self >> J.state_phys[t]) & 1u) ? J.wchange
+                         : (pth_portal ? 0.f : best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self));
                 if (tc == INFINITY) continue;
                 u64 cand = pack(pdist(tv) + tc, (uint32_t)(t * plane_sz + cell));
                 if (cand < bestv) bestv = cand;
@@ -609,6 +616,8 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
     uint8_t TG_self[NROT_DIR_SHM], TM_self[NROT_DIR_SHM];
     float V_self[MAX_VT];
     uint32_t PL_self = 0u;
+    bool pth_portal = false;
+    const int nv = (nrot >= 2 && J.state_layer[0] == J.state_layer[1]) ? 2 : 1;
     const int64_t cell = (int64_t)y * w + x;
     if (in) {
         const int64_t bidx = (int64_t)(J.j0 + y) * nx + (J.i0 + x);
@@ -623,13 +632,15 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
             TG_self[s] = jtg[s * psz + cell];
             TM_self[s] = jtm[s * psz + cell];
         }
+        pth_portal = (J.vblock_off >= 0 && J.vblock_nvt > 0 && vb[J.vblock_off + cell] == 255);
         for (int vt = 0; vt < J.nvt; ++vt) {
+            if (pth_portal) { V_self[vt] = INFINITY; continue; }
             const int cvn = cnt_via[J.vt_cnt_off[vt] + bidx];
             const uint8_t vbb = (J.vblock_off >= 0 && J.vblock_nvt > 0)
                                     ? vb[J.vblock_off + (J.vblock_nvt > 1 ? (int64_t)vt * psz : 0) + cell] : 0;
             bool vok = legal(own_via[J.vt_own_off[vt] + bidx], J.net) && (cvn <= 0 || J.pres > 0) && vbb != 1;
             V_self[vt] = vok ? J.vt_cost[vt] * (cvn > 0 ? 1.f + J.pres * (float)cvn : 1.f)
-                               + (vbb >= 2 ? 0.5f * (float)(vbb - 1) : 0.f) : INFINITY;
+                               + ((vbb >= 2 && vbb < 255) ? 0.5f * (float)(vbb - 1) : 0.f) : INFINITY;
         }
         PL_self = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0u;
     } else {
@@ -717,9 +728,10 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
                                 u64 cand = pack(pdist(v) + J.wchange, (uint32_t)((t * psz + cell) * NDIR + d));
                                 if (cand < bv) bv = cand;
                             } else {
-                                float vc = best_via_layers(J, V_self, lt, ls);
+                                float vc = pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
+                                                      : best_via_layers(J, V_self, lt, ls);
                                 if (vc != INFINITY) {
-                                    if (via_head) {
+                                    if (via_head && !pth_portal) {
                                         u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
                                         if (v != INF_PACK) {
                                             u64 cand = pack(pdist(v) + vc, (uint32_t)((t * psz + cell) * NDIR + d));
@@ -782,7 +794,8 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
             const int64_t pl_L = (plane_s * psz + cell) * NDIR + 8;
             u64 cur = jst[pl_L], bv = cur;
             for (int t = 0; t < nrot; ++t) {
-                float tc = best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self);
+                float tc = ((PL_self >> J.state_phys[t]) & 1u) ? J.wchange
+                         : (pth_portal ? 0.f : best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self));
                 if (tc == INFINITY) continue;
                 for (int d = 0; d < NDIR; ++d) {
                     u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
@@ -852,6 +865,8 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
     float C_self[NSMAX];
     float V_self[MAX_VT];
     uint32_t PL_self = 0u;
+    bool pth_portal = false;
+    const int nv = (nrot >= 2 && J.state_layer[0] == J.state_layer[1]) ? 2 : 1;
     const int64_t cell = (int64_t)y * w + x;
     if (in) {
         const int64_t bidx = (int64_t)(J.j0 + y) * nx + (J.i0 + x);
@@ -864,13 +879,15 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
             }
             C_self[s] = c;
         }
+        pth_portal = (J.vblock_off >= 0 && J.vblock_nvt > 0 && vb[J.vblock_off + cell] == 255);
         for (int vt = 0; vt < J.nvt; ++vt) {
+            if (pth_portal) { V_self[vt] = INFINITY; continue; }
             const int cvn = cnt_via[J.vt_cnt_off[vt] + bidx];
             const uint8_t vbb = (J.vblock_off >= 0 && J.vblock_nvt > 0)
                                     ? vb[J.vblock_off + (J.vblock_nvt > 1 ? (int64_t)vt * psz : 0) + cell] : 0;
             bool vok = legal(own_via[J.vt_own_off[vt] + bidx], J.net) && (cvn <= 0 || J.pres > 0) && vbb != 1;
             V_self[vt] = vok ? J.vt_cost[vt] * (cvn > 0 ? 1.f + J.pres * (float)cvn : 1.f)
-                               + (vbb >= 2 ? 0.5f * (float)(vbb - 1) : 0.f) : INFINITY;
+                               + ((vbb >= 2 && vbb < 255) ? 0.5f * (float)(vbb - 1) : 0.f) : INFINITY;
         }
         PL_self = (J.plane_off >= 0) ? plane[J.plane_off + bidx] : 0u;
     } else {
@@ -970,9 +987,10 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
                                     u64 cand = pack(pdist(v) + J.wchange, (uint32_t)(base_t + d));
                                     if (cand < bv) bv = cand;
                                 } else {
-                                    float vc = best_via_layers(J, V_self, lt, ls);
+                                    float vc = pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
+                                                          : best_via_layers(J, V_self, lt, ls);
                                     if (vc != INFINITY) {
-                                        if (via_head) {
+                                        if (via_head && !pth_portal) {
                                             u64 v = jst[base_t + d];
                                             if (v != INF_PACK) {
                                                 u64 cand = pack(pdist(v) + vc, (uint32_t)(base_t + d));
@@ -1043,7 +1061,8 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
             const int64_t pl_L = (plane_s * psz + cell) * NDIR + 8;
             u64 cur = jst[pl_L], bv = cur;
             for (int t = 0; t < nrot; ++t) {
-                float tc = best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self);
+                float tc = ((PL_self >> J.state_phys[t]) & 1u) ? J.wchange
+                         : (pth_portal ? 0.f : best_via_plane(J, V_self, J.state_layer[t], J.state_phys[t], PL_self));
                 if (tc == INFINITY) continue;
                 const int64_t base_t = (t * psz + cell) * NDIR;
                 for (int d = 0; d < NDIR; ++d) {

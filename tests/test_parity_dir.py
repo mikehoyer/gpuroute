@@ -63,6 +63,12 @@ def dir_cost(R, j, path):
 
     vtc = R.vt_costs(R.pol_via_cost())
 
+    def is_pth_portal(c):
+        if j.vblock is None:
+            return False
+        jj, ii = c // nx, c % nx
+        return int(j.vblock[0, jj - j0, ii - i0] if j.vblock.ndim == 3 else j.vblock[jj - j0, ii - i0]) == 255
+
     def via_c_layers(c, la, lb):
         jj, ii = c // nx, c % nx
         need = (1 << la) | (1 << lb)
@@ -75,7 +81,7 @@ def dir_cost(R, j, path):
             vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
             if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
                 continue
-            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
+            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if 2 <= vb < 255 else 0.0)
             if best is None or cand < best:
                 best = cand
         return best
@@ -92,7 +98,7 @@ def dir_cost(R, j, path):
             vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
             if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
                 continue
-            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if vb >= 2 else 0.0)
+            cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if 2 <= vb < 255 else 0.0)
             if best is None or cand < best:
                 best = cand
         return best
@@ -134,12 +140,15 @@ def dir_cost(R, j, path):
         else:
             if ca != cb or sa == plane_s:
                 return 'bad transition'
+            pth = is_pth_portal(cb)
             if sb == plane_s:
                 if ps is None:
                     return 'no plane'
                 bits = int(ps.reshape(-1)[cb])
                 if (bits >> int(M.rl_phys[sa // M.NV])) & 1:
                     tot += p.wchange
+                elif pth and bits != 0:
+                    pass
                 else:
                     vc = via_c_plane(cb, sa // M.NV, bits)
                     if vc is None:
@@ -151,6 +160,10 @@ def dir_cost(R, j, path):
                     return 'illegal transition cell'
                 if sa // M.NV == sb // M.NV:
                     tot += p.wchange
+                elif pth:
+                    if (sa % M.NV) != (sb % M.NV):
+                        tot += p.wchange
+                    head = 8
                 else:
                     vc = via_c_layers(cb, sa // M.NV, sb // M.NV)
                     if vc is None:
