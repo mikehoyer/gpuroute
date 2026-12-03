@@ -290,6 +290,176 @@ def test_pth_as_via_full_width_first_and_smd_jumper_centering():
     print(f'PTH-as-via (port_vias=0) + no_neck_first (necked_mm=0.0) + SMD jumper centering (y={jmp_segs[0]["a"][1]:.2f}): PASS')
 
 
+def test_no_unnecessary_staircases_and_vippo_conflict_symmetry():
+    """Regression for unnecessary staircases, isolated via-in-pad conflict false positives, and track-vs-via
+    hole_clearance stamping symmetry:
+    1) A 0.70 mm net landing a 0.35/0.20 mm VIPPO via directly on a B.Cu pad beside a 0.22 mm neighbor trace
+       must NOT trigger a phantom single-cell track conflict in Router.conflicts() (which previously skipped polish/clean).
+    2) With hole_clearance = 0.25 mm (> via_diam/2 - drill/2 + clearance), polish must have 0 conflict rejections
+       (gr_stamp_hdi stamps via->track and track->via with identical hole_clearance).
+    3) Two long parallel traces crossing wide-open F.Cu space with a lateral offset must NOT form unnecessary
+       multi-jog staircases (every open-space trace <= 3 segments, 0 alternating >=4-piece staircases), both in
+       polished mode (polish=1, clean=1) and draft mode (polish=0, clean=1)."""
+    import math
+    from collections import defaultdict
+    from gpuroute import Model, Params, Router
+    from gpuroute.core import CpuCore
+
+    def count_stair_chains(sol, layer):
+        by_n = defaultdict(list)
+        for t in sol['tracks']:
+            if t['layer'] == layer:
+                by_n[t['net_name']].append(t)
+        total = 0
+        for nn, segs in by_n.items():
+            adj = defaultdict(list)
+            for idx, s in enumerate(segs):
+                a = (round(s['a'][0], 4), round(s['a'][1], 4))
+                b = (round(s['b'][0], 4), round(s['b'][1], 4))
+                adj[a].append((idx, b))
+                adj[b].append((idx, a))
+            used = set()
+            for p in [q for q, nb in adj.items() if len(nb) != 2] + list(adj.keys()):
+                for idx, nxt in adj[p]:
+                    if idx in used:
+                        continue
+                    used.add(idx)
+                    pts = [p, nxt]
+                    w = segs[idx]['width']
+                    cur = nxt
+                    while len(adj[cur]) == 2:
+                        adv = False
+                        for nidx, nn_pt in adj[cur]:
+                            if nidx not in used and abs(segs[nidx]['width'] - w) < 1e-4:
+                                used.add(nidx)
+                                pts.append(nn_pt)
+                                cur = nn_pt
+                                adv = True
+                                break
+                        if not adv:
+                            break
+                    angs = [round(math.degrees(math.atan2(pts[i + 1][1] - pts[i][1],
+                                                          pts[i + 1][0] - pts[i][0])) % 180.0, 1)
+                            for i in range(len(pts) - 1)]
+                    for q in range(len(angs) - 3):
+                        if angs[q] != angs[q + 1] and angs[q] == angs[q + 2] and angs[q + 1] == angs[q + 3]:
+                            total += 1
+                            break
+        return total
+
+    B = S.Board(30, 36)
+    # Two long vertical open-space traces on F.Cu with a small horizontal offset (prime staircase bait)
+    B.pad('T1', 1, '/SIG_A', 10.0, 4.0, 0.5, 0.8, layer='F.Cu', kind='smd')
+    B.pad('T1', 2, '/SIG_A', 11.4, 30.0, 0.5, 0.8, layer='F.Cu', kind='smd')
+    B.pad('T2', 1, '/SIG_B', 11.0, 4.0, 0.5, 0.8, layer='F.Cu', kind='smd')
+    B.pad('T2', 2, '/SIG_B', 12.4, 30.0, 0.5, 0.8, layer='F.Cu', kind='smd')
+
+    # Wide 0.70 mm net with a small B.Cu pad needing VIPPO via from F.Cu right beside a 0.22 mm B.Cu neighbor trace
+    B.pad('PWR', 1, '/WIDE_VIP', 22.0, 8.0, 1.5, 1.5, layer='F.Cu', kind='smd')
+    B.pad('PWR', 2, '/WIDE_VIP', 22.0, 18.0, 0.45, 0.85, layer='B.Cu', kind='smd')
+    B.pad('NB', 1, '/NB_B', 22.75, 14.0, 0.5, 0.5, layer='B.Cu', kind='smd')
+    B.pad('NB', 2, '/NB_B', 22.75, 22.0, 0.5, 0.5, layer='B.Cu', kind='smd')
+    # A trace crossing near a via on F.Cu/B.Cu to exercise hole_clearance stamping symmetry
+    B.pad('CR', 1, '/CROSS', 18.0, 18.0, 0.6, 0.6, layer='F.Cu', kind='smd')
+    B.pad('CR', 2, '/CROSS', 26.0, 18.0, 0.6, 0.6, layer='B.Cu', kind='smd')
+
+    d = B.problem()
+    d['rules']['clearance'] = 0.13
+    d['rules']['min_track_width'] = 0.13
+    d['rules']['hole_clearance'] = 0.25
+    d['rules']['hole_to_hole'] = 0.25
+    d['rules']['via_pad_gap'] = 0.0
+    d['via_types'] = [
+        {'name': 'through', 'kind': 'through', 'span': ['F.Cu', 'B.Cu'],
+         'diameter': None, 'drill': None, 'cost': 1.0, 'allow_in_pad': True, 'allow_stacked': False},
+    ]
+    for n in d['nets']:
+        n['via_diameter'] = 0.35
+        n['via_drill'] = 0.20
+        if n['name'] == '/WIDE_VIP':
+            n['track_width'] = 0.70
+        elif n['name'] in ('/NB_B', '/CROSS'):
+            n['track_width'] = 0.22
+        else:
+            n['track_width'] = 0.15
+
+    # (a) Full polished route (polish=1, clean=1)
+    P = Problem(d)
+    M = Model(P, pitch=0.05)
+    R = Router(M, CpuCore(4), Params(
+        max_iter=60, pref='h,v', wrong_way=1.3, diag_cost=1.6, via_cost=0.6,
+        b45=0.8, b90=2.0, bexit=0.8, polish=1, polish_passes=2, clean=1, bus_space=1,
+    ))
+    assert R.run(), f'VIPPO + staircase regression routing failed: {R.final_conflicts}'
+    sol = R.solution()
+    assert not sol['unrouted'] and not sol['conflicts'], f'unexpected conflicts/unrouted: {sol["conflicts"]}'
+    pol_rej = sol['stats'].get('polish_reject_conflict', 0)
+    assert pol_rej == 0, f'expected 0 polish_reject_conflict with symmetric hole_clearance, got {pol_rej}'
+    f_stairs = count_stair_chains(sol, 'F.Cu')
+    b_stairs = count_stair_chains(sol, 'B.Cu')
+    assert f_stairs == 0 and b_stairs == 0, f'unexpected staircases in polished route: F.Cu={f_stairs}, B.Cu={b_stairs}'
+
+    # (b) Draft mode (polish=0, clean=1) must still invoke clean() with stair_mm enabled by default
+    p_draft = Params(
+        max_iter=60, pref='h,v', wrong_way=1.3, diag_cost=1.6, via_cost=0.6,
+        polish=0, clean=1,
+    )
+    assert p_draft.stair_mm > 0, f'expected Params.stair_mm > 0 by default, got {p_draft.stair_mm}'
+    M2 = Model(P, pitch=0.05)
+    R2 = Router(M2, CpuCore(4), p_draft)
+    assert R2.run(), f'draft mode routing failed: {R2.final_conflicts}'
+    sol2 = R2.solution()
+    assert not sol2['unrouted'] and not sol2['conflicts']
+    f_stairs2 = count_stair_chains(sol2, 'F.Cu')
+    assert f_stairs2 == 0, f'unexpected staircases on F.Cu in polish=0,clean=1 mode: {f_stairs2}'
+
+    # (c) Inject a real 9-piece open-space staircase on /SIG_A and confirm default Params(polish=0, clean=1)
+    #     actually fires destair() (ns_ > 0) and collapses it to <= 2 segments with 0 conflicts.
+    from gpuroute.optimize import clean as _opt_clean
+    sig_a = next(nid for nid, n in P.nets.items() if n['name'] == '/SIG_A')
+    old_p = R2.routes[sig_a][0]
+    s0 = int(old_p[0] // R2.N)
+    c0, c1 = int(old_p[0] % R2.N), int(old_p[-1] % R2.N)
+    nx = M2.grid.nx
+    x0, y0, x1, y1 = c0 % nx, c0 // nx, c1 % nx, c1 // nx
+    dx, dy = x1 - x0, y1 - y0
+    sx = 1 if dx > 0 else -1
+    sy = 1 if dy > 0 else -1
+    adx, ady = abs(dx), abs(dy)
+    assert adx >= 4 and ady > adx
+    # Build 9-piece staircase: 5 vertical legs interleaved with 4 diagonal jogs summing to adx
+    jogs = [adx // 4] * 3 + [adx - 3 * (adx // 4)]
+    rem_y = ady - adx
+    vlegs = [rem_y // 5] * 4 + [rem_y - 4 * (rem_y // 5)]
+    cx, cy = x0, y0
+    stair_path = [s0 * R2.N + cy * nx + cx]
+    for k in range(4):
+        for _ in range(vlegs[k]):
+            cy += sy
+            stair_path.append(s0 * R2.N + cy * nx + cx)
+        for _ in range(jogs[k]):
+            cx += sx
+            cy += sy
+            stair_path.append(s0 * R2.N + cy * nx + cx)
+    for _ in range(vlegs[4]):
+        cy += sy
+        stair_path.append(s0 * R2.N + cy * nx + cx)
+    assert (cx, cy) == (x1, y1)
+    R2.stamp(sig_a, -1)
+    R2.routes[sig_a] = [np.array(stair_path, np.int64)]
+    R2.stamp(sig_a, +1)
+    assert count_stair_chains(R2.solution(), 'F.Cu') >= 1
+    _, _, ns_ = _opt_clean(R2, M2.route_nets, p_draft.jog_mm, p_draft.chamfer_mm, p_draft.stair_mm)
+    sol3 = R2.solution()
+    assert ns_ > 0, f'expected destair() to fire with default stair_mm={p_draft.stair_mm}, got ns_={ns_}'
+    assert not sol3['conflicts'], f'unexpected conflicts after destair: {sol3["conflicts"]}'
+    assert count_stair_chains(sol3, 'F.Cu') == 0, 'injected 9-piece staircase was not collapsed'
+    sig_a_segs = [t for t in sol3['tracks'] if t['net_name'] == '/SIG_A']
+    assert len(sig_a_segs) <= 2, f'expected <= 2 segments on open-space /SIG_A after destair, got {len(sig_a_segs)}'
+    print(f'no-staircases + VIPPO conflict & hole_clearance symmetry '
+          f'(polish_rej={pol_rej}, stairs_pol={f_stairs}/{b_stairs}, stairs_draft={f_stairs2}, destair={ns_}): PASS')
+
+
 if __name__ == '__main__':
     test_fanout_row_stagger_for_surface_pin()
     test_placer_decap_beyond_max_move()
@@ -298,4 +468,5 @@ if __name__ == '__main__':
     test_export_copper_text_and_empty_power_layer()
     test_neck_down_avoidance_pth_center_and_even_bus_spacing()
     test_pth_as_via_full_width_first_and_smd_jumper_centering()
+    test_no_unnecessary_staircases_and_vippo_conflict_symmetry()
     print('test_pcb_regressions: PASS')

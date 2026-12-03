@@ -63,6 +63,7 @@ def dir_cost(R, j, path):
         n = R.cnt_trk[rcs[v], li].reshape(-1)[c]
         return 1 + j.pres * n if n > 0 else 1.0
 
+    wch = R.pol_wchange()
     vtc = R.vt_costs(R.pol_via_cost())
 
     def is_pth_portal(c):
@@ -80,7 +81,7 @@ def dir_cost(R, j, path):
                 continue
             o = M.own_via_vt[rcs[0], vt].reshape(-1)[c]
             n = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c]
-            vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
+            vb = int(j.vblock[vt, jj - j0, ii - i0] if j.vblock.ndim == 3 else j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
             if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
                 continue
             cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if 2 <= vb < 255 else 0.0)
@@ -97,7 +98,7 @@ def dir_cost(R, j, path):
                 continue
             o = M.own_via_vt[rcs[0], vt].reshape(-1)[c]
             n = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c]
-            vb = int(j.vblock[vt if j.vblock.ndim == 3 else 0, jj - j0, ii - i0]) if j.vblock is not None else 0
+            vb = int(j.vblock[vt, jj - j0, ii - i0] if j.vblock.ndim == 3 else j.vblock[jj - j0, ii - i0]) if j.vblock is not None else 0
             if not ((o == -1 or o == j.net) and (n <= 0 or j.pres > 0) and vb != 1):
                 continue
             cand = float(vtc[vt]) * (1 + j.pres * n if n > 0 else 1.0) + (0.5 * (vb - 1) if 2 <= vb < 255 else 0.0)
@@ -148,7 +149,7 @@ def dir_cost(R, j, path):
                     return 'no plane'
                 bits = int(ps.reshape(-1)[cb])
                 if (bits >> int(M.rl_phys[sa // M.NV])) & 1:
-                    tot += p.wchange
+                    tot += wch
                 elif pth and bits != 0:
                     pass
                 else:
@@ -161,10 +162,10 @@ def dir_cost(R, j, path):
                 if not legal(sb, cb):
                     return 'illegal transition cell'
                 if sa // M.NV == sb // M.NV:
-                    tot += p.wchange
+                    tot += wch
                 elif pth:
                     if (sa % M.NV) != (sb % M.NV):
-                        tot += p.wchange
+                        tot += wch
                     head = 8
                 else:
                     vc = via_c_layers(cb, sa // M.NV, sb // M.NV)
@@ -250,7 +251,7 @@ def main():
     for j in cj:
         ps = M.plane_site.get(j.net) if j.plane else None
         vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
-        j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, p.via_cost, p.wchange, M.grid.g,
+        j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, R.pol_via_cost(), R.pol_wchange(), M.grid.g,
                                            p.b45, p.b90, p.bexit, ps, vb, target_box(R, j), j.smask, j.tmask,
                                            j.pres, via_head=p.via_head)
     t1 = time.perf_counter()

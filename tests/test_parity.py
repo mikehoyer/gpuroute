@@ -56,7 +56,7 @@ def path_cost(R, job, path):
                 continue
             if not legal(M.own_via_vt[rcs[0], vt].reshape(-1)[c]):
                 continue
-            b = int(vb[vt if vb.ndim == 3 else 0, j - j0, i - i0]) if vb is not None else 0
+            b = int(vb[vt, j - j0, i - i0] if vb.ndim == 3 else vb[j - j0, i - i0]) if vb is not None else 0
             if b == 1:
                 continue
             cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)
@@ -74,7 +74,7 @@ def path_cost(R, job, path):
                 continue
             if not legal(M.own_via_vt[rcs[0], vt].reshape(-1)[c]):
                 continue
-            b = int(vb[vt if vb.ndim == 3 else 0, j - j0, i - i0]) if vb is not None else 0
+            b = int(vb[vt, j - j0, i - i0] if vb.ndim == 3 else vb[j - j0, i - i0]) if vb is not None else 0
             if b == 1:
                 continue
             cv = R.cnt_via_vt[rcs[0], vt].reshape(-1)[c] - (job.osub[M.nr * M.NV + vt, j - j0, i - i0] if job.osub is not None else 0)

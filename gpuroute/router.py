@@ -92,7 +92,7 @@ class Params:
     clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
     jog_mm = 0.5             # longest jog piece removed
     chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner (24 Oct: also grows shorter chamfers to it)
-    stair_mm = 0.0           # clean: straighten staircases of orthogonal steps <= stair_mm (24 Oct; 0 = off)
+    stair_mm = 0.15          # clean: straighten >= 4-piece alternating staircases (0 = off)
     spoke_rounds_tht_only = 1  # negotiation spoke rounds protect through-hole pads only (SMD: solid downstream)
     spoke_penalty = 1.0      # polish: history cost near thermal spoke corridors (pour_guard)
     thermal_mm = 0.5         # thermal spoke corridor length outside a through-hole pad (pour_guard)
@@ -1061,7 +1061,14 @@ class Router:
             if not len(path):
                 continue
             s_arr, c_arr = path // N, path % N
-            tr = s_arr < plane
+            same_prev = np.zeros(len(path), bool)
+            same_next = np.zeros(len(path), bool)
+            if len(path) >= 2:
+                same_prev[1:] = s_arr[1:] == s_arr[:-1]
+                same_next[:-1] = s_arr[:-1] == s_arr[1:]
+            # Isolated single-cell state runs (e.g. a via-in-pad landing with no track on that layer) emit no
+            # track segment in path_geometry_hdi; only check cnt_trk on cells belonging to actual track runs.
+            tr = (s_arr < plane) & (same_prev | same_next)
             li, v = s_arr // M.NV, s_arr % M.NV
             bad_t = np.zeros(len(path), bool)
             rcv = np.asarray(rcs)[np.where(tr, v, 0)]
@@ -1374,6 +1381,12 @@ class Router:
                     self.log(f'pad center snap: {nc_p} track ends snapped to pad center')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
+        elif not bad and p.clean:
+            from .optimize import clean
+            t1 = time.perf_counter()
+            nj, nc, ns_ = clean(self, nets, p.jog_mm, p.chamfer_mm, p.stair_mm)
+            self.log(f'clean-up geometry: {ns_} staircases straightened, {nj} jogs removed, {nc} corners chamfered, '
+                     f'{time.perf_counter() - t1:.1f} s')
         if not bad and p.length_tune and (self.m.prob.diff_pairs or self.m.prob.length_groups):
             from .length_tune import tune_all
             t1 = time.perf_counter()

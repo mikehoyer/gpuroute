@@ -410,6 +410,7 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
                 const uint64_t d_cur = d_self | my_ch;
                 if (d_cur & ~sbit) {
                     const int ls = J.state_layer[s];
+                    const float cur_d = pdist(cur);
                     for (int t = 0; t < nrot; ++t) {
                         if (t == s || !((d_cur >> t) & 1ULL)) continue;
                         u64 tv;
@@ -421,7 +422,9 @@ __device__ void relax_tile_impl(int jb, int tile, const Job* __restrict__ jobs,
                                  : (pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
                                                : best_via_layers(J, V_self, lt, ls));
                         if (tc == INFINITY) continue;
-                        u64 cand = pack(pdist(tv) + tc, (uint32_t)(t * plane_sz + cell));
+                        float nd = pdist(tv) + tc;
+                        if (tc == 0.f && !(nd < cur_d)) continue;
+                        u64 cand = pack(nd, (uint32_t)(t * plane_sz + cell));
                         if (cand < bestv) bestv = cand;
                     }
                 }
@@ -719,13 +722,16 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
                     const int ls = J.state_layer[s];
                     for (int d = 0; d < NDIR; ++d) {
                         u64 cur = SDX(s * NDIR + d, ly + 1, lx + 1), bv = cur;
+                        const float cur_d = pdist(cur);
                         for (int t = 0; t < nrot; ++t) {
                             if (t == s || !((d_cur >> t) & 1)) continue;
                             const int lt = J.state_layer[t];
                             if (lt == ls) {
                                 u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
                                 if (v == INF_PACK) continue;
-                                u64 cand = pack(pdist(v) + J.wchange, (uint32_t)((t * psz + cell) * NDIR + d));
+                                float nd = pdist(v) + J.wchange;
+                                if (J.wchange == 0.f && !(nd < cur_d)) continue;
+                                u64 cand = pack(nd, (uint32_t)((t * psz + cell) * NDIR + d));
                                 if (cand < bv) bv = cand;
                             } else {
                                 float vc = pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
@@ -734,14 +740,19 @@ __device__ void relax_tile_dir_shm(int jb, int tile, const Job* __restrict__ job
                                     if (via_head && !pth_portal) {
                                         u64 v = SDX(t * NDIR + d, ly + 1, lx + 1);
                                         if (v != INF_PACK) {
-                                            u64 cand = pack(pdist(v) + vc, (uint32_t)((t * psz + cell) * NDIR + d));
-                                            if (cand < bv) bv = cand;
+                                            float nd = pdist(v) + vc;
+                                            if (vc > 0.f || nd < cur_d) {
+                                                u64 cand = pack(nd, (uint32_t)((t * psz + cell) * NDIR + d));
+                                                if (cand < bv) bv = cand;
+                                            }
                                         }
                                     } else if (d == 8) {
                                         for (int e = 0; e < NDIR; ++e) {
                                             u64 v = SDX(t * NDIR + e, ly + 1, lx + 1);
                                             if (v == INF_PACK) continue;
-                                            u64 cand = pack(pdist(v) + vc, (uint32_t)((t * psz + cell) * NDIR + e));
+                                            float nd = pdist(v) + vc;
+                                            if (vc == 0.f && !(nd < cur_d)) continue;
+                                            u64 cand = pack(nd, (uint32_t)((t * psz + cell) * NDIR + e));
                                             if (cand < bv) bv = cand;
                                         }
                                     }
@@ -977,6 +988,7 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
                         const int ls = J.state_layer[s];
                         for (int d = 0; d < NDIR; ++d) {
                             u64 cur = next_d[d], bv = cur;
+                            const float cur_d = pdist(cur);
                             for (int t = 0; t < nrot; ++t) {
                                 if (t == s || !((d_cur >> t) & 1ULL)) continue;
                                 const int lt = J.state_layer[t];
@@ -984,7 +996,9 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
                                 if (lt == ls) {
                                     u64 v = jst[base_t + d];
                                     if (v == INF_PACK) continue;
-                                    u64 cand = pack(pdist(v) + J.wchange, (uint32_t)(base_t + d));
+                                    float nd = pdist(v) + J.wchange;
+                                    if (J.wchange == 0.f && !(nd < cur_d)) continue;
+                                    u64 cand = pack(nd, (uint32_t)(base_t + d));
                                     if (cand < bv) bv = cand;
                                 } else {
                                     float vc = pth_portal ? (((s % nv) != (t % nv)) ? J.wchange : 0.f)
@@ -993,14 +1007,19 @@ __device__ void relax_tile_dir_gmem(int jb, int tile, const Job* __restrict__ jo
                                         if (via_head && !pth_portal) {
                                             u64 v = jst[base_t + d];
                                             if (v != INF_PACK) {
-                                                u64 cand = pack(pdist(v) + vc, (uint32_t)(base_t + d));
-                                                if (cand < bv) bv = cand;
+                                                float nd = pdist(v) + vc;
+                                                if (vc > 0.f || nd < cur_d) {
+                                                    u64 cand = pack(nd, (uint32_t)(base_t + d));
+                                                    if (cand < bv) bv = cand;
+                                                }
                                             }
                                         } else if (d == 8) {
                                             for (int e = 0; e < NDIR; ++e) {
                                                 u64 v = jst[base_t + e];
                                                 if (v == INF_PACK) continue;
-                                                u64 cand = pack(pdist(v) + vc, (uint32_t)(base_t + e));
+                                                float nd = pdist(v) + vc;
+                                                if (vc == 0.f && !(nd < cur_d)) continue;
+                                                u64 cand = pack(nd, (uint32_t)(base_t + e));
                                                 if (cand < bv) bv = cand;
                                             }
                                         }

@@ -242,18 +242,43 @@ class Cleaner:
                         yield new
                         break
 
+    @staticmethod
+    def _bad_turns(pcs):
+        n90 = n_acute = 0
+        for (k1, _, _), (k2, _, _) in zip(pcs, pcs[1:]):
+            t = abs(ANG[k1] - ANG[k2])
+            t = min(t, 8 - t)
+            if t >= 3:
+                n_acute += 1
+            elif t == 2:
+                n90 += 1
+        return n_acute, n90
+
+    @staticmethod
+    def _sample_splits(vals, limit=6):
+        if len(vals) <= limit:
+            return vals
+        step = (len(vals) - 1) / (limit - 1)
+        return [vals[int(round(i * step))] for i in range(limit)]
+
     def destair(self, net, s, cells, pin, li, step_cells):
-        """Staircases: >= 3 consecutive short pieces (<= step_cells) alternating between two directions
-        (orthogonal / orthogonal: the negotiation's Manhattan approximation of a diagonal; diagonal / orthogonal:
-        smoothing's approximation of an off-grid slope) -> one octilinear 2-segment path between the staircase's ends
-        (generator)."""
+        """Staircases: >= 4 consecutive pieces alternating between two non-opposite directions (both short micro-stairs
+        and long-run straight / diagonal / straight / diagonal staircases) -> fewer-bend octilinear 1/2/3-segment path
+        with no length increase and no newly introduced 90-degree or acute corners (generator)."""
+        if step_cells <= 0:
+            return
         nx = self.nx
         P = pieces(cells, nx)
+        if len(P) < 4:
+            return
+        old_ac, old_90 = self._bad_turns(P)
+        # Prefix Euclidean length per piece index so sub-run old_len is O(1)
+        pref_len = [0.0]
+        for pk, pa_i, pb_i in P:
+            pref_len.append(pref_len[-1] + (pb_i - pa_i) * (1.41421356 if pk >= 4 else 1.0))
         q = 0
         while q < len(P):
             k1 = P[q][0]
-            # 25 Oct: any two alternating directions (orthogonal / orthogonal, or the diagonal / orthogonal micro-
-            # stairs that smoothing leaves where a run follows a slope that is not 0 / 45 / 90 degrees)
             if q + 1 >= len(P) or P[q + 1][0] in (k1, REV[k1]):
                 q += 1
                 continue
@@ -261,28 +286,82 @@ class Cleaner:
             r = q + 1
             while r + 1 < len(P) and P[r + 1][0] == (k1 if (r + 1 - q) % 2 == 0 else k2):
                 r += 1
-            inner = [P[t] for t in range(q, r + 1)]
-            short = [x for x in inner[1:-1] if x[2] - x[1] <= step_cells]
-            if r - q + 1 >= 4 and len(short) == len(inner) - 2:
-                # the staircase proper (its first and last long pieces stay), then the whole stretch (pull-tight)
-                for ia, ib in ((inner[0][2], inner[-1][1]), (inner[0][1], inner[-1][2])):
-                    if any((li, cells[t]) in pin for t in range(ia + 1, ib)):
-                        continue
-                    pa, pb = cells[ia], cells[ib]
-                    # 2-segment octilinear paths first, then 3-segment ones (straight / diagonal / straight with the
-                    # diagonal at a few positions, diagonal / straight / diagonal): 25 Oct, a staircase hugging a
-                    # round via clearance often has no legal 2-segment replacement but a 3-segment one a little off
-                    for seg in self.octi_candidates(pa, pb):
-                        new = cells[:ia + 1] + seg + cells[ib + 1:]
-                        # only edits that remove bends (else destair / chamfer can trade pieces forever)
-                        if len(pieces(new, nx)) < len(P) and self.contiguous(new) and self.legal(net, s, seg):
-                            yield new
+            run_len = r - q + 1
+            if run_len >= 4:
+                # Try the full alternating run first, then progressively smaller sub-runs (>= 4 pieces) so an obstacle
+                # or pin on one end of a staircase never prevents collapsing the rest of it. For very long chains,
+                # geometrically thin the intermediate window lengths to avoid O(run_len^4) worst-case stalls.
+                if run_len <= 10:
+                    wlens = list(range(run_len, 3, -1))
+                else:
+                    wlens = []
+                    w = run_len
+                    while w > 8:
+                        wlens.append(w)
+                        w //= 2
+                    wlens.extend((8, 7, 6, 5, 4))
+                for wlen in wlens:
+                    for a_idx in range(q, r - wlen + 2):
+                        b_idx = a_idx + wlen - 1
+                        inner = P[a_idx:b_idx + 1]
+                        # Existing bend offsets along the straight and diagonal axes so 3-segment candidates also try
+                        # placing the combined jog right where an existing bend already sits.
+                        extra_st, extra_dg = [], []
+                        st_k = inner[0][0] if inner[0][0] < 4 else (inner[1][0] if inner[1][0] < 4 else -1)
+                        dg_k = inner[0][0] if inner[0][0] >= 4 else (inner[1][0] if inner[1][0] >= 4 else -1)
+                        if st_k >= 0:
+                            acc = 0
+                            for pk, pa_i, pb_i in inner[:-1]:
+                                if pk == st_k:
+                                    acc += pb_i - pa_i
+                                    extra_st.append(acc)
+                        if dg_k >= 0:
+                            acc = 0
+                            for pk, pa_i, pb_i in inner[:-1]:
+                                if pk == dg_k:
+                                    acc += pb_i - pa_i
+                                    extra_dg.append(acc)
+                        extra_st = self._sample_splits(extra_st)
+                        extra_dg = self._sample_splits(extra_dg)
+                        # Whole stretch first (collapses to 1-2 pieces when clear), then interior stretch (keeps outer
+                        # stubs intact when endpoints are near pads or obstacles).
+                        end_pairs = (
+                            (inner[0][1], inner[-1][2], pref_len[b_idx + 1] - pref_len[a_idx], extra_st, extra_dg),
+                            (inner[0][2], inner[-1][1], pref_len[b_idx] - pref_len[a_idx + 1], (), ()),
+                        )
+                        for ia, ib, old_len, ex_st, ex_dg in end_pairs:
+                            if ia >= ib or any((li, cells[t]) in pin for t in range(ia + 1, ib)):
+                                continue
+                            pa, pb = cells[ia], cells[ib]
+                            adx = abs((pb % nx) - (pa % nx))
+                            ady = abs((pb // nx) - (pa // nx))
+                            m_ = min(adx, ady)
+                            r_ = max(adx, ady) - m_
+                            if m_ * 1.41421356 + r_ > old_len + 1e-4:
+                                continue
+                            for seg in self.octi_candidates(pa, pb, extra_st_splits=ex_st, extra_dg_splits=ex_dg):
+                                if not self.legal(net, s, seg):
+                                    continue
+                                new = cells[:ia + 1] + seg + cells[ib + 1:]
+                                if not self.contiguous(new):
+                                    continue
+                                new_P = pieces(new, nx)
+                                # Only edits that strictly remove bends (prevents destair / chamfer oscillation)
+                                if len(new_P) >= len(P):
+                                    continue
+                                nac, n90 = self._bad_turns(new_P)
+                                if nac > old_ac or n90 > old_90:
+                                    continue
+                                yield new
             q = max(r, q + 1)
 
-    def octi_candidates(self, pa, pb):
-        """Cell lists from pa (exclusive) to pb (inclusive): the two 2-segment octilinear paths, then 3-segment
-        straight-diagonal-straight paths (diagonal at 1/4, 1/2, 3/4 of the straight run) and diagonal-straight-diagonal
-        paths (diagonal split 1/2 and at the ends' 1/4)."""
+    _SPLIT_FRACS = (0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875,
+                    0.0625, 0.1875, 0.3125, 0.4375, 0.5625, 0.6875, 0.8125, 0.9375)
+
+    def octi_candidates(self, pa, pb, extra_st_splits=(), extra_dg_splits=()):
+        """Cell lists from pa (exclusive) to pb (inclusive): the two 2-segment octilinear paths (or 1-segment straight),
+        then 3-segment straight-diagonal-straight and diagonal-straight-diagonal paths (caller-supplied bend anchors +
+        fractional positions along the straight/diagonal span)."""
         nx = self.nx
         x0, y0, x1, y1 = pa % nx, pa // nx, pb % nx, pb // nx
         dx, dy = x1 - x0, y1 - y0
@@ -293,15 +372,27 @@ class Cleaner:
         dg = (sx, sy)
         seqs = [[(dg, m), (st, r)], [(st, r), (dg, m)]]
         if r >= 2 and m >= 1:
-            for f in (0.5, 0.25, 0.75):
+            splits = []
+            for a in extra_st_splits:
+                if 0 < a < r and a not in splits:
+                    splits.append(a)
+            for f in self._SPLIT_FRACS:
                 a = int(round(r * f))
-                if 0 < a < r:
-                    seqs.append([(st, a), (dg, m), (st, r - a)])
+                if 0 < a < r and a not in splits:
+                    splits.append(a)
+            for a in splits:
+                seqs.append([(st, a), (dg, m), (st, r - a)])
         if m >= 2 and r >= 1:
-            for f in (0.5, 0.25, 0.75):
+            splits = []
+            for a in extra_dg_splits:
+                if 0 < a < m and a not in splits:
+                    splits.append(a)
+            for f in self._SPLIT_FRACS:
                 a = int(round(m * f))
-                if 0 < a < m:
-                    seqs.append([(dg, a), (st, r), (dg, m - a)])
+                if 0 < a < m and a not in splits:
+                    splits.append(a)
+            for a in splits:
+                seqs.append([(dg, a), (st, r), (dg, m - a)])
         out, seen = [], set()
         for sq in seqs:
             i, j, c = x0, y0, []
@@ -317,49 +408,44 @@ class Cleaner:
         return out
 
     def reduce_bends(self, net, s, cells, pin, li):
-        """Simplify any 3- or 4-piece sub-run with no interior pins into a 1-piece straight or 2-piece octilinear
-        path with strictly fewer pieces, no increase in Euclidean length, and no newly introduced 90-degree corners
-        (eliminates redundant S-bends, pre/post-pad stub bends, and excessive meanders)."""
+        """Simplify any 3-, 4-, or 5-piece sub-run with no interior pins into a 1-, 2-, or 3-piece octilinear
+        path with strictly fewer total pieces, no increase in Euclidean length, and no newly introduced 90-degree
+        or acute corners (eliminates redundant S-bends, Z-bumps, staircases, and pre/post-pad stub bends)."""
         nx = self.nx
         P = pieces(cells, nx)
         if len(P) < 3:
             return
-
-        def _plen(cs):
-            tot = 0.0
-            for a, b in zip(cs, cs[1:]):
-                tot += 1.41421356 if ((b % nx != a % nx) and (b // nx != a // nx)) else 1.0
-            return tot
-
-        def _bad_turns(pcs):
-            n90 = n_acute = 0
-            for (k1, _, _), (k2, _, _) in zip(pcs, pcs[1:]):
-                t = abs(ANG[k1] - ANG[k2])
-                t = min(t, 8 - t)
-                if t >= 3:
-                    n_acute += 1
-                elif t == 2:
-                    n90 += 1
-            return n_acute, n90
-
-        old_ac, old_90 = _bad_turns(P)
-        for win in (4, 3):
+        old_ac, old_90 = self._bad_turns(P)
+        pref_len = [0.0]
+        for pk, pa_i, pb_i in P:
+            pref_len.append(pref_len[-1] + (pb_i - pa_i) * (1.41421356 if pk >= 4 else 1.0))
+        for win in (5, 4, 3):
             for q in range(len(P) - win + 1):
                 ia, ib = P[q][1], P[q + win - 1][2]
                 if any((li, cells[t]) in pin for t in range(ia + 1, ib)):
                     continue
                 pa, pb = cells[ia], cells[ib]
-                old_sub = cells[ia:ib + 1]
-                old_len = _plen(old_sub)
+                old_len = pref_len[q + win] - pref_len[q]
+                adx = abs((pb % nx) - (pa % nx))
+                ady = abs((pb // nx) - (pa // nx))
+                m_ = min(adx, ady)
+                r_ = max(adx, ady) - m_
+                if m_ * 1.41421356 + r_ > old_len + 1e-4:
+                    continue
                 cands = []
+                seen = set()
                 straight = self.line(pa % nx, pa // nx, pb % nx, pb // nx)
                 if straight is not None:
+                    t = tuple(straight)
+                    seen.add(t)
                     cands.append(straight)
                 for seg in self.octi_candidates(pa, pb):
-                    if len(pieces([pa] + seg, nx)) <= 2:
+                    t = tuple(seg)
+                    if t not in seen:
+                        seen.add(t)
                         cands.append(seg)
                 for seg in cands:
-                    if _plen([pa] + seg) > old_len + 1e-4:
+                    if not self.legal(net, s, seg):
                         continue
                     new = cells[:ia + 1] + seg + cells[ib + 1:]
                     if not self.contiguous(new):
@@ -367,12 +453,10 @@ class Cleaner:
                     new_P = pieces(new, nx)
                     if len(new_P) >= len(P):
                         continue
-                    nac, n90 = _bad_turns(new_P)
+                    nac, n90 = self._bad_turns(new_P)
                     if nac > old_ac or n90 > old_90:
                         continue
-                    if self.legal(net, s, seg) and not any((li, x) in pin for x in set(cells) - set(new)):
-                        yield new
-                        break
+                    yield new
 
     # ------------------------------------------------------------------ per net
     def clean_net(self, net, jog_cells, cmax, stair_cells=3):
@@ -467,25 +551,33 @@ def pitch_of(router, net):
     return float(n['track_width']) + float(P.cmat[n['cclass'], n['cclass']])
 
 
-def clean(router, nets, jog_mm=0.5, chamfer_mm=0.25, stair_mm=0.15):
-    """Staircase straightening, jog removal and chamfering over the nets; returns (jogs removed, corners
-    chamfered, staircases straightened)."""
+def clean(router, nets, jog_mm=0.5, chamfer_mm=0.25, stair_mm=0.15, passes=3):
+    """Multi-pass staircase straightening, jog removal and chamfering over the nets (multiple passes let adjacent
+    parallel staircased traces domino-straighten as space opens up); returns (jogs removed, corners chamfered,
+    staircases straightened)."""
     C = Cleaner(router)
     g = router.m.grid.g
     tj = tc = ts = 0
-    for net in nets:
-        if router.frozen(net):
-            continue
-        # Jog, stair, and chamfer limits scale with the net's pitch (track width + clearance): a lateral offset below
-        # 2 pitches on a run that could be straight is a wiggle, and wider traces get proportional 45-degree chamfers.
-        pitch = pitch_of(router, net)
-        jc = int(round(max(jog_mm, 2 * pitch * (jog_mm > 0)) / g))
-        cm = int(round(max(chamfer_mm, min(0.8, 1.0 * pitch)) / g)) if chamfer_mm > 0 else 0
-        sc = int(round(max(stair_mm, 2 * pitch * (stair_mm > 0)) / g))
-        a, b, c = C.clean_net(net, jc, cm, sc)
-        tj += a
-        tc += b
-        ts += c
+    for _ in range(max(1, passes)):
+        pj = pc = ps = 0
+        for net in nets:
+            if router.frozen(net):
+                continue
+            # Jog, stair, and chamfer limits scale with the net's pitch (track width + clearance): a lateral offset
+            # below 2 pitches on a run that could be straight is a wiggle, and wider traces get proportional chamfers.
+            pitch = pitch_of(router, net)
+            jc = int(round(max(jog_mm, 2 * pitch * (jog_mm > 0)) / g))
+            cm = int(round(max(chamfer_mm, min(0.8, 1.0 * pitch)) / g)) if chamfer_mm > 0 else 0
+            sc = int(round(max(stair_mm, 2 * pitch * (stair_mm > 0)) / g))
+            a, b, c = C.clean_net(net, jc, cm, sc)
+            pj += a
+            pc += b
+            ps += c
+        tj += pj
+        tc += pc
+        ts += ps
+        if pj + pc + ps == 0:
+            break
     router.log(f'jog removal rejections: {dict(C.why)}')
     return tj, tc, ts
 

@@ -307,7 +307,7 @@ int64_t gr_stamp_hdi(int nx, int ny, double x0, double y0, double g, int nseg, c
         const double w = rcp_trk[2 * rc], cl = rcp_trk[2 * rc + 1];
         for (int li = 0; li < nr; ++li) {
             uint32_t pm = 1u << rl_phys[li];
-            map_key[rc * nr + li] = get_key(li, pm, w / 2 + cl, w / 2 + cl, 0.0, false);
+            map_key[rc * nr + li] = get_key(li, pm, w / 2 + cl, w / 2 + cl, w / 2 + hc, false);
         }
         for (int vt = 0; vt < nvt; ++vt) {
             const double* rv = rcp_via + 3 * (rc * nvt + vt);
@@ -336,8 +336,7 @@ int64_t gr_stamp_hdi(int nx, int ny, double x0, double y0, double g, int nseg, c
             uint32_t vpm = (uint32_t)v[4];
             if ((vpm & key.pmask) == 0u) continue;
             double vr_v = v[2], dr_v = v[3];
-            double r = key.via_map ? std::max(key.b + vr_v, key.c_dr + dr_v) + margin
-                                   : key.b + vr_v + margin;
+            double r = std::max(key.b + vr_v, key.c_dr + dr_v) + margin;
             caps.insert(caps.end(), {v[0], v[1], v[0], v[1], r});
         }
         int ncap = (int)(caps.size() / 5);

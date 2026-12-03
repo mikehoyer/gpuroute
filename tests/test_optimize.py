@@ -129,6 +129,81 @@ def main():
     ok_keep = rb_keep is None
     print('reduce_bends S-bend & chamfer preserve:', ok_rb and ok_keep, (shape(rb) if rb else None), rb_keep is None)
     fails += not (ok_rb and ok_keep)
+
+    # 10. long-run staircase across open space (straight -> short diag -> long straight -> short diag -> straight)
+    #     collapses to a single jog (2 pieces) even when the middle straight piece is >> step_cells
+    long_stair = walk((20, 20), [(0, 1, 40), (1, 1, 4), (0, 1, 50), (1, 1, 4), (0, 1, 40)])
+    ds_long = next(C.destair(0, 0, long_stair, set(), 0, 3), None)
+    ok_long = (ds_long is not None and (ds_long[0], ds_long[-1]) == (long_stair[0], long_stair[-1])
+               and len(shape(ds_long)) == 2)
+    print('long-run staircase collapsed (5 -> 2):', ok_long, shape(ds_long) if ds_long else None)
+    fails += not ok_long
+
+    # 11. long-run staircase with obstacles near both ends (blocking 2-segment candidates) still collapses
+    #     into a single 3-segment straight -> combined diag -> straight path (5 -> 3 pieces)
+    #     Block diag-first from (20,20) at (22,22) and diag-last into (28,158) at (26,156)
+    C.blocked = {22 * NX + 22, 156 * NX + 26}
+    ds_3seg = next(C.destair(0, 0, long_stair, set(), 0, 3), None)
+    C.blocked = set()
+    ok_3seg = (ds_3seg is not None and (ds_3seg[0], ds_3seg[-1]) == (long_stair[0], long_stair[-1])
+               and len(shape(ds_3seg)) == 3)
+    print('corner-blocked long staircase collapsed (5 -> 3):', ok_3seg, shape(ds_3seg) if ds_3seg else None)
+    fails += not ok_3seg
+
+    # 12. 7-piece staircase with an obstacle forcing the first jog still collapses the remaining 2 jogs via sub-run
+    stair7 = walk((20, 20), [(0, 1, 20), (1, 1, 4), (0, 1, 30), (1, 1, 4), (0, 1, 30), (1, 1, 4), (0, 1, 20)])
+    # Block every path that tries to pull the first jog rightward or downward across (21..24, 38..42)
+    C.blocked = {40 * NX + 25, 45 * NX + 23, 50 * NX + 21, 55 * NX + 20, 30 * NX + 24, 22 * NX + 22}
+    ds_sub = next(C.destair(0, 0, stair7, set(), 0, 3), None)
+    C.blocked = set()
+    ok_sub = (ds_sub is not None and (ds_sub[0], ds_sub[-1]) == (stair7[0], stair7[-1])
+              and len(shape(ds_sub)) < len(shape(stair7)))
+    print('partial-obstacle 7-piece staircase sub-run collapsed:', ok_sub,
+          len(shape(stair7)), '->', len(shape(ds_sub)) if ds_sub else None)
+    fails += not ok_sub
+
+    # 13. destair must not introduce a 90-degree corner against an adjacent perpendicular piece
+    #     (0, 1) [down] -> (1, 1) [SE] -> (1, 0) [right] -> (1, 1) [SE] -> (1, 0) [right]
+    #     replacing the last 4 pieces with (1, 0) first would create a 90-deg turn after (0, 1); must put (1, 1) first
+    adj90 = walk((20, 20), [(0, 1, 15), (1, 1, 4), (1, 0, 25), (1, 1, 4), (1, 0, 25)])
+    ds_90 = next(C.destair(0, 0, adj90, set(), 0, 3), None)
+    ok_90 = (ds_90 is not None and (ds_90[0], ds_90[-1]) == (adj90[0], adj90[-1])
+             and len(shape(ds_90)) == 3 and C._bad_turns(pieces(ds_90, NX)) == (0, 0))
+    print('destair avoids introducing 90-deg corner:', ok_90, shape(ds_90) if ds_90 else None)
+    fails += not ok_90
+
+    # 14. 5-piece Z-bump in open space (straight -> +45 -> straight -> -45 -> straight) collapses to 1 straight piece
+    zbump = walk((20, 20), [(0, 1, 20), (1, 1, 4), (0, 1, 20), (-1, 1, 4), (0, 1, 20)])
+    rb_z = next(C.reduce_bends(1, 0, zbump, set(), 0), None)
+    ok_zb = (rb_z is not None and (rb_z[0], rb_z[-1]) == (zbump[0], zbump[-1]) and len(shape(rb_z)) == 1)
+    print('reduce_bends 5-piece Z-bump collapsed (5 -> 1):', ok_zb, shape(rb_z) if rb_z else None)
+    fails += not ok_zb
+
+    # 15. dg-st-dg staircase where only a non-quarter split (sp=10 of m=24) threads between obstacles
+    dg_stair = walk((10, 80), [(0, -1, 15), (1, -1, 15), (1, 0, 50), (1, -1, 9), (1, 0, 50)])
+    # Endpoints of the 4-piece staircase (pieces 1..4): (10, 65) -> (134, 41), m=24, r=100.
+    # Block every horizontal row y in 41..65 EXCEPT y = 65 - 10 = 55 at x = 70 (forcing dg-st-dg sp=10).
+    C.blocked = {y * NX + 70 for y in range(41, 66) if y != 55}
+    ds_dg = next(C.destair(0, 0, dg_stair, set(), 0, 3), None)
+    C.blocked = set()
+    ok_dg = (ds_dg is not None and (ds_dg[0], ds_dg[-1]) == (dg_stair[0], dg_stair[-1])
+             and len(shape(ds_dg)) == 4 and C._bad_turns(pieces(ds_dg, NX)) == (0, 0))
+    print('dg-st-dg fine-split staircase collapsed (5 -> 4):', ok_dg, shape(ds_dg) if ds_dg else None)
+    fails += not ok_dg
+
+    # 16. 60-piece completely-blocked staircase worst case must finish quickly (no O(run_len^4) stall)
+    import time
+    blk_stair = walk((10, 10), [(0, 1, 3), (1, 1, 2)] * 30)
+    run_set = set(blk_stair)
+    C.blocked = {j * NX + i for j in range(0, NX) for i in range(0, NX) if (j * NX + i) not in run_set}
+    t0 = time.perf_counter()
+    ds_blk = list(C.destair(0, 0, blk_stair, set(), 0, 3))
+    dt_blk = time.perf_counter() - t0
+    C.blocked = set()
+    ok_perf = (len(ds_blk) == 0 and dt_blk < 0.25)
+    print(f'60-piece blocked staircase worst-case fast ({dt_blk:.3f} s < 0.25 s):', ok_perf)
+    fails += not ok_perf
+
     print('test_optimize:', 'PASS' if not fails else f'{fails} FAIL')
     return 1 if fails else 0
 

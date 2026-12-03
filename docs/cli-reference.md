@@ -203,10 +203,10 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 
 | Parameter | Default | Description |
 |---|---|---|
-| `clean` | `0` | Enable jog removal, 45&deg; corner chamfering, and optional staircase straightening (`optimize.py`) |
+| `clean` | `0` | Enable staircase straightening, jog removal, and 45&deg; corner chamfering (`optimize.py`) |
 | `jog_mm` | `0.5` | Maximum jog segment length eligible for removal (mm) |
 | `chamfer_mm` | `0.25` | Target 45&deg; chamfer length on 90&deg; corners (mm) |
-| `stair_mm` | `0.0` | Straighten orthogonal staircases with step &le; `stair_mm` (`0` = off) |
+| `stair_mm` | `0.15` | Enable straightening of &ge;4-piece alternating staircases during `clean` (`0` = off) |
 | `repath` | `0` | Negotiated multi-net repathing of staircase/jog/short-hop defect groups (`repath.py`) |
 | `bus_space` | `1` | Re-space parallel bus &amp; corridor runs evenly across available channel width (`optimize.space_buses`, up to `bus_max_gap_mm=3.0`) |
 | `decap_first` | `0` | Route each IC power pin to its nearest decoupling cap (`decap_mm`) before the rest of the rail |

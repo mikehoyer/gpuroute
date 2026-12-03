@@ -325,6 +325,11 @@ class Legal:
                 need = max(need, self.via_pad_gap)
             if d < need + margin:
                 return False
+        # copper to existing holes (NPTH mounting holes or other-net PTH/via drills)
+        hc = self.R['hole_clearance'] + margin
+        for (n2, q, r2, npth) in self.hb.near(bb):
+            if (npth or n2 != net) and poly_poly_dist(pts, r, q, r2) < hc:
+                return False
         return True
 
     def via_ok(self, net, pos, d, drill, need_plane_net=None, anchor=None):
@@ -333,9 +338,11 @@ class Legal:
         for L in self.layers:
             if not self.copper_ok(net, L, pts, d / 2, no_smd=True):
                 return False
-        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, drill / 2 + self._reach)):
+        for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, d / 2 + self._reach)):
             dd = poly_poly_dist(pts, drill / 2, q, r2)
             if dd < R['hole_to_hole'] + 0.005:
+                return False
+            if (npth or n2 != net) and poly_poly_dist(pts, d / 2, q, r2) < R['hole_clearance'] + 0.005:
                 return False
         # hole to other-net copper
         for L in self.layers:
