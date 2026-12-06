@@ -10,7 +10,7 @@
 <p align="center">
   <img src="docs/images/carrier-4layer.png" alt="4-layer Compute Module carrier board routed with gpuroute" width="880">
   <br>
-  <em>4-layer Compute Module carrier board (127 &times; 41 mm, 88 nets, 404 pads) routed to 0 unrouted islands, 0 conflicts, and 0 new KiCad DRC errors in ~5 s on an AMD RX 7900 XTX.</em>
+  <em>4-layer Compute Module carrier board (127 &times; 41 mm, 88 nets, 404 pads) routed to 0 unrouted islands, 0 conflicts, and 0 new KiCad DRC errors — part of a suite validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (1.44 s/board mean on RTX 5060 Ti).</em>
 </p>
 
 `gpuroute` compiles a single C++17 / CUDA / HIP native core on demand and pairs it with a pure-Python (`numpy`-only for core routing) driver. It enforces **exact-geometry clearances** (including KiCad `.kicad_dru` custom rules), guarantees **byte-identical deterministic output**, and produces clean 45-degree octilinear routing with direction-aware polish, staircase/jog removal, bus spacing, pour guards, and post-route physics sign-off.
@@ -90,9 +90,10 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 
 ## Requirements
 
+- **OS**: **Linux** (POSIX; native cores compile to shared `.so` libraries on demand).
 - **Python** &ge; 3.10 with `numpy` (`scipy` optional for physics sign-off / field solver, `matplotlib` optional for congestion plots).
 - **C++17 compiler** (`g++` or `$CXX`) for the CPU core (`csrc/cpu_core.cpp`).
-- **Optional GPU toolchain** (auto-detected on first use and cached in `build/`):
+- **Optional GPU toolchain** (auto-detected on first use and cached automatically):
   - **NVIDIA CUDA**: `nvcc` (`$NVCC` or on `PATH`; architecture auto-detected or override via `GPUROUTE_CUDA_ARCH=sm_89`).
   - **AMD ROCm / HIP**: `hipcc` (`$HIPCC`, `$ROCM_PATH/bin/hipcc`, `/opt/rocm/bin/hipcc`, or on `PATH`; architecture auto-detected or override via `GPUROUTE_HIP_ARCH=gfx1100`).
 - **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9) for exporting `.kicad_pcb` boards and importing routed solutions. Core routing, placement, fanout, rendering, and all Python examples run **without** KiCad installed.
@@ -101,9 +102,13 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 
 ## Installation
 
-Install in editable mode from a clone so native sources (`csrc/`) stay alongside the Python package for on-demand compilation:
+Install directly from GitHub or a local checkout (both wheel and editable installs bundle `csrc/` for automatic on-demand compilation):
 
 ```bash
+# Install directly from GitHub
+pip install "git+https://github.com/mikehoyer/gpuroute.git"
+
+# Or clone and install in editable mode for development / running examples & tests
 git clone https://github.com/mikehoyer/gpuroute.git
 cd gpuroute
 pip install -e .
@@ -112,7 +117,7 @@ pip install -e .
 pip install -e ".[physics,plot]"
 ```
 
-Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libgpuroute_hip.so` when a GPU backend is used) compile automatically on first run and cache in `build/` (override via `GPUROUTE_BUILD`).
+Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libgpuroute_hip.so` when a GPU backend is used) compile automatically on first run and cache in `<repo>/build` for editable checkouts or `~/.cache/gpuroute/build` for wheel installs (override via `GPUROUTE_BUILD`).
 
 ---
 
@@ -217,8 +222,10 @@ write_png("preview.png", img)
 | Preset | Best For | Recommended Flags |
 |---|---|---|
 | **Fast Draft** | Quick feasibility / placement iteration | `--param max_iter=100 --param polish=0 --param clean=1` |
-| **Balanced Production** | Most 2-, 4-, and 6-layer boards | `--param max_iter=200 --param hist_inc=2.0 --param pref=-,v --param wrong_way=1.3 --param diag_cost=1.6 --param via_cost=2.0 --param b45=0.8 --param b90=2.0 --param bexit=0.8 --param polish=1 --param polish_passes=3 --param clean=1 --param bus_space=1` |
-| **Hand-Routed Polish** | Final sign-off with decap-first, repathing, & pour guards | Balanced preset + `--pour-net /+5V --param decap_first=1 --param repath=1 --param via_head=1 --param via_pad_gap=0.15 --param pour_guard=1` |
+| **Balanced Production** | Most 2-, 4-, and 6-layer boards | `--param max_iter=200 --param hist_inc=2.0 --param pref=h,v --param wrong_way=1.25 --param diag_cost=1.5 --param via_cost=2.0 --param polish=1 --param polish_passes=2 --param clean=1` |
+| **Hand-Routed Polish** | Final sign-off with decap-first, repathing, & pour guards | Balanced preset + `--pour-net /+5V --param polish_passes=3 --param polish_via_cost=10 --param decap_first=1 --param repath=1 --param via_pad_gap=0.15 --param pour_guard=1` |
+
+*(Defaults already enable `neck_down=0` with trapped-pad fallback, `pth_as_via=1`, `via_head=1`, `pad_center=1`, `bus_space=1`, `b45=0.8`, `b90=2.0`, and `bexit=0.3`.)*
 
 See [`docs/cli-reference.md`](docs/cli-reference.md) for the full parameter and CLI flag reference.
 
@@ -226,15 +233,31 @@ See [`docs/cli-reference.md`](docs/cli-reference.md) for the full parameter and 
 
 ## Performance Benchmarks
 
-Measured on the 4-layer Compute Module carrier fixture (`tests/carrier24/carrier.kicad_pcb`, 127 &times; 41 mm, 0.05 mm pitch, 2533 &times; 830 grid &times; 2 routable layers, 88 nets, 404 pads, **0 unrouted islands, 0 conflicts, 0 new KiCad DRC violations**):
+### PCBWorld-Bench (`D3-A` + `D3-B`, 109 Real KiCad Boards, Native KiCad 7 DRC)
 
-| Configuration | Backend | Wall Time | Notes |
-|---|---|---:|---|
-| Base negotiation + clean (`polish=0`) | AMD RX 7900 XTX (`hip`) | **3.0 s** | Full route + octilinear cleanup |
-| Production polish (`polish=1, polish_passes=3, clean=1`) | AMD RX 7900 XTX (`hip`) | **5.1 s** | 45&deg; direction-aware polish |
-| Compact 2-layer / 4-layer / 6-layer boards (30&ndash;50 mm) | CPU (`--threads 8`) | **1&ndash;12 s** | Multi-threaded C++17 `CpuCore` + `PolishCore` |
+Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) real-world boards from `LGAI-Research/PCBWorld` (`benchmarks/pcbworld_bench.py`, `polish=1, polish_passes=2, clean=1`):
 
-CPU/GPU parity is continuously checked on every test run (`tests/test_parity.py`, `tests/test_parity_dir.py`): CPU and GPU wave-expansion costs match to within `< 1e-6` relative error.
+| Metric (109 Boards) | RTX 5060 Ti (`cuda`) | CPU 4-Thread (`cpu`) | Human Reference |
+|---|---:|---:|---:|
+| **Routing Clean Pass** | **109/109 (100.0%)** | 109/109 (100.0%) | &mdash; |
+| **Strict KiCad-7 Clean Pass (`D3-B`)** | **106/109 (97.25%)**† (**10/10**) | 106/109 (10/10) | &mdash; |
+| **Mean Wirelength** | **168.75 mm** (**&minus;18.4%** vs. ref) | 168.95 mm | 206.90 mm |
+| **Mean Vias / Board** | **3.18** | 3.15 | 1.69 |
+| **Off-Center PTH Pads** | **0 / 1,568 (0.0%)** | 0 / 1,568 | &mdash; |
+| **Mean / Median / Max Route Time** | **1.44 s / 0.96 s / 10.67 s** (**4.34&times;**) | 6.25 s / 2.59 s / 48.90 s | &mdash; |
+
+† The 3 non-strict `D3-A` boards have pre-existing upstream `invalid_outline` errors (`0` routing DRC errors, `0` unconnected).
+
+### High-Density Fixtures &amp; Kernel Speedups
+
+| Benchmark | Backend | Result |
+|---|---|---|
+| Undirected search parity (`carrier24`, `test_parity.py`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **7.8&times;&ndash;20&times;** GPU speedup (`0` failures, max rel diff `2.14e-07`) |
+| Directional polish parity (`carrier24` &amp; `0260`, `test_parity_dir.py --via-head 1`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **16.3&times;&ndash;25.7&times;** GPU speedup (`0` failures, max rel diff `1.95e-07`) |
+| 4-layer `carrier24` full 3-pass polish + pour guard (`tests/test_determinism.py`) | AMD RX 7900 XTX (`hip`) | **60.1 s** wall (0 unrouted, 0 conflicts, 0 new KiCad DRC errors) |
+| 6-layer `F450-Silent4` 4-in-1 ESC (278 parts, 217 nets, 1,381 pads) | CPU / GPU (`examples/08_f450_silent4_esc.py`) | **3,231 tracks, 780 vias**, 0 unconnected, 0 new KiCad DRC errors |
+
+See [`STATUS.md`](STATUS.md) for detailed stage timings and kernel optimization breakdowns.
 
 ---
 
@@ -258,7 +281,7 @@ Every tool is installed as a console script and also runnable via `python3 -m <m
 
 | Variable | Description |
 |---|---|
-| `GPUROUTE_BUILD` | Directory for compiled native `.so` libraries (default: `<repo>/build`) |
+| `GPUROUTE_BUILD` | Directory for compiled native `.so` libraries (default: `<repo>/build` for editable checkouts, `~/.cache/gpuroute/build` for wheel installs) |
 | `GPUROUTE_THREADS` | CPU worker threads for native C++ routines (default: `min(8, ncpu)`) |
 | `GPUROUTE_DEVICE` | Default GPU device index (default: `0`) |
 | `GPUROUTE_DEVICES` | Comma-separated GPU indices for multi-GPU runners, or `auto` |

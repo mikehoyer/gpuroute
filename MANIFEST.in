@@ -4,6 +4,7 @@ include CHANGELOG.md
 include CONTRIBUTING.md
 include DESIGN.md
 include STATUS.md
+include setup.py
 recursive-include csrc *.cpp *.cu *.h
 recursive-include gpuroute/rules *.json
 recursive-include kicad *.py

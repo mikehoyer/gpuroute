@@ -1,15 +1,49 @@
 """ctypes bindings to the compute cores: libgpuroute_cpu.so (C++ reference) and libgpuroute_cuda/hip.so.
 
-Libraries are looked up in $GPUROUTE_BUILD (default: <repo>/build); the CPU one is compiled on first use with g++.
+Libraries are looked up in $GPUROUTE_BUILD (default: <repo>/build for editable checkouts, else ~/.cache/gpuroute/build);
+the CPU one is compiled on first use with g++.
 """
 import ctypes as C
+import hashlib
 import os
 import subprocess
 
 import numpy as np
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BUILD = os.environ.get('GPUROUTE_BUILD', os.path.join(REPO, 'build'))
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(PKG_DIR)
+
+
+def _find_csrc():
+    for d in (os.path.join(REPO, 'csrc'), os.path.join(PKG_DIR, '_csrc')):
+        if os.path.isfile(os.path.join(d, 'cpu_core.cpp')):
+            return d
+    raise FileNotFoundError(f'native sources (csrc/) not found beside {PKG_DIR}')
+
+
+def _default_build_dir():
+    if os.environ.get('GPUROUTE_BUILD'):
+        return os.environ['GPUROUTE_BUILD']
+    repo_csrc = os.path.join(REPO, 'csrc', 'cpu_core.cpp')
+    if os.path.isfile(repo_csrc):
+        repo_build = os.path.join(REPO, 'build')
+        probe = repo_build if os.path.exists(repo_build) else REPO
+        if os.access(probe, os.W_OK):
+            return repo_build
+    cache = os.environ.get('XDG_CACHE_HOME') or os.path.join(os.path.expanduser('~'), '.cache')
+    return os.path.join(cache, 'gpuroute', 'build')
+
+
+def _files_hash(paths):
+    h = hashlib.sha256()
+    for p in paths:
+        with open(p, 'rb') as f:
+            h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+CSRC = _find_csrc()
+BUILD = _default_build_dir()
 
 i32p, i64p, f32p, f64p, u8p, u32p = (C.POINTER(C.c_int32), C.POINTER(C.c_int64), C.POINTER(C.c_float),
                                      C.POINTER(C.c_double), C.POINTER(C.c_uint8), C.POINTER(C.c_uint32))
@@ -21,22 +55,33 @@ def _ptr(a, t):
 
 def build_cpu():
     os.makedirs(BUILD, exist_ok=True)
-    src = os.path.join(REPO, 'csrc', 'cpu_core.cpp')
+    src = os.path.join(CSRC, 'cpu_core.cpp')
     so = os.path.join(BUILD, 'libgpuroute_cpu.so')
-    if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(src):
-        # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
-        cxx = os.environ.get('CXX', 'g++')
-        tmp = f'{so}.tmp.{os.getpid()}'
+    meta_path = so + '.meta'
+    cxx = os.environ.get('CXX', 'g++')
+    meta = f'{cxx}|{_files_hash([src])}'
+    if os.path.exists(so):
         try:
-            subprocess.run([cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
-                            '-o', tmp, src], check=True)
-            os.replace(tmp, so)
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+            with open(meta_path) as f:
+                if f.read().strip() == meta:
+                    return so
+        except OSError:
+            if os.path.getmtime(so) >= os.path.getmtime(src):
+                return so
+    # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
+    tmp = f'{so}.tmp.{os.getpid()}'
+    try:
+        subprocess.run([cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
+                        '-o', tmp, src], check=True)
+        os.replace(tmp, so)
+        with open(meta_path, 'w') as f:
+            f.write(meta + '\n')
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     return so
 
 

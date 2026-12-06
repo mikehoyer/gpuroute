@@ -3,7 +3,7 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-06
 
 ### Added
 - **24-Layer PCB Stackup Support (CPU &amp; GPU)**:
@@ -16,8 +16,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Coupled Differential-Pair Routing &amp; Serpentine Length/Skew Tuning**:
   - New `gpuroute.diffpair` module: pair-inflated centreline routing with constant intra-pair gap, 45&deg; mitered parallel P/N tracks, symmetric via pairs at layer changes, and auto-extraction of KiCad diff pairs in `kicad/export.py`.
   - New `gpuroute.length_tune` module: 45&deg;-chamfered trombone/serpentine meander synthesis for intra-pair skew and bus `length_groups` (including `.kicad_dru` `skew`/`length` rules), verified in `gpuroute.signoff`.
+- **Routing Aesthetics &amp; Hand-Routed Defaults**:
+  - Turned neck-down off by default (`neck_down=0`) with automatic per-net fallback for physically trapped/unattachable fine-pitch pads, plus `no_neck_first=1` and post-polish `widen_necks`.
+  - Added 0-cost PTH-as-via layer-transition portals (`pth_as_via=1`, `vblock == 255`) across CPU and GPU kernels (`−39%` vias across PCBWorld-Bench).
+  - Enabled `via_head=1`, `pad_center=1` (`0/1,568` off-center PTH pads), `bus_space=1` (with pad-terminated end-piece 45&deg; dog-leg spreading), `center_smd_jumpers`, `reduce_bends`, default staircase elimination, and tuned bend/exit defaults (`b45=0.8`, `b90=2.0`, `bexit=0.3`).
+- **PCBWorld-Bench Harness &amp; Example 08**:
+  - Added `benchmarks/pcbworld_bench.py` (`D3-A` + `D3-B`, 109 real KiCad boards evaluated through native KiCad DRC: **109/109 Routing Clean Pass**, **1.44 s/board** mean on RTX 5060 Ti).
+  - Added `examples/08_f450_silent4_esc.py` (6-layer 2 oz 4-in-1 FOC drone ESC fixture with showcase renders).
+- **Non-Editable Wheel &amp; Cache Packaging**:
+  - Added `setup.py` `build_py` hook to bundle `csrc/` into non-editable wheel installs, automatic `~/.cache/gpuroute/build` fallback when `<repo>/build` is absent or read-only, and source-hash `.meta` invalidation in `gpuroute/core.py` and `gpuroute/gpu.py`.
 - **Tests &amp; Examples**:
-  - Added `tests/test_hdi_multilayer.py`, `tests/test_diffpair_tuning.py` (including live 6-layer KiCad HDI + diff-pair + serpentine DRC round-trip), `examples/06_hdi_12layer_microvias.py`, and `examples/07_diffpair_and_length_tuning.py`.
+  - Added `tests/test_hdi_multilayer.py`, `tests/test_diffpair_tuning.py` (including live 6-layer KiCad HDI + diff-pair + serpentine DRC round-trip), expanded `tests/test_pcb_regressions.py` and `tests/test_optimize.py`, and added `examples/06_hdi_12layer_microvias.py` and `examples/07_diffpair_and_length_tuning.py`.
+
+### Fixed
+- Guarded zero-cost transitions in `csrc/gpu_core.cu` (`relax_tile_impl`, `relax_tile_dir_shm`, `relax_tile_dir_gmem`) against Bellman-Ford equal-distance parent-pointer cycles at 0-cost PTH portals.
+- Fixed VIPPO/hole-clearance symmetry in `csrc/cpu_core.cpp`, `gpuroute/physroute.py`, and KiCad 7 `PCB_TEXT` copper bbox + empty `LT_POWER` layer export in `kicad/export.py`.
+- Fixed 2-D `vblock` indexing and polish-cost parity checks in `tests/test_parity.py` and `tests/test_parity_dir.py`.
 
 ## [0.1.0] - 2026-12-02
 

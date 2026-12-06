@@ -11,6 +11,24 @@
 | Deterministic export & routing | Done | `tests/test_determinism.py` (byte-identical `problem.json` and `solution.json`) |
 | Physics-aware routing, field solver, sheet solver & sign-off | Done | `gpuroute/physics.py`, `gpuroute/physroute.py`, `gpuroute/fieldsolve.py`, `gpuroute/sheet.py`, `gpuroute/signoff.py`, `csrc/gpu_sheet.cu`, `tests/test_physics.py`, `tests/test_sheet.py`, `tests/test_fieldsolve.py` |
 | Placement checker, congestion-aware placer & fanout | Done | `gpuroute/placecheck.py`, `gpuroute/placer.py`, `gpuroute/fanout.py`, `csrc/gpu_place.cu`, `gpuroute/rules/*.json`, `tests/test_placecheck.py`, `tests/test_placer.py`, `tests/test_fanout.py` |
+| 24-layer stackups & HDI blind/buried/microvias | Done | `csrc/gpu_core.cu`, `csrc/cpu_core.cpp`, `gpuroute/model.py`, `gpuroute/fanout.py`, `tests/test_hdi_multilayer.py` |
+| Coupled diff pairs & serpentine length/skew tuning | Done | `gpuroute/diffpair.py`, `gpuroute/length_tune.py`, `tests/test_diffpair_tuning.py` |
+| Routing aesthetics & PCBWorld-Bench harness | Done | `gpuroute/router.py`, `gpuroute/optimize.py`, `benchmarks/pcbworld_bench.py`, `tests/test_pcb_regressions.py` |
+
+## PCBWorld-Bench (`D3-A` + `D3-B`, 109 Real KiCad Boards, Native KiCad 7 DRC)
+
+Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) boards from `LGAI-Research/PCBWorld` (`benchmarks/pcbworld_bench.py`, `polish=1, polish_passes=2, clean=1`):
+
+| Metric | `D3-A` (99) CUDA | `D3-B` (10) CUDA | **ALL (109) CUDA** | **ALL (109) CPU (4T)** | Human Reference |
+|---|---:|---:|---:|---:|---:|
+| Routing Clean Pass | 99/99 (100.0%) | 10/10 (100.0%) | **109/109 (100.0%)** | 109/109 (100.0%) | — |
+| Strict KiCad-7 Clean Pass | 96/99 (96.97%)† | 10/10 (100.0%) | **106/109 (97.25%)** | 106/109 (97.25%) | — |
+| Mean Wirelength | 136.89 mm | 484.07 mm | **168.75 mm (−18.4%)** | 168.95 mm | 206.90 mm |
+| Mean Vias / Board | 2.40 | 10.90 | **3.18** | 3.15 | 1.69 |
+| Off-Center PTH Pads | — | — | **0 / 1,568 (0.0%)** | 0 / 1,568 (0.0%) | — |
+| Mean / Median / Max Route Time | 1.18 / 0.95 / 7.05 s | 3.93 / 2.90 / 10.67 s | **1.44 / 0.96 / 10.67 s** | 6.25 / 2.59 / 48.90 s | — |
+
+† The 3 non-strict `D3-A` boards (`0001`, `0002`, `0030`) carry pre-existing upstream `invalid_outline` errors (`0` routing DRC errors, `0` unconnected). CUDA timings measured sequentially on a single NVIDIA GeForce RTX 5060 Ti (`sm_120`, 156.6 s total wall time for all 109 boards).
 
 ## Representative Benchmarks (`tests/carrier24`, 4-layer board, 60 nets, 271 islands, 0.05 mm grid)
 

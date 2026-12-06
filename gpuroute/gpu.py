@@ -11,12 +11,12 @@ import subprocess
 
 import numpy as np
 
-from .core import BUILD, REPO, CpuCore, _ptr, i32p, i64p, f32p, u8p, u32p, target_box
+from .core import BUILD, CSRC, REPO, CpuCore, _files_hash, _ptr, i32p, i64p, f32p, u8p, u32p, target_box
 
 NSMAX = 49
 MAX_VT = 16
 TILE = 16
-SRC = [os.path.join(REPO, 'csrc', f) for f in ('gpu_core.cu', 'gpu_runtime.h')]
+SRC = [os.path.join(CSRC, f) for f in ('gpu_core.cu', 'gpu_runtime.h')]
 
 
 def find_nvcc():
@@ -84,7 +84,7 @@ def build_lib(backend, src_name, lib_name, arch=None):
     os.makedirs(BUILD, exist_ok=True)
     so = os.path.join(BUILD, f'lib{lib_name}_{backend}.so')
     meta_path = so + '.meta'
-    src = [os.path.join(REPO, 'csrc', src_name), SRC[1]]
+    src = [os.path.join(CSRC, src_name), SRC[1]]
     if backend == 'cuda':
         compiler = find_nvcc()
         arch = arch or detect_cuda_arch()
@@ -100,8 +100,8 @@ def build_lib(backend, src_name, lib_name, arch=None):
                         f'-Wl,-rpath,{lib}']
     else:
         raise ValueError(f'unknown GPU backend: {backend!r}')
-    meta = f'{os.path.realpath(compiler)}|{arch}'
-    if os.path.exists(so) and os.path.getmtime(so) >= max(os.path.getmtime(f) for f in src):
+    meta = f'{os.path.realpath(compiler)}|{arch}|{_files_hash(src)}'
+    if os.path.exists(so):
         try:
             with open(meta_path) as f:
                 if f.read().strip() == meta:
