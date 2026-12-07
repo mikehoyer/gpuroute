@@ -3,6 +3,21 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **KiCad CLI & Workflow Parity**:
+  - Added `--reroute-unlocked` and `--optimize-only` to keep locked copper fixed while rerouting or polishing unlocked tracks/vias (`kicad/export.py`, `gpuroute.route`), plus `--replace-unlocked` and atomic `--in-place` (with `.bak` backup) in `kicad/import_solution.py`.
+  - Added selective routing (`--only-net` globs, `--only-netclass`, `--region`), layer/via controls (`--disable-layer`, `--no-vias` global or per-netclass), `--auto-pour`, `--best-effort` conflict-free partial output, `--progress-json`, and presets (`--preset fast|balanced|quality|single-sided`).
+- **KiCad PCM Action Plugin (`kicad_plugin/`)**:
+  - Added a clean-room KiCad 7/8/9 `ActionPlugin` (`Route with gpuroute`) with a `wxPython` configuration dialog, live progress bar &amp; log, **Stop &amp; Keep Best** graceful cancellation, in-place undoable board updates, and a PCM zip packager (`tools/build_kicad_pcm.py`).
+- **Cross-Platform Prebuilt CPU Wheels**:
+  - Added portable `GR_API` C++17 exports in `csrc/cpu_core.cpp`, prebuilt `.so`/`.dylib`/`.dll` loading in `gpuroute/core.py`, `GPUROUTE_BUILD_NATIVE=1` wheel building in `setup.py`, and `.github/workflows/wheels.yml` (`cibuildwheel` across Linux, macOS, and Windows).
+- **Specctra `.dsn` / `.ses` Bridge (`gpuroute-dsn`)**:
+  - Added clean-room Specctra DSN parser and SES session writer in `gpuroute/dsn.py` with full CLI support and KiCad round-trip DRC verification (`tests/test_dsn_ses.py`).
+- **Via Reduction, Tangent-Arc Corner Fillets &amp; Multi-Via Fallback**:
+  - Added cooperative multi-net via reduction (`optimize.reduce_vias`, enabled in `--preset quality` or `--param reduce_vias=1`), exact-clearance tangent-arc corner filleting (`--fillets MM` / `fillet_mm`, emitted as native KiCad `PCB_ARC`), and automatic `.kicad_pro` `via_dimensions` fallback via export in `kicad/export.py`.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

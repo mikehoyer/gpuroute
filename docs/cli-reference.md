@@ -16,17 +16,41 @@ gpuroute problem.json solution.json [options]
 
 | Flag | Default | Description |
 |---|---|---|
+| `--preset {fast,balanced,quality,single-sided}` | *(none)* | Speed/quality preset (explicit `--param` flags override preset values) |
 | `--pitch MM` | `0.05` | Routing grid pitch in mm (smaller = finer grid, more VRAM/time) |
 | `--backend {auto,cpu,cuda,hip}` | `auto` | Compute backend (`auto` prefers CUDA/HIP when both device and compiler are available) |
 | `--device N` | `$GPUROUTE_DEVICE` or `0` | GPU device ordinal among visible devices |
 | `--threads N` | `1` | Worker threads for CPU backend (`GPUROUTE_THREADS` controls native helpers) |
 | `--skip-net NAME` | *(none)* | Skip routing a net (repeatable) |
+| `--only-net GLOB` | *(none)* | Route only nets matching this name or fnmatch glob (repeatable) |
+| `--only-netclass CLASS` | *(none)* | Route only nets in this netclass (repeatable) |
+| `--region X0,Y0,X1,Y1` | *(none)* | Route only nets touching bounding box `[X0,X1] x [Y0,Y1]` in mm |
+| `--disable-layer LAYER` | *(none)* | Disable routing on a copper layer, e.g. `F.Cu` (repeatable) |
+| `--no-vias [CLASS ...]` | *(off)* | Forbid vias globally (no arguments) or for specific netclasses |
 | `--pour-net NAME` | *(none)* | Treat a copper pour on a routing layer as a plane (tracks end inside pour without a via; repeatable) |
+| `--auto-pour` | `false` | Automatically treat signal-layer copper zones as pour nets |
+| `--reroute-unlocked` | `false` | Keep only locked tracks/vias fixed; rip up and reroute unlocked copper |
+| `--optimize-only` | `false` | Load unlocked tracks/vias and run polish/cleanup without PathFinder rip-up |
+| `--best-effort` | `false` | If conflicts remain after `max_iter` or early stop, drop the minimal conflicting nets for 0-conflict output |
+| `--fillets MM` | `0.0` | Tangent-arc corner fillet radius in mm (`0` = off; emits `PCB_ARC` segments) |
+| `--progress-json` | `false` | Emit NDJSON progress events to stdout for GUI/plugin integration |
 | `--param KEY=VAL` | *(none)* | Override a `Params` router parameter (repeatable; see table below) |
 | `--save-routes FILE.npz` | *(none)* | Save route checkpoint after octilinear smoothing |
 | `--save-final FILE.npz` | *(none)* | Save final route checkpoint after polish/cleanup |
 | `--resume FILE.npz` | *(none)* | Resume from a saved checkpoint (runs polish and later passes only) |
 | `--version` | — | Print `gpuroute` version and exit |
+
+---
+
+### `gpuroute-dsn` (`python3 -m gpuroute.dsn`)
+
+Route a Specctra `.dsn` design file directly into a Specctra `.ses` session file (no `pcbnew` required).
+
+```bash
+gpuroute-dsn board.dsn board.ses [--preset balanced] [--pitch 0.05] [--backend auto|cpu|cuda|hip] [--threads 4]
+```
+
+Supports `--preset`, `--pitch`, `--backend`, `--threads`, `--skip-net`, `--only-net`, `--only-netclass`, `--region`, `--disable-layer`, `--no-vias`, `--pour-net`, `--auto-pour`, `--reroute-unlocked`, `--best-effort`, `--param`, `--save-problem`, and `--save-solution`.
 
 ---
 

@@ -267,13 +267,22 @@ Every tool is installed as a console script and also runnable via `python3 -m <m
 
 | Command | Module | Purpose |
 |---|---|---|
-| `gpuroute` | `gpuroute.route` | Autoroute `problem.json` &rarr; `solution.json` |
+| `gpuroute` | `gpuroute.route` | Autoroute `problem.json` &rarr; `solution.json` (presets, unlocked reroute/optimize, selective routing, best-effort, arc fillets) |
+| `gpuroute-dsn` | `gpuroute.dsn` | Route Specctra `.dsn` &rarr; `.ses` directly without `pcbnew` |
 | `gpuroute-fanout` | `gpuroute.fanout` | Generate BGA / QFN / connector / passive fanout |
 | `gpuroute-placer` | `gpuroute.placer` | Congestion-aware component placement |
 | `gpuroute-placecheck` | `gpuroute.placecheck` | Courtyard / keepout / decap / DFM placement checker |
 | `gpuroute-physroute` | `gpuroute.physroute` | Post-route high-current via arrays &amp; GND return vias |
 | `gpuroute-signoff` | `gpuroute.signoff` | DC IR drop, ampacity, Z0/SI, 3-D thermal, &amp; DFM report |
 | `gpuroute-render` | `gpuroute.render` | Render board copper and routed tracks to PNG |
+
+### KiCad PCM Action Plugin
+
+`kicad_plugin/` provides a native KiCad 7/8/9 Action Plugin (`Route with gpuroute`) with a GUI dialog for presets, layer enable/disable, locked vs. unlocked track handling, selective net filtering, live progress, **Stop &amp; Keep Best** cancellation, and in-place undoable board updates. Build a standalone PCM zip with:
+
+```bash
+python3 tools/build_kicad_pcm.py
+```
 
 ---
 
