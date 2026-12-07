@@ -3,12 +3,12 @@
 [![CI](https://github.com/mikehoyer/gpuroute/actions/workflows/ci.yml/badge.svg)](https://github.com/mikehoyer/gpuroute/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![Backends](https://img.shields.io/badge/backends-CUDA%20%7C%20ROCm%20HIP%20%7C%20CPU-76b900.svg)](#requirements)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/mikehoyer/gpuroute/blob/master/LICENSE)
 
 **GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9).**
 
 <p align="center">
-  <img src="docs/images/carrier-4layer.png" alt="4-layer Compute Module carrier board routed with gpuroute" width="880">
+  <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/carrier-4layer.png" alt="4-layer Compute Module carrier board routed with gpuroute" width="880">
   <br>
   <em>4-layer Compute Module carrier board (127 &times; 41 mm, 88 nets, 404 pads) routed to 0 unrouted islands, 0 conflicts, and 0 new KiCad DRC errors — part of a suite validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (1.44 s/board mean on RTX 5060 Ti).</em>
 </p>
@@ -23,23 +23,23 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 
 | 2-Layer Dense MCU + Bus & Keepout | 4-Layer 3 A Buck + Physics Via Arrays |
 | :---: | :---: |
-| <img src="docs/images/mcu-2layer.png" alt="2-layer MCU board" width="420"> | <img src="docs/images/buck-physics-4layer.png" alt="4-layer high-current buck board" width="420"> |
-| No inner planes; QFP, SOIC, headers, keepout, parallel bus spacing ([example](examples/02_python_api_2layer.py)) | 3 A power rail, 2&times;2 current via arrays, GND return vias, IR/thermal sign-off ([example](examples/05_physics_signoff.py)) |
+| <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/mcu-2layer.png" alt="2-layer MCU board" width="420"> | <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/buck-physics-4layer.png" alt="4-layer high-current buck board" width="420"> |
+| No inner planes; QFP, SOIC, headers, keepout, parallel bus spacing ([example](https://github.com/mikehoyer/gpuroute/blob/master/examples/02_python_api_2layer.py)) | 3 A power rail, 2&times;2 current via arrays, GND return vias, IR/thermal sign-off ([example](https://github.com/mikehoyer/gpuroute/blob/master/examples/05_physics_signoff.py)) |
 
 | 6-Layer 0.5 mm BGA VIP Fanout (4 Signal Layers) | Non-Rectangular L-Shape with Milled Cutout |
 | :---: | :---: |
-| <img src="docs/images/bga05-6layer.png" alt="6-layer 0.5 mm BGA VIP board" width="420"> | <img src="docs/images/lshape-cutout.png" alt="L-shaped board with interior cutout" width="420"> |
-| `jlc_vip` via-in-pad escape across `F.Cu`, `In2.Cu`, `In3.Cu`, `B.Cu` ([example](examples/03_bga_fanout_and_6layer.py)) | Concave board outline + interior milled slot routed cleanly around edges |
+| <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/bga05-6layer.png" alt="6-layer 0.5 mm BGA VIP board" width="420"> | <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/lshape-cutout.png" alt="L-shaped board with interior cutout" width="420"> |
+| `jlc_vip` via-in-pad escape across `F.Cu`, `In2.Cu`, `In3.Cu`, `B.Cu` ([example](https://github.com/mikehoyer/gpuroute/blob/master/examples/03_bga_fanout_and_6layer.py)) | Concave board outline + interior milled slot routed cleanly around edges |
 
 | Placement Optimization — Before (Scattered) | Placement Optimization — After (`placer` + `fanout` + `route`) |
 | :---: | :---: |
-| <img src="docs/images/placement-before.png" alt="Before placement optimization" width="420"> | <img src="docs/images/placement-after.png" alt="After placement optimization" width="420"> |
-| Scattered decaps, courtyard overlaps, long Manhattan wirelength | 0 placement FAILs, shorter routed length, automatic plane fanout ([example](examples/04_placement_pipeline.py)) |
+| <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/placement-before.png" alt="Before placement optimization" width="420"> | <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/placement-after.png" alt="After placement optimization" width="420"> |
+| Scattered decaps, courtyard overlaps, long Manhattan wirelength | 0 placement FAILs, shorter routed length, automatic plane fanout ([example](https://github.com/mikehoyer/gpuroute/blob/master/examples/04_placement_pipeline.py)) |
 
 | 6-Layer 2 oz Cu 4-in-1 FOC Motor ESC | Front Power Stage (`F.Cu`) &amp; Back Control Side (`B.Cu`) |
 | :---: | :---: |
-| <img src="docs/images/esc-6layer.png" alt="6-layer 2 oz Cu 4-in-1 FOC motor ESC routed with gpuroute" width="420"> | <img src="docs/images/esc-6layer-front.png" alt="6-layer motor ESC front power stage" width="205"> <img src="docs/images/esc-6layer-back.png" alt="6-layer motor ESC back MCU and brake chopper side" width="205"> |
-| 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,231 tracks, 780 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_6layer_motor_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + direct-solder wire pads on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
+| <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/esc-6layer.png" alt="6-layer 2 oz Cu 4-in-1 FOC motor ESC routed with gpuroute" width="420"> | <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/esc-6layer-front.png" alt="6-layer motor ESC front power stage" width="205"> <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/esc-6layer-back.png" alt="6-layer motor ESC back MCU and brake chopper side" width="205"> |
+| 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,231 tracks, 780 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](https://github.com/mikehoyer/gpuroute/blob/master/examples/08_6layer_motor_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + direct-solder wire pads on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
 
 ---
 
@@ -80,11 +80,11 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
   - `kicad/import_solution.py` writes routed tracks and vias into a copy of the board, refills zones safely, and runs KiCad DRC.
   - `kicad/drc_diff.py` diffs baseline vs. routed DRC reports so only router-introduced violations are flagged.
 - **Rule-Driven Placement & Fanout (`gpuroute.placer`, `gpuroute.placecheck`, `gpuroute.fanout`)**
-  - Data-driven placement and fanout rules in `gpuroute/rules/*.json` ([docs/placement-and-fanout.md](docs/placement-and-fanout.md)).
+  - Data-driven placement and fanout rules in `gpuroute/rules/*.json` ([docs/placement-and-fanout.md](https://github.com/mikehoyer/gpuroute/blob/master/docs/placement-and-fanout.md)).
   - Congestion-aware placement with optional automatic top/bottom side assignment and courtyard/keepout/decap checking.
   - Automatic BGA (dog-bone & via-in-pad), QFN (exposed thermal pad arrays), fine-pitch row connectors, and passive fanout across fab profiles (`jlc_std`, `jlc_bga`, `jlc_vip`, etc.).
 - **Physics-Aware Routing & Sign-Off (`gpuroute.physics`, `gpuroute.physroute`, `gpuroute.signoff`)**
-  - IPC-2152 / IPC-2221 ampacity sizing, 2-D Laplace controlled-impedance solver (`gpuroute.fieldsolve`), GPU/CPU 2-D sheet solver (`csrc/gpu_sheet.cu`) for IR drop, current density, and 3-D thermal spreading, plus post-route current via arrays and GND return vias ([docs/physics-aware-routing.md](docs/physics-aware-routing.md)).
+  - IPC-2152 / IPC-2221 ampacity sizing, 2-D Laplace controlled-impedance solver (`gpuroute.fieldsolve`), GPU/CPU 2-D sheet solver (`csrc/gpu_sheet.cu`) for IR drop, current density, and 3-D thermal spreading, plus post-route current via arrays and GND return vias ([docs/physics-aware-routing.md](https://github.com/mikehoyer/gpuroute/blob/master/docs/physics-aware-routing.md)).
 
 ---
 
@@ -125,7 +125,7 @@ Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libg
 
 ### Try It Immediately (No KiCad Required)
 
-Run any of the self-contained examples in [`examples/`](examples/README.md) — every Python example runs in seconds on CPU (or GPU):
+Run any of the self-contained examples in [`examples/`](https://github.com/mikehoyer/gpuroute/blob/master/examples/README.md) — every Python example runs in seconds on CPU (or GPU):
 
 ```bash
 # 2-layer dense MCU board via Python API (routing + stats + PNG render)
@@ -174,7 +174,7 @@ python3 kicad/import_solution.py my_board.kicad_pcb /dev/null out/baseline --emp
 python3 kicad/drc_diff.py out/baseline/drc.rpt out/routed/drc.rpt
 ```
 
-See [`examples/01_kicad_workflow.sh`](examples/01_kicad_workflow.sh) for a ready-to-run shell script covering the entire KiCad round-trip.
+See [`examples/01_kicad_workflow.sh`](https://github.com/mikehoyer/gpuroute/blob/master/examples/01_kicad_workflow.sh) for a ready-to-run shell script covering the entire KiCad round-trip.
 
 ### Python API Example
 
@@ -227,7 +227,7 @@ write_png("preview.png", img)
 
 *(Defaults already enable `neck_down=0` with trapped-pad fallback, `pth_as_via=1`, `via_head=1`, `pad_center=1`, `bus_space=1`, `b45=0.8`, `b90=2.0`, and `bexit=0.3`.)*
 
-See [`docs/cli-reference.md`](docs/cli-reference.md) for the full parameter and CLI flag reference.
+See [`docs/cli-reference.md`](https://github.com/mikehoyer/gpuroute/blob/master/docs/cli-reference.md) for the full parameter and CLI flag reference.
 
 ---
 
@@ -257,7 +257,7 @@ Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) real-wo
 | 4-layer `carrier24` full 3-pass polish + pour guard (`tests/test_determinism.py`) | AMD RX 7900 XTX (`hip`) | **60.1 s** wall (0 unrouted, 0 conflicts, 0 new KiCad DRC errors) |
 | 6-layer 4-in-1 FOC Motor ESC (278 parts, 217 nets, 1,381 pads) | CPU / GPU (`examples/08_6layer_motor_esc.py`) | **3,231 tracks, 780 vias**, 0 unconnected, 0 new KiCad DRC errors |
 
-See [`STATUS.md`](STATUS.md) for detailed stage timings and kernel optimization breakdowns.
+See [`STATUS.md`](https://github.com/mikehoyer/gpuroute/blob/master/STATUS.md) for detailed stage timings and kernel optimization breakdowns.
 
 ---
 
@@ -317,15 +317,15 @@ python3 tools/rules_doc.py --check
 
 ## Documentation & Resources
 
-- [**`examples/README.md`**](examples/README.md) — Runnable scripts & annotated sidecar JSON templates
-- [**`docs/cli-reference.md`**](docs/cli-reference.md) — Complete CLI flags and router `--param` reference
-- [**`DESIGN.md`**](DESIGN.md) — Core algorithm, obstacle rasterization, PathFinder negotiation, and GPU tile relaxation
-- [**`docs/placement-and-fanout.md`**](docs/placement-and-fanout.md) — Placement &amp; fanout rules (generated from `gpuroute/rules/*.json`)
-- [**`docs/physics-aware-routing.md`**](docs/physics-aware-routing.md) — Electrical, thermal, and DFM physics-aware routing &amp; sign-off
-- [**`STATUS.md`**](STATUS.md) — Benchmark results and verification summary
-- [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Development setup, testing, and contribution guide
-- [**`CHANGELOG.md`**](CHANGELOG.md) — Release history
+- [**`examples/README.md`**](https://github.com/mikehoyer/gpuroute/blob/master/examples/README.md) — Runnable scripts & annotated sidecar JSON templates
+- [**`docs/cli-reference.md`**](https://github.com/mikehoyer/gpuroute/blob/master/docs/cli-reference.md) — Complete CLI flags and router `--param` reference
+- [**`DESIGN.md`**](https://github.com/mikehoyer/gpuroute/blob/master/DESIGN.md) — Core algorithm, obstacle rasterization, PathFinder negotiation, and GPU tile relaxation
+- [**`docs/placement-and-fanout.md`**](https://github.com/mikehoyer/gpuroute/blob/master/docs/placement-and-fanout.md) — Placement &amp; fanout rules (generated from `gpuroute/rules/*.json`)
+- [**`docs/physics-aware-routing.md`**](https://github.com/mikehoyer/gpuroute/blob/master/docs/physics-aware-routing.md) — Electrical, thermal, and DFM physics-aware routing &amp; sign-off
+- [**`STATUS.md`**](https://github.com/mikehoyer/gpuroute/blob/master/STATUS.md) — Benchmark results and verification summary
+- [**`CONTRIBUTING.md`**](https://github.com/mikehoyer/gpuroute/blob/master/CONTRIBUTING.md) — Development setup, testing, and contribution guide
+- [**`CHANGELOG.md`**](https://github.com/mikehoyer/gpuroute/blob/master/CHANGELOG.md) — Release history
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](https://github.com/mikehoyer/gpuroute/blob/master/LICENSE).

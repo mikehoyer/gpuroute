@@ -3,6 +3,11 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.1] - 2026-12-06
+
+### Fixed
+- Converted `README.md` image `src` and documentation links to absolute GitHub URLs so showcase renders and links display properly on PyPI.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

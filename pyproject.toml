@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gpuroute"
-version = "0.3.0"
+version = "0.3.1"
 description = "GPU-accelerated PCB autorouter, placer, fanout generator, and physics sign-off toolkit for KiCad"
 readme = "README.md"
 license = { file = "LICENSE" }
