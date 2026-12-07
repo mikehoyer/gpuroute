@@ -144,7 +144,7 @@ def main():
     nneed = st['need'].get('plane', 0) + st['need'].get('via', 0)
     ok(st['result'].get('via-in-pad', 0) == nneed, f'0.5 mm jlc_vip: Type VII in all {nneed} pads: {st["result"]}')
     ok(all(v['via_type'] == 'vip-type-vii' and v['diameter'] <= 0.25 + 1e-9 for v in fo.vias),
-       'VIP via pad fits inside the 0.25 land (pofv15 0.15 / 0.25, JLC-BGA)')
+       'VIP via pad fits inside the 0.25 land (pofv15 0.15 / 0.25)')
     bad = legal_check(d5, fo)
     ok(not bad, f'BGA 0.5 VIP legal: {bad[:3]}')
 

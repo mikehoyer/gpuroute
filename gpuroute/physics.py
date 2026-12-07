@@ -21,51 +21,51 @@ DEFAULT_STACKUP = dict(
     mask=dict(t=0.015, er=3.8))
 
 DEFAULTS = dict(
-    max_dt_c=10.0,          # C1: high-reliability rise (HP p.11)
-    current_derate=1.2,     # C3: 20-30 % (HP p.8)
+    max_dt_c=10.0,          # C1: high-reliability temperature rise
+    current_derate=1.2,     # C3: 20% current derating
     inner_worst=False,      # C2: IPC-2152 inner ~= outer
-    neck_max_mm=1.0,        # C5: [unsourced] neck length at a pad
+    neck_max_mm=1.0,        # C5: max neck length at a pad
     neck_far_cost=20.0,     # router: extra cost per mm of neck beyond neck_max_mm (current nets)
-    via_dt_c=20.0,          # C6: via rating rise (1 A per 0.3 mm via, VIA p.40 [derived])
-    via_min_hc=4,           # C6: >= 4 vias per high-current transition (HP p.70)
-    via_hc_a=1.0,           # C6: what counts as high current [unsourced]
-    max_drop_pct=2.0,       # C7 (HP p.14)
+    via_dt_c=20.0,          # C6: via rating rise (~1 A per 0.3 mm via)
+    via_min_hc=4,           # C6: >= 4 vias per high-current transition
+    via_hc_a=1.0,           # C6: high-current threshold (A)
+    max_drop_pct=2.0,       # C7: IR drop FAIL threshold (%)
     warn_drop_pct=1.0,
     ambient_c=25.0,         # T: worst-case ambient (sidecar should set the enclosure's)
     tg_c=170.0,             # default: high-Tg FR-4
-    tg_margin_c=25.0,       # T3: board <= Tg - 20..25 C (HP p.11, p.21-22)
-    h_conv=10.0,            # W/m^2K natural convection, each side [unsourced: textbook still-air value]
+    tg_margin_c=25.0,       # T3: board <= Tg - 25 C
+    h_conv=10.0,            # W/m^2K natural convection, each side (still air)
     fast_rise_ns=None,      # S1: nets with rise_ns <= this count as fast (None: only kind='fast')
-    ref_margin_w=3.0,       # S6: plane >= 3W beyond each side (HS p.35; CI p.33)
+    ref_margin_w=3.0,       # S6: plane >= 3W beyond each side
     ref_cost=4.0,           # router: extra cost per mm over a thin plane margin (fast/diff/rf)
     ref_void_cost=30.0,     # ... over no reference plane
-    sw_keep_w=3.0,          # S9: sensitive copper >= 3W of the switch-node width (HP p.70-71)
+    sw_keep_w=3.0,          # S9: sensitive copper >= 3W of the switch-node width
     sw_cost=6.0,
-    xtalk_edge_w=0.0,       # S4: single-ended fast nets, hard edge gap >= x W to other signals (CI p.31; SI p.16: 2W);
-                            # opt-in: as a hard rule over the whole board it stopped the carrier's negotiation
-                            # converging (PPS through the DF40 field); the sign-off checks 2W either way
+    xtalk_edge_w=0.0,       # S4: single-ended fast nets, hard edge gap >= x W to other signals (2W default check);
+                            # opt-in: as a hard rule over the whole board it can over-constrain dense pin fields;
+                            # the sign-off checks 2W either way
     xtalk_check_w=2.0,      # sign-off: parallel-run check distance for fast single-ended nets (2W edge gap)
-    pair_keep_mm=0.76,      # S4: pairs to any other signal (HS p.34, p.89)
+    pair_keep_mm=0.76,      # S4: pairs to any other signal
     pair_keep_cost=3.0,     # router: soft cost inside pair_keep_mm of fixed pair / RF copper
-    return_via_gap=0.5,     # S7: GND via pad edge within 0.5 mm (VIA p.51)
+    return_via_gap=0.5,     # S7: GND via pad edge within 0.5 mm
     return_via_max=1.0,     # ... 1.0 mm absolute
     return_via_scope='signal',   # 'signal' = every signal via that changes reference; 'fast' = fast/diff/rf only
-    skew_mm=0.127,          # S5 (SI p.19; HS p.42)
-    min_track=0.15,         # M1 (CT p.7, p.15; DFM p.51)
+    skew_mm=0.127,          # S5: diff-pair / group skew limit
+    min_track=0.15,         # M1: outer copper min width
     min_track_floor=0.127,
     min_space=0.15,
     min_space_floor=0.127,
-    via_ring=0.15,          # M2 default 0.3/0.6
-    pth_ring=0.25,          # DFM 9.2 (THT ring >= 0.25)
+    via_ring=0.15,          # M2: default 0.3/0.6 via annular ring
+    pth_ring=0.25,          # M2: THT annular ring >= 0.25
     hole_cu=0.25, hole_cu_floor=0.20,      # M3
     hole_hole=0.25, hole_hole_floor=0.20,
     edge_outer=0.30, edge_inner=0.40, edge_pour=0.50,   # M4
     mask_margin=0.05, mask_dam=0.10,       # M7
-    balance_warn_pts=25.0,  # M9 [unsourced]
-    cap_switch_mm=5.0,      # C9 (HP p.46)
+    balance_warn_pts=25.0,  # M9: copper balance warning threshold (percentage points)
+    cap_switch_mm=5.0,      # C9: switching converter input cap distance
     hot_min_w=0.5,          # T1: parts dissipating >= this keep their spreading copper (router)
-    hot_keep_mm=3.0,        # ... other nets pay hot_cost within this distance of the part's pads [unsourced radius;
-    hot_cost=3.0,           #     HP p.49: hot pads into large pours, HP p.56: spread heat in solid copper]
+    hot_keep_mm=3.0,        # ... other nets pay hot_cost within this radius of hot-part pads
+    hot_cost=3.0,
 )
 
 KINDS = ('power', 'ground', 'switch', 'rf', 'diff', 'fast', 'signal')

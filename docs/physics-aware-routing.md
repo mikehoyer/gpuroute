@@ -9,63 +9,61 @@ edges are, where heat goes or what the fab can build beyond min width/space. Thi
 aware" means for gpuroute, the requirements (with the source of every number), the architecture, and the milestones.
 Status per item is in the table at the end (section 6) and is kept current with the code.
 
-Requirements source: standard IPC and PCB design reference guides (`HP` = High-Power PCB Design, `HS` = High-Speed
-PCB Design, `VIA` = PCB Via Design, `CI` = Controlled Impedance Design, `SI` = Signal Integrity, `CT` = Clearance and
-Tolerance, `DFM`, `DFA`, `TS`, `KC`, `EMI`) and vendor RF PCB layout application notes (which take precedence on RF
-nets). Tags: `[derived]` = arithmetic from cited numbers, `[unsourced]` = engineering judgement not stated by a
-reference, `[default]` = project default policy.
+Requirements follow standard IPC specifications (`IPC-2152`, `IPC-2221`, `IPC-2221B`, `IPC-2226`, `IPC-4761`) and
+standard power, signal-integrity, thermal, and DFM layout engineering practices. Tags: `[derived]` = derived from
+geometry/physics, `[heuristic]` = engineering judgement, `[default]` = project default policy.
 
 ## 1. Requirements
 
 ### 1.1 Current (power integrity)
-| id | requirement | value | source |
+| id | requirement | value | category |
 |---|---|---|---|
-| C1 | Every net may carry a design current I (A) and an allowed temperature rise dT (C) | dT default 10 C (high reliability); 20 C industrial; 30 C only with cooling | HP p.8, p.11 |
-| C2 | Trace width from current: IPC-2152 governs; IPC-2221 relation I = k dT^0.44 A^0.725 (A in mil^2, width = A / thickness) is the conservative fallback. IPC-2152 finds inner ~= outer, so k = 0.048 on every layer by default; k = 0.024 inner as the worst case (option) | 1 oz outer at dT 10: 0.5 A 0.12 mm, 1 A 0.30, 2 A 0.78, 3 A 1.37 | TS p.22-23; HP p.13-14; DFM p.47; IPC p.42-44 |
-| C3 | Derate the current 20-30 % (design current = I x derate) | derate 1.2 default | HP p.8 |
-| C4 | Use the finished copper thickness of the layer (stack-up) | outer 35 um, inner 15.2 um on JLC04161H-7628 | default stack-up, DFM p.73 |
-| C5 | Neck-down below the current width only where a pad forces it, short, at the pad; constant width through pad entries | neck <= 1.0 mm from the pad [unsourced length]; teardrops | HP p.18, p.49 |
-| C6 | Via current: <= 1 A per 0.3 mm via (20 um barrel, dT 20); >= 4 identical vias per high-current transition, never one; arrays for > 5 A; vias >= 2x drill apart | via ampacity = 0.024 dT^0.44 A_barrel^0.725 at dT 20 [derived] | VIA p.40; HP p.19-20, p.70, p.84-85 |
-| C7 | IR drop <= 1-2 % of every main rail | 2 % FAIL, 1 % WARN | HP p.14, p.75 |
-| C8 | Conservative current density, no hot spots | local J above the IPC density of the net's own required width by > 20 % outside necks = WARN [derived] | HP p.14-15 |
-| C9 | Hot loop of a switching converter: input cap within 2-5 mm of the switch, no via in the power loop, loop area minimal | cap-switch distance <= 5 mm; loop area reported | HP p.44-46, p.70, p.85 |
-| C10 | Power pads and thermal pads connected solid (no spokes); spokes on small signal pads | | HP p.49; DFA p.34-35; VIA p.27 |
+| C1 | Every net may carry a design current I (A) and an allowed temperature rise dT (C) | dT default 10 C (high reliability); 20 C industrial; 30 C only with cooling | IPC-2152 / power integrity |
+| C2 | Trace width from current: IPC-2152 governs; IPC-2221 relation I = k dT^0.44 A^0.725 (A in mil^2, width = A / thickness) is the conservative fallback. IPC-2152 finds inner ~= outer, so k = 0.048 on every layer by default; k = 0.024 inner as the worst case (option) | 1 oz outer at dT 10: 0.5 A 0.12 mm, 1 A 0.30, 2 A 0.78, 3 A 1.37 | IPC-2152 / IPC-2221 |
+| C3 | Derate the current 20-30 % (design current = I x derate) | derate 1.2 default | power integrity |
+| C4 | Use the finished copper thickness of the layer (stack-up) | outer 35 um, inner 15.2 um on JLC04161H-7628 | default stack-up |
+| C5 | Neck-down below the current width only where a pad forces it, short, at the pad; constant width through pad entries | neck <= 1.0 mm from the pad [heuristic]; teardrops | power integrity |
+| C6 | Via current: <= 1 A per 0.3 mm via (20 um barrel, dT 20); >= 4 identical vias per high-current transition, never one; arrays for > 5 A; vias >= 2x drill apart | via ampacity = 0.024 dT^0.44 A_barrel^0.725 at dT 20 [derived] | IPC-2221 via ampacity |
+| C7 | IR drop <= 1-2 % of every main rail | 2 % FAIL, 1 % WARN | power integrity |
+| C8 | Conservative current density, no hot spots | local J above the IPC density of the net's own required width by > 20 % outside necks = WARN [derived] | power integrity |
+| C9 | Hot loop of a switching converter: input cap within 2-5 mm of the switch, no via in the power loop, loop area minimal | cap-switch distance <= 5 mm; loop area reported | switching power integrity |
+| C10 | Power pads and thermal pads connected solid (no spokes); spokes on small signal pads | | power / DFA |
 
 ### 1.2 Speed / signal integrity
-| id | requirement | value | source |
+| id | requirement | value | category |
 |---|---|---|---|
-| S1 | A net is high speed when Fm = 0.5/tr > 50 MHz; controlled impedance once length >= lambda_m/12 (~28 mm per ns of tr on FR-4 microstrip) | | HS p.11-13 |
-| S2 | Impedance from a 2-D field solve on the real stack (mask, thickness), never closed forms; fab +-10 %, interface +-15 % | build to drawn geometry, so the width must be right | CI p.15-16, p.53-56; HS p.44-45; default |
-| S3 | Pairs: same layer, constant gap, symmetric, same via count on P and N, nothing between them | | HS p.33-34, p.90-91; CI p.31-33 |
-| S4 | Spacing: >= 5W pair to pair, >= 0.76 mm pair to other signals, >= 1.27 mm to clocks; single-ended 3W centre-centre (2W edge gap) minimum; 3W pairs only at documented bottlenecks | | HS p.34, p.89; CI p.31-32; SI p.16 |
-| S5 | Skew: tightest of datasheet, 0.127 mm, 0.2 tr; compensate within 15 mm of the cause | | SI p.19; HS p.42; CI p.34-35 |
-| S6 | Never route over a split/slot/void; reference plane >= 3W beyond each side of the trace; fast nets not along plane or board edges | | HS p.35, p.37; CI p.33, p.35; SI p.8-9 |
-| S7 | Every signal via that changes reference plane gets a GND via within 0.5 mm (1.0 mm absolute); pairs two, symmetric, outside the pair. Interpretation here: pad edge to pad edge [unsourced: a centre distance of 0.5 mm cannot fit two 0.6 mm vias] | | VIA p.51, p.55; HS p.39, p.99; EMI p.51-52 |
-| S8 | Vias at the source or load, not mid-line; stubs < lambda/4 | | SI p.9; HS p.16; VIA p.49 |
-| S9 | Keep sensitive copper >= 3W from a switch node, over unbroken GND | | HP p.70-71, p.85; EMI p.46 |
-| S10 | RF nets: RF layout rules (no vias in the line, bends > 3W radius or mitred, fences <= 2-3 mm, no test points) | | RF layout ref 2-5 |
+| S1 | A net is high speed when Fm = 0.5/tr > 50 MHz; controlled impedance once length >= lambda_m/12 (~28 mm per ns of tr on FR-4 microstrip) | | signal integrity |
+| S2 | Impedance from a 2-D field solve on the real stack (mask, thickness), never closed forms; fab +-10 %, interface +-15 % | build to drawn geometry, so the width must be right | controlled impedance |
+| S3 | Pairs: same layer, constant gap, symmetric, same via count on P and N, nothing between them | | differential pairs |
+| S4 | Spacing: >= 5W pair to pair, >= 0.76 mm pair to other signals, >= 1.27 mm to clocks; single-ended 3W centre-centre (2W edge gap) minimum; 3W pairs only at documented bottlenecks | | crosstalk spacing |
+| S5 | Skew: tightest of datasheet, 0.127 mm, 0.2 tr; compensate within 15 mm of the cause | | timing / skew |
+| S6 | Never route over a split/slot/void; reference plane >= 3W beyond each side of the trace; fast nets not along plane or board edges | | return-path continuity |
+| S7 | Every signal via that changes reference plane gets a GND via within 0.5 mm (1.0 mm absolute); pairs two, symmetric, outside the pair. Interpretation here: pad edge to pad edge [heuristic] | | return-path vias |
+| S8 | Vias at the source or load, not mid-line; stubs < lambda/4 | | signal integrity |
+| S9 | Keep sensitive copper >= 3W from a switch node, over unbroken GND | | EMI isolation |
+| S10 | RF nets: no vias in the line, bends > 3W radius or mitred, fences <= 2-3 mm, no test points | | RF layout |
 
 ### 1.3 Thermal
-| id | requirement | value | source |
+| id | requirement | value | category |
 |---|---|---|---|
-| T1 | Parts may carry a power dissipation P (W); heat spreads in copper (~400 W/mK) not FR-4 (0.3-0.4) | | HP p.49, p.56 |
-| T2 | Exposed-pad parts: thermal vias in the pad, 0.2-0.4 mm drill at 0.8-1.2 mm pitch, landing on plane copper; QFN 1 W -> 4x4, 2 W buck -> 3x3 into a large pour; datasheet pattern first | | VIA p.25-29; HP p.41, p.50-52 |
-| T3 | Board temperature: standard FR-4 <= 100-110 C continuous; Tg >= board temperature + 20-25 C; high-Tg default (Tg >= 170) | limit = Tg - 25 C = 145 C for high-Tg, 105 C standard | HP p.11, p.21-22; default |
-| T4 | Junction: RthJC chain at worst-case ambient with >= 20 % margin | | HP p.57, p.74 |
-| T5 | Spread power parts; sensitive parts away from heat | placement-level, reported only | HP p.44, p.56 |
+| T1 | Parts may carry a power dissipation P (W); heat spreads in copper (~400 W/mK) not FR-4 (0.3-0.4) | | thermal conduction |
+| T2 | Exposed-pad parts: thermal vias in the pad, 0.2-0.4 mm drill at 0.8-1.2 mm pitch, landing on plane copper; QFN 1 W -> 4x4, 2 W buck -> 3x3 into a large pour; datasheet pattern first | | thermal vias |
+| T3 | Board temperature: standard FR-4 <= 100-110 C continuous; Tg >= board temperature + 20-25 C; high-Tg default (Tg >= 170) | limit = Tg - 25 C = 145 C for high-Tg, 105 C standard | thermal / default |
+| T4 | Junction: RthJC chain at worst-case ambient with >= 20 % margin | | junction thermal margin |
+| T5 | Spread power parts; sensitive parts away from heat | placement-level, reported only | thermal placement |
 
-### 1.4 Manufacturing (JLC, IPC Class 2, project defaults)
-| id | requirement | value | source |
+### 1.4 Manufacturing (IPC Class 2, project defaults)
+| id | requirement | value | category |
 |---|---|---|---|
-| M1 | Min track/space 1 oz outer 0.15 mm (0.127 floor at fine-pitch necks); 0.5 oz inner 0.10 | | CT p.7, p.15; DFM p.51; TS p.6 |
-| M2 | Via 0.3/0.6 (ring 0.15), PTH ring >= 0.25, aspect <= 8:1 (10:1 max) | | default; VIA p.31-32; DFM p.39-45 |
-| M3 | Hole to other-net copper 0.25 (0.20 floor); hole to hole 0.25 (0.20); via pad to SMD pad 0.25 (0.18) | | CT p.21-23; DFM p.18, p.79 |
-| M4 | Copper to edge: outer 0.30, inner 0.40; pours 0.50 | | CT p.8-9; KC p.75 |
-| M5 | No acid traps (acute angles), slivers, stubs, dangling copper, starved thermals | | DFM p.8, p.55, p.66, p.85-86 |
-| M6 | Teardrops on | | KC p.51 |
-| M7 | Mask expansion 0.05 mm per side, dam >= 0.10 mm (else a deliberate gang opening) | | CT p.17-20; DFM p.60-66 |
-| M8 | Via-in-pad only as IPC-4761 Type VII, except thermal pads; never an open via in an SMD pad | | VIA p.15-17; DFM p.29-30, p.65 |
-| M9 | Copper balance across the stack; no numeric target in any guide | imbalance reported; > 25 points across the centre = WARN [unsourced] | TS p.15-16; SU p.23 |
+| M1 | Min track/space 1 oz outer 0.15 mm (0.127 floor at fine-pitch necks); 0.5 oz inner 0.10 | | DFM trace/space |
+| M2 | Via 0.3/0.6 (ring 0.15), PTH ring >= 0.25, aspect <= 8:1 (10:1 max) | | default / IPC-2226 |
+| M3 | Hole to other-net copper 0.25 (0.20 floor); hole to hole 0.25 (0.20); via pad to SMD pad 0.25 (0.18) | | DFM drill clearance |
+| M4 | Copper to edge: outer 0.30, inner 0.40; pours 0.50 | | DFM edge clearance |
+| M5 | No acid traps (acute angles), slivers, stubs, dangling copper, starved thermals | | DFM copper geometry |
+| M6 | Teardrops on | | DFM reliability |
+| M7 | Mask expansion 0.05 mm per side, dam >= 0.10 mm (else a deliberate gang opening) | | DFM solder mask |
+| M8 | Via-in-pad only as IPC-4761 Type VII, except thermal pads; never an open via in an SMD pad | | IPC-4761 |
+| M9 | Copper balance across the stack | imbalance reported; > 25 points across the centre = WARN [heuristic] | DFM copper balance |
 
 ## 2. Architecture
 
@@ -209,7 +207,7 @@ without `physics` takes none of the new code paths in the router.
 | P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
 | P2 | 2-D field solver | done; within 1.0 % of reference FD solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
 | P3 | sign-off (current, SI, thermal, DFM), Markdown + JSON | done | signoff.py, tests/test_physics.py |
-| P3 | regression bench + history | done (carrier copy, ant-fe, gps-ant, fe-lna) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |
+| P3 | regression bench + history | done (carrier + RF regression fixtures) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |
 | P4 | current widths in the router | done | physics.prepare |
 | P4 | neck limit (C5) | soft: neck_far_cost beyond 1 mm of own pads; the carrier still necks +5V over ~13 mm (the 1.68 mm IPC width does not fit the DF40 area) | physroute.build_profiles |
 | P4 | cost profiles: reference margin (S6), switch keep-away (S9), pair keep-away (S4) | done; CPU/GPU parity 0 failures with profiles | router.py (hist_layer, _hist_buf), gpu.py (hist_off) |

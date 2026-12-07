@@ -12,14 +12,14 @@ All Python examples (`02`–`08`) run directly on CPU or GPU **without KiCad ins
 | [`05_physics_signoff.py`](05_physics_signoff.py) | 2-D Laplace impedance solve (`fieldsolve`), 4-layer 3 A buck converter routing, high-current via arrays &amp; GND return vias (`physroute`), and full `signoff` report | No (`scipy` optional) | `python3 examples/05_physics_signoff.py --backend cpu` |
 | [`06_hdi_12layer_microvias.py`](06_hdi_12layer_microvias.py) | 12-layer HDI stackup (6 signal + 6 planes) with laser microvia-in-pad BGA fanout, blind/buried/microvia routing, and DFM sign-off | No | `python3 examples/06_hdi_12layer_microvias.py --backend cpu` |
 | [`07_diffpair_and_length_tuning.py`](07_diffpair_and_length_tuning.py) | Coupled 90 &Omega; USB &amp; 100 &Omega; LVDS differential pairs (with layer change &amp; symmetric via pairs + GND return vias) and 4-bit serpentine bus length tuning | No | `python3 examples/07_diffpair_and_length_tuning.py --backend cpu` |
-| [`08_f450_silent4_esc.py`](08_f450_silent4_esc.py) | Real-world 6-layer `2 oz` Cu 4-in-1 Silent FOC Drone ESC (`F450-Silent4 Rev-A`, 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs + `VBAT_4S`/`+3V3` pours + 2&times; GND planes): GPU routing, pour-island bridging, GND return vias, optional KiCad DRC &amp; physics sign-off | Optional (`--kicad`) | `python3 examples/08_f450_silent4_esc.py --backend auto` |
+| [`08_6layer_motor_esc.py`](08_6layer_motor_esc.py) | Real-world 6-layer `2 oz` Cu 4-in-1 FOC Motor ESC (65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs + `VBAT_4S`/`+3V3` pours + 2&times; GND planes): GPU routing, pour-island bridging, GND return vias, optional KiCad DRC &amp; physics sign-off | Optional (`--kicad`) | `python3 examples/08_6layer_motor_esc.py --backend auto` |
 
-## Real-World Board Fixture (`examples/f450_silent4/`)
+## Real-World Board Fixture (`examples/motor_esc_6layer/`)
 
-The [`f450_silent4/`](f450_silent4/) folder ships the complete `F450-Silent4 Rev-A` 6-layer 4-in-1 FOC ESC fixture:
+The [`motor_esc_6layer/`](motor_esc_6layer/) folder ships the complete 6-layer 4-in-1 FOC motor ESC fixture:
 
-- `F450-Silent4.kicad_pcb` + `F450-Silent4.kicad_pro` — DRC-clean placed 6-layer `2 oz` Cu board (278 parts + 8 M3 mounting holes, 4 inner power/GND zones)
-- `F450-Silent4.physics.json` — 6-layer `2 oz` Cu stackup, hover phase currents, IR drop sources/sinks, and thermal dissipation budget
+- `motor_esc_6layer.kicad_pcb` + `motor_esc_6layer.kicad_pro` — DRC-clean placed 6-layer `2 oz` Cu board (278 parts + 8 M3 mounting holes, 4 inner power/GND zones)
+- `motor_esc_6layer.physics.json` — 6-layer `2 oz` Cu stackup, hover phase currents, IR drop sources/sinks, and thermal dissipation budget
 - `problem_fanned.json.gz` + `fanout.json` — Pre-exported, QFN-48 thermal-fanned `problem.json` so Example 08 runs directly on GPU or CPU without KiCad installed (pass `--kicad` to run the full KiCad 7/8/9 export/import/DRC round-trip)
 
 ## Annotated Sidecar Templates

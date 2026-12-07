@@ -1,9 +1,9 @@
 """Placement and fanout rules as data (gpuroute/rules/placement.json, fanout.json).
 
-Each rule file is {format, area, version, sources: {KEY: {title, file, url}}, rules: [...], profiles: {...}}.
+Each rule file is {format, area, version, rules: [...], profiles: {...}}.
 A rule: {id, group, rule (text), key (dotted parameter name the code reads, or null for a documented-only rule),
-value, unit, applies (when it applies), source (document key + page / section), tag (default | cited | derived |
-unsourced), conflict (optional: what another source says and why this value was chosen)}.
+value, unit, applies (when it applies), source (standard or rule category), tag (default | standard | derived |
+heuristic), conflict (optional: engineering tradeoff and rationale)}.
 
 The code never hard-codes a rule value: it asks `R.v('key')` and cites `R.cite('key')` in reports. A local override
 file (same structure, `rules` only, matched by key) can be layered on top: `load('fanout', override='x.json')`.
@@ -82,7 +82,7 @@ def validate(R):
         for f in ('id', 'group', 'rule', 'applies', 'source', 'tag'):
             if not r.get(f):
                 bad.append(f"{r.get('id')}: missing {f}")
-        if r.get('tag') not in ('default', 'cited', 'derived', 'unsourced'):
+        if r.get('tag') not in ('default', 'standard', 'derived', 'heuristic'):
             bad.append(f"{r.get('id')}: tag {r.get('tag')!r}")
         if r.get('key') and 'value' not in r:
             bad.append(f"{r['id']}: key without value")

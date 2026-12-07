@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Example 08: 6-Layer 2 oz Cu 4-in-1 Silent FOC Drone ESC (F450-Silent4 Rev-A).
+"""Example 08: 6-Layer 2 oz Cu 4-in-1 FOC Motor ESC.
 
 Real-world dense mixed-signal power + MCU board (65 x 65 mm, 6 layers, 278 components +
 8 mounting holes, 217 multi-pin nets, 1,381 pads):
@@ -26,13 +26,13 @@ Demonstrates:
 
 Usage:
     # GPU full production route (AMD ROCm HIP or NVIDIA CUDA, no KiCad required):
-    python3 examples/08_f450_silent4_esc.py --backend auto
+    python3 examples/08_6layer_motor_esc.py --backend auto
 
     # Full KiCad 7/8/9 round-trip + DRC verification + physics sign-off:
-    python3 examples/08_f450_silent4_esc.py --backend hip --kicad --signoff
+    python3 examples/08_6layer_motor_esc.py --backend hip --kicad --signoff
 
     # Quick CPU smoke test (coarse pitch, no polish):
-    python3 examples/08_f450_silent4_esc.py --backend cpu --threads 8 --pitch 0.10 --max-iter 15 --no-polish
+    python3 examples/08_6layer_motor_esc.py --backend cpu --threads 8 --pitch 0.10 --max-iter 15 --no-polish
 """
 import argparse
 import gzip
@@ -50,7 +50,7 @@ from gpuroute import Model, Params, Problem, Router, physroute, signoff
 from gpuroute.devices import detect_backend
 from gpuroute.render import render, side_view, write_png
 
-FIXTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'f450_silent4')
+FIXTURE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'motor_esc_6layer')
 
 
 def make_core(backend, threads):
@@ -69,10 +69,10 @@ def load_fixture_problem():
 
 
 def main():
-    ap = argparse.ArgumentParser(description='6-layer 2 oz Cu 4-in-1 Silent FOC Drone ESC (F450-Silent4) example.')
+    ap = argparse.ArgumentParser(description='6-layer 2 oz Cu 4-in-1 FOC motor ESC example.')
     ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'))
     ap.add_argument('--threads', type=int, default=4)
-    ap.add_argument('--out', default='/tmp/gpuroute-examples/08_f450_silent4_esc')
+    ap.add_argument('--out', default='/tmp/gpuroute-examples/08_6layer_motor_esc')
     ap.add_argument('--pitch', type=float, default=0.05, help='Routing grid pitch in mm (default: 0.05)')
     ap.add_argument('--max-iter', type=int, default=300, help='Maximum PathFinder iterations (default: 300)')
     ap.add_argument('--no-polish', action='store_true', help='Skip 45-degree polish & bus spacing (faster draft)')
@@ -89,8 +89,8 @@ def main():
     sub_env = dict(os.environ)
     sub_env['PYTHONPATH'] = REPO + (os.pathsep + sub_env['PYTHONPATH'] if sub_env.get('PYTHONPATH') else '')
 
-    pcb_src = os.path.join(FIXTURE_DIR, 'F450-Silent4.kicad_pcb')
-    phys_src = os.path.join(FIXTURE_DIR, 'F450-Silent4.physics.json')
+    pcb_src = os.path.join(FIXTURE_DIR, 'motor_esc_6layer.kicad_pcb')
+    phys_src = os.path.join(FIXTURE_DIR, 'motor_esc_6layer.physics.json')
     fanout_sol = os.path.join(FIXTURE_DIR, 'fanout.json')
 
     if a.kicad:
@@ -101,7 +101,7 @@ def main():
         base_dir = os.path.join(out_dir, 'baseline')
         os.makedirs(base_dir, exist_ok=True)
 
-        print('==> 1. Exporting F450-Silent4.kicad_pcb + physics sidecar')
+        print('==> 1. Exporting motor_esc_6layer.kicad_pcb + physics sidecar')
         subprocess.check_call([
             sys.executable, os.path.join(REPO, 'kicad', 'export.py'),
             pcb_src, prob_raw, '--footprints', '--physics', phys_src,
@@ -126,7 +126,7 @@ def main():
 
     prob = Problem(prob_d)
     core, be = make_core(a.backend, a.threads)
-    print(f'==> Routing F450-Silent4 Rev-A (6L, 217 nets, {len(prob_d["pads"])} pads, pitch={a.pitch} mm, backend={be})')
+    print(f'==> Routing 6-layer motor ESC (6L, 217 nets, {len(prob_d["pads"])} pads, pitch={a.pitch} mm, backend={be})')
 
     model = Model(prob, pitch=a.pitch, pour_nets={'VBAT_4S', '+3V3'})
     params = Params(
@@ -172,7 +172,7 @@ def main():
             sys.executable, os.path.join(REPO, 'kicad', 'import_solution.py'),
             pcb_src, sol_path, pass1_dir, '--also', fanout_sol,
         ], env=sub_env)
-        pass1_pcb = os.path.join(pass1_dir, 'F450-Silent4.kicad_pcb')
+        pass1_pcb = os.path.join(pass1_dir, 'motor_esc_6layer.kicad_pcb')
 
         # Bridge any remaining pinched VBAT_4S / +3V3 pour islands against as-built filled zones
         stitch_prob_path = os.path.join(out_dir, 'problem_stitch.json')
@@ -207,7 +207,7 @@ def main():
         else:
             final_dir = pass1_dir
 
-        final_pcb = os.path.join(final_dir, 'F450-Silent4.kicad_pcb')
+        final_pcb = os.path.join(final_dir, 'motor_esc_6layer.kicad_pcb')
         diff_path = os.path.join(out_dir, 'drc_diff.json')
         subprocess.check_call([
             sys.executable, os.path.join(REPO, 'kicad', 'drc_diff.py'),
@@ -222,9 +222,9 @@ def main():
     total_tracks = len(prob_d['tracks']) + len(routed_tracks)
     total_vias = len(prob_d['vias']) + len(routed_vias)
 
-    png_all = os.path.join(out_dir, 'f450_routed.png')
-    png_f = os.path.join(out_dir, 'f450_front.png')
-    png_b = os.path.join(out_dir, 'f450_back.png')
+    png_all = os.path.join(out_dir, 'esc_routed.png')
+    png_f = os.path.join(out_dir, 'esc_front.png')
+    png_b = os.path.join(out_dir, 'esc_back.png')
     write_png(png_all, render(prob, routed_sol, ppm=14)[0])
     write_png(png_f, side_view(prob, routed_sol, ppm=14, side='F')[0])
     write_png(png_b, side_view(prob, routed_sol, ppm=14, side='B')[0])
@@ -246,12 +246,12 @@ def main():
                                         backend=be, ir_pitch=0.15, th_pitch=0.50, log=lambda s: None)
         md_path = os.path.join(out_dir, 'signoff_report.md')
         with open(md_path, 'w') as f:
-            f.write(rep.markdown('Example 08: F450-Silent4 Rev-A 6-Layer FOC ESC Sign-Off',
+            f.write(rep.markdown('Example 08: 6-Layer FOC Motor ESC Sign-Off',
                                  [f'Backend: {be}', f'Times (s): {times}']))
         print(f'  signoff summary : {rep.summary()} ({md_path})')
 
     dt = time.perf_counter() - t0
-    print(f'\nExample 08 (F450-Silent4 6L 4-in-1 FOC ESC, backend={be}): {dt:.1f} s')
+    print(f'\nExample 08 (6L 4-in-1 FOC Motor ESC, backend={be}): {dt:.1f} s')
     print(f'  routed copper   : {total_tracks} tracks, {total_vias} vias '
           f'(GND return vias added={rv["added"]}, unrouted={len(sol["unrouted"])}, conflicts={len(sol["conflicts"])})')
     if drc_diff is not None:

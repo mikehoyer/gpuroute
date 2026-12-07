@@ -102,7 +102,7 @@ class Params:
     pad_axis = 0             # polish: enter / leave non-round pads along their grid centre lines, end at the centre (M7)
     polish_gpu = 1       # GPU backends: the polish's direction-aware search on the GPU (0 = CPU reference)
     pour_penalty = 0.0   # extra step cost factor for routing through a pour-net's pour on its layer (keeps it whole)
-    # Via placement preference: vias belong near the source or load rather than mid-line (SI p.9, HS p.16).
+    # Via placement preference: vias belong near the source or load rather than mid-line.
     # With via_near_mm > 0 the polish first re-routes each signal (tree) net with its vias confined to within
     # via_near_mm of the net's own fixed copper (pads, locked pre-routes); the polish metric charges via_far_cost
     # per via outside that zone, so a near-via route wins unless it is much longer.

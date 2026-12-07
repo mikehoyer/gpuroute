@@ -384,7 +384,7 @@ class Placement:
                        for p in A.pads for q in B.pads if p['layers'] and q['layers'])
             if dmin < need - 1e-3:
                 cf.append(f'{A.ref}-{B.ref} ({sa}/{sb}): pads {dmin:.2f} < {need}')
-        self.add(Rep, 'space: chip-to-chip (DFA table)', 'FAIL' if cf else 'PASS', f'{len(cf)}', 'DFA p.48-49 A',
+        self.add(Rep, 'space: chip-to-chip (DFA table)', 'FAIL' if cf else 'PASS', f'{len(cf)}', 'DFA chip table',
                  'chip pairs', 'place.space.chip_a', detail=cf)
         # rework access
         rw = R.v('place.space.rework')

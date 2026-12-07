@@ -22,7 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Enabled `via_head=1`, `pad_center=1` (`0/1,568` off-center PTH pads), `bus_space=1` (with pad-terminated end-piece 45&deg; dog-leg spreading), `center_smd_jumpers`, `reduce_bends`, default staircase elimination, and tuned bend/exit defaults (`b45=0.8`, `b90=2.0`, `bexit=0.3`).
 - **PCBWorld-Bench Harness &amp; Example 08**:
   - Added `benchmarks/pcbworld_bench.py` (`D3-A` + `D3-B`, 109 real KiCad boards evaluated through native KiCad DRC: **109/109 Routing Clean Pass**, **1.44 s/board** mean on RTX 5060 Ti).
-  - Added `examples/08_f450_silent4_esc.py` (6-layer 2 oz 4-in-1 FOC drone ESC fixture with showcase renders).
+  - Added `examples/08_6layer_motor_esc.py` (6-layer 2 oz 4-in-1 FOC motor ESC fixture with showcase renders).
 - **Non-Editable Wheel &amp; Cache Packaging**:
   - Added `setup.py` `build_py` hook to bundle `csrc/` into non-editable wheel installs, automatic `~/.cache/gpuroute/build` fallback when `<repo>/build` is absent or read-only, and source-hash `.meta` invalidation in `gpuroute/core.py` and `gpuroute/gpu.py`.
 - **Tests &amp; Examples**:

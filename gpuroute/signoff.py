@@ -284,7 +284,7 @@ def check_current(B, R, ir_pitch, backend, log):
         R.add('current', 'trace width vs current (IPC-2221 relation, 2152 inner=outer)', st,
               f"min {wmin:.3f} mm; {len(bad)} seg too narrow ({sum(x[2] for x in bad):.1f} mm), "
               f"{len(necks)} necks at pads", f">= {req0:.3f} mm @ {ph.current(name):.2f} A, dT {ph.dt(name):.0f} C",
-              name, 'C2-C5 TS p.22; HP p.13-14', det)
+              name, 'C2-C5 IPC-2152 / IPC-2221', det)
     # C6 via arrays
     for n in cur_nets:
         name = B.net_name[n]
@@ -301,7 +301,7 @@ def check_current(B, R, ir_pitch, backend, log):
         st = 'PASS' if not short else ('FAIL' if ph.current(name) >= D['via_hc_a'] else 'WARN')
         R.add('current', 'vias per layer transition vs current', st,
               f'{len(clusters)} via groups, {len(short)} short', f'>= {need_total} x {vs[0]["drill"]} mm '
-              f'({ph.via_amp(vs[0]["drill"]):.2f} A each)', name, 'C6 VIA p.40; HP p.19-20, p.70, p.85', short)
+              f'({ph.via_amp(vs[0]["drill"]):.2f} A each)', name, 'C6 via ampacity', short)
     # C7 / C8 IR drop + density
     for n in cur_nets:
         name = B.net_name[n]
@@ -322,18 +322,18 @@ def check_current(B, R, ir_pitch, backend, log):
         R.add('current', 'IR drop (sheet solve, 20 C copper)', st,
               f"{res['drop'] * 1e3:.1f} mV = {pct:.2f} % (worst sink {res['worst']}; R {res['r_mohm']:.1f} mohm)",
               f"<= {D['max_drop_pct']} % of {v} V", name,
-              f"C7 HP p.14, p.75 ({res['info']['backend']}, {res['info']['iters']} it, {res['cells']} cells)",
+              f"C7 IR drop ({res['info']['backend']}, {res['info']['iters']} it, {res['cells']} cells)",
               res['detail'])
         jr = res['j_ratio']
         st = 'WARN' if jr > 1.2 else 'PASS'
         R.add('current', 'current density outside pad/via necks', st,
               f"max {res['j_max']:.0f} A/mm2 = {jr:.2f} x the IPC width's density", '<= 1.2 x', name,
-              'C8 HP p.14-15 [derived]', res['jdetail'])
+              'C8 current density', res['jdetail'])
         if res['via_over']:
             R.add('current', 'solved via currents', 'FAIL', f"{len(res['via_over'])} vias over rating",
-                  f"<= {ph.via_amp(0.3):.2f} A per 0.3 mm via", name, 'C6 VIA p.40', res['via_over'])
+                  f"<= {ph.via_amp(0.3):.2f} A per 0.3 mm via", name, 'C6 via ampacity', res['via_over'])
         else:
-            R.add('current', 'solved via currents', 'PASS', f"max {res['via_max']:.2f} A", '', name, 'C6 VIA p.40')
+            R.add('current', 'solved via currents', 'PASS', f"max {res['via_max']:.2f} A", '', name, 'C6 via ampacity')
     # C10 power pads into pours: solid, not spokes
     spoke_pads = []
     zones_by_layer_net = defaultdict(list)
@@ -351,7 +351,7 @@ def check_current(B, R, ir_pitch, backend, log):
                 if thermal and not z.get('teardrop'):
                     spoke_pads.append(f"{p['ref']}.{p['num']} {L} ({B.net_name[n]})")
     R.add('current', 'power pads (>= 1 A) connected solid to their pours', 'WARN' if spoke_pads else 'PASS',
-          f'{len(spoke_pads)} pads on thermal spokes', '0', 'all', 'C10 HP p.49; DFA p.34-35', sorted(set(spoke_pads)))
+          f'{len(spoke_pads)} pads on thermal spokes', '0', 'all', 'C10 thermal relief', sorted(set(spoke_pads)))
     # C9 hot loops
     for lp in ph.loops:
         pts = []
@@ -373,7 +373,7 @@ def check_current(B, R, ir_pitch, backend, log):
         lay = {p['layer'] for spec in lp['pads'] for p in B.pad_by_ref(spec)}
         R.add('current', 'hot loop: cap-to-switch distance; loop area (pad centres)', st,
               f'{dcs:.1f} mm; {area:.0f} mm2; pads on {"/".join(sorted(lay))}', f"<= {D['cap_switch_mm']} mm",
-              lp['name'], 'C9 HP p.44-46, p.70')
+              lp['name'], 'C9 switching hot loop')
 
 
 def cluster_points(pts, d):
@@ -670,7 +670,7 @@ def check_si(B, R, log):
         st = 'FAIL' if void > 0.2 else ('WARN' if thin > 0.5 else 'PASS')
         R.add('si', 'reference plane under the trace (>= 3W each side)', st,
               f'{void:.1f} mm over no plane, {thin:.1f} mm with < 3W margin of {total:.1f} mm',
-              'void 0; margin >= 3W + W/2', name, 'S6 HS p.35, p.37; CI p.33', det)
+              'void 0; margin >= 3W + W/2', name, 'S6 reference plane', det)
     # ---- S7 return vias
     scope = D['return_via_scope']
     sig_kinds = ('signal', 'fast', 'diff', 'rf') if scope == 'signal' else ('fast', 'diff', 'rf')
@@ -729,7 +729,7 @@ def check_si(B, R, log):
         st = 'FAIL' if m_ and k != 'signal' else ('WARN' if (m_ or f_) else 'PASS')
         R.add('si', 'GND return via beside every reference-changing via', st,
               f'{o_} of {n_} ok, {f_} within 1 mm only, {m_} none within 1 mm',
-              '<= 0.5 mm pad edge (1.0 max); pairs 2', f'{k} nets', 'S7 VIA p.51, p.55; HS p.39',
+              '<= 0.5 mm pad edge (1.0 max); pairs 2', f'{k} nets', 'S7 return vias',
               [x for x in miss + far if kinds.get(B.net_id[x.split(' via')[0]], '') == k])
     # ---- S2 impedance, S3 / S5 pairs
     st_ = ph.stackup
@@ -753,12 +753,12 @@ def check_si(B, R, log):
                 if vf > 0.05:
                     st = 'FAIL'
                 if ln < 2.0 and st != 'PASS':
-                    st = 'INFO'      # short inter-part piece: a discontinuity, not a line (SWRA640 4.10, RF ref 2)
+                    st = 'INFO'      # short inter-part piece: a discontinuity, not a transmission line
                 R.add('si', 'impedance (2-D field solve, as built)', st,
                       f'{z:.1f} ohm ({L} w {w:.3f}{", gap %.3f" % g if g else " microstrip"}, {ln:.1f} mm)'
                       + (f'; {100 * vf:.0f} % of the line has no reference plane (value assumes one)' if vf > 0.05
                          else ''),
-                      f"{a['z0']:.0f} ohm +-10 %", name, 'S2 CI p.15-16, p.53-56')
+                      f"{a['z0']:.0f} ohm +-10 %", name, 'S2 2-D field solve')
         if k == 'diff' and a.get('pair') and a.get('zdiff'):
             pn = B.net_id.get(a['pair'])
             if pn is None:
@@ -797,11 +797,11 @@ def check_si(B, R, log):
             if ang < 135 - 0.5:
                 sharp.append(f'{L} ({x:.2f}, {y:.2f}): {ang:.0f} deg')
         R.add('si', 'bends on controlled nets (>= 135 deg)', 'WARN' if sharp else 'PASS', f'{len(sharp)} sharper',
-              '0', B.net_name[n], 'S10 RF layout ref 3; SI p.33; HS p.88', sharp)
+              '0', B.net_name[n], 'S10 RF bend geometry', sharp)
         if kinds[n] == 'rf':
             nv = sum(1 for v in B.vias if v['net'] == n)
             R.add('si', 'vias in the RF line', 'WARN' if nv else 'PASS', nv, '0 (several in parallel if forced)',
-                  B.net_name[n], 'S10 RF layout ref 4; MCHP 3.6')
+                  B.net_name[n], 'S10 RF via rule')
     # ---- S4 crosstalk / S9 switch node / edge
     check_spacing_si(B, R, kinds)
     # ---- S11 bundles: pitch spread and wiggles (lateral offsets < 2 x pitch) inside routed buses (gpuroute/busmetrics.py)
@@ -833,7 +833,7 @@ def check_diff_and_length(B, R):
         lim = float(dp.get('max_skew_mm', B.ph.defaults['skew_mm']))
         R.add('si', 'diff-pair length skew', 'FAIL' if skew > lim + 1e-4 else 'PASS',
               f'{skew:.3f} mm (P {lp:.2f} / N {ln:.2f})', f'<= {lim:.3f} mm',
-              dp.get('name') or f"{dp['p']}/{dp['n']}", 'S3 HS p.33-34')
+              dp.get('name') or f"{dp['p']}/{dp['n']}", 'S3 diff-pair geometry')
     for lg in B.d.get('length_groups') or []:
         lens = {nm: net_total_len(B.net_id[nm]) for nm in lg.get('nets', []) if nm in B.net_id}
         if not lens:
@@ -867,7 +867,7 @@ def check_buses(B, R):
           'WARN' if uneven else 'PASS',
           f"{len(uneven)} of {summ['buses']} buses uneven; max spread {summ['spread_max']:.2f} mm, mean std "
           f"{summ['std_mean']:.3f} mm", '<= 0.05 mm (one grid step)', 'routed + fixed tracks',
-          'S11 bus spacing check; SI p.16 (constant spacing in parallel runs)', det)
+          'S11 bus spacing uniformity', det)
     wb = [w for w in wg if w['in_bus']]
     R.add('si', 'wiggles in buses (lateral offset < 2 x pitch)', 'WARN' if wb else 'PASS',
           f"{len(wb)} in buses ({summ['wiggles']} overall)", '0', 'routed + fixed tracks',
@@ -912,11 +912,11 @@ def check_pair(B, R, n, pn, a, mask, vf=0.0):
     skew = abs(lp - ln)
     lim = a.get('max_skew_mm', ph.defaults['skew_mm'])
     R.add('si', 'pair P/N length skew', 'FAIL' if skew > lim else 'PASS', f'{skew:.3f} mm ({lp:.1f} / {ln:.1f})',
-          f'<= {lim} mm', name, 'S5 SI p.19; HS p.42')
+          f'<= {lim} mm', name, 'S5 skew limit')
     vp = sum(1 for v in B.vias if v['net'] == n)
     vn = sum(1 for v in B.vias if v['net'] == pn)
     R.add('si', 'pair P/N via count', 'PASS' if vp == vn else 'FAIL', f'{vp} / {vn}', 'equal', name,
-          'S3 HS p.33-34')
+          'S3 diff-pair geometry')
     # coupled gap: for each P segment, the nearest parallel N segment on its layer
     gaps = defaultdict(float)
     unc = 0.0
@@ -948,8 +948,8 @@ def check_pair(B, R, n, pn, a, mask, vf=0.0):
             gaps[(t['layer'], round(t['w'], 3), round(best[0] - t['w'], 3))] += L
     tot = lp or 1.0
     R.add('si', 'pair coupled length', 'WARN' if unc / tot > 0.2 else 'PASS',
-          f'{100 * (1 - unc / tot):.0f} % coupled ({unc:.1f} mm uncoupled)', '>= 80 % [unsourced]', name,
-          'S3 HS p.33-34')
+          f'{100 * (1 - unc / tot):.0f} % coupled ({unc:.1f} mm uncoupled)', '>= 80 %', name,
+          'S3 diff-pair geometry')
     for (L, w, s), ln_ in sorted(gaps.items(), key=lambda kv: -kv[1])[:3]:
         H, er = ph.h_to_ref(L)
         z = fieldsolve.impedance(H, ph.t_cu.get(L, 0.035), w, er, mask['t'], mask['er'], s=max(s, 0.02))['zdiff']
@@ -960,7 +960,7 @@ def check_pair(B, R, n, pn, a, mask, vf=0.0):
         R.add('si', 'pair impedance (2-D field solve, as built)', st,
               f'{z:.1f} ohm ({L} w {w:.3f} s {s:.3f}, {ln_:.1f} mm)'
               + (f'; {100 * vf:.0f} % of the pair has no reference plane (value assumes one)' if vf > 0.05 else ''), f"{a['zdiff']:.0f} ohm +-10 %", name,
-              'S2 CI p.15-16, p.53-56; HS p.44')
+              'S2 2-D field solve')
 
 
 def check_spacing_si(B, R, kinds):
@@ -1013,13 +1013,13 @@ def check_spacing_si(B, R, kinds):
         k = kinds[B.net_id[a]]
         R.add('si', 'crosstalk: parallel run inside the keep distance', 'WARN',
               f"{sum(float(x.split()[0]) for x in agg[a]):.1f} mm with {len(agg[a])} nets",
-              '0.76 mm (pairs/RF) / 2W edge (fast)', a, 'S4 HS p.34, p.89; CI p.31', agg[a])
+              '0.76 mm (pairs/RF) / 2W edge (fast)', a, 'S4 crosstalk spacing', agg[a])
     if not agg:
         R.add('si', 'crosstalk: parallel run inside the keep distance', 'PASS', '0 mm', '', 'fast/diff/rf',
-              'S4 HS p.34, p.89; CI p.31')
+              'S4 crosstalk spacing')
     for a in sorted(sw):
         R.add('si', 'sensitive net near a switch node', 'WARN', f'{sw[a]:.1f} mm within 3W', '>= 3W of the switch node',
-              a, 'S9 HP p.70-71, p.85', sw_det[a])
+              a, 'S9 switch-node isolation', sw_det[a])
     # edge distance for fast nets (S6): plane pull-back + 3W
     outline = B.d['outline']
     for n in sorted(k for k, v in kinds.items() if v in ('fast', 'diff', 'rf')):
@@ -1035,7 +1035,7 @@ def check_spacing_si(B, R, kinds):
                     dmin = min(dmin, d - t['w'] / 2)
         need = D['edge_pour'] + D['ref_margin_w'] * segs[0]['w']
         R.add('si', 'fast net distance to the board edge', 'WARN' if dmin < need else 'PASS', f'{dmin:.2f} mm',
-              f'>= {need:.2f} mm (pour pull-back 0.5 + 3W) [derived]', B.net_name[n], 'S6 HS p.35, p.80; KC p.75')
+              f'>= {need:.2f} mm (pour pull-back 0.5 + 3W) [derived]', B.net_name[n], 'S6 edge / plane margin')
 
 
 def parallel_run(t, s, keep):
@@ -1161,7 +1161,7 @@ def check_thermal(B, R, h, backend, log):
             stt = 'WARN'
         R.add('thermal', 'part pad temperature (board conduction only)', stt, val,
               f'board <= {lim:.0f} C (Tg {D["tg_c"]:.0f} - {D["tg_margin_c"]:.0f})'
-              + (f'; 20 % margin to Tj {lim_j}' if lim_j else ''), ref, 'T3 HP p.11, p.21-22; T4 HP p.57')
+              + (f'; 20 % margin to Tj {lim_j}' if lim_j else ''), ref, 'T3-T4 thermal limit')
     tb = float(T.max())
     k = int(np.argmax(T))
     li, rem = divmod(k, Rr.ny * Rr.nx)
@@ -1169,7 +1169,7 @@ def check_thermal(B, R, h, backend, log):
     R.add('thermal', 'board hot spot (steady state, still air both sides)', 'FAIL' if tb > lim else 'PASS',
           f'{tb:.0f} C at ({Rr.x0 + ii * h:.1f}, {Rr.y0 + jj * h:.1f}) {Ls[li]}; ambient {amb:.0f} C',
           f'<= {lim:.0f} C', f"{sum(p['power_w'] for p in parts.values()):.1f} W total",
-          f"T3 ({info['backend']}, {info['iters']} it, h_conv {hconv} W/m2K + radiation eps {eps_ir} [unsourced])")
+          f"T3 ({info['backend']}, {info['iters']} it, h_conv {hconv} W/m2K + radiation eps {eps_ir})")
     # T2 thermal vias in exposed pads
     for ref, pa in sorted(parts.items()):
         if not pa.get('ep'):
@@ -1185,7 +1185,7 @@ def check_thermal(B, R, h, backend, log):
         nv += sum(1 for p in B.d['pads'] if p['ref'] == ref and p['num'] == pa['ep'] and p['hole'])
         need = 9 if pa['power_w'] >= 1.0 else (4 if pa['power_w'] >= 0.5 else 1)
         R.add('thermal', 'thermal vias in the exposed pad', 'WARN' if nv < need else 'PASS', f'{nv}',
-              f">= {need} for {pa['power_w']} W [VIA p.25-29: 1 W QFN 4x4, 2 W 3x3]", ref, 'T2 VIA p.25-29; HP p.50-52')
+              f">= {need} for {pa['power_w']} W", ref, 'T2 thermal vias')
 
 
 # ====================================================================== DFM
@@ -1202,7 +1202,7 @@ def check_dfm(B, R, log):
         mid = [t for t in ts if floor - 1e-6 <= t['w'] < tgt - 1e-6]
         st = 'FAIL' if lo else ('WARN' if mid else 'PASS')
         R.add('dfm', 'min track width', st, f"{min(t['w'] for t in ts):.3f} mm; {len(mid)} seg < {tgt}, {len(lo)} < {floor}",
-              f'{tgt} ({floor} floor at necks)', L, 'M1 CT p.7, p.15; DFM p.51')
+              f'{tgt} ({floor} floor at necks)', L, 'M1 min track width')
     # M1 spacing (tracks / vias / pads, different nets; fills are KiCad's)
     for L in B.layers:
         pr = [p for p in B.prims(L) if p[0] > 0 or p[3] != 'pad']
@@ -1228,7 +1228,7 @@ def check_dfm(B, R, log):
             st = 'FAIL' if cnt_lo else ('WARN' if cnt_mid else 'PASS')
             R.add('dfm', 'min copper spacing (tracks, vias, pads)', st,
                   f'{worst:.3f} mm; {cnt_mid} pairs < {D["min_space"]}, {cnt_lo} < {D["min_space_floor"]}',
-                  f"{D['min_space']} ({D['min_space_floor']} floor)", L, 'M1 CT p.7, p.15', det)
+                  f"{D['min_space']} ({D['min_space_floor']} floor)", L, 'M1 min spacing', det)
     # M2 rings / aspect ratio (microvias checked separately from mechanical through/blind/buried vias)
     bad_v = [v for v in B.vias if v.get('via_type') != 'microvia' and (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
     bad_uv = [v for v in B.vias if v.get('via_type') == 'microvia' and (v['d'] - v['drill']) / 2 < 0.05 - 1e-6]
@@ -1242,14 +1242,14 @@ def check_dfm(B, R, log):
     ar = max((_via_span_t(v) / v['drill'] for v in mech_vias), default=0.0)
     R.add('dfm', 'via annular ring', 'FAIL' if (bad_v or bad_uv) else 'PASS',
           f"min {min(((v['d'] - v['drill']) / 2 for v in B.vias), default=0):.3f} mm; {len(bad_v) + len(bad_uv)} under",
-          f">= {D['via_ring']} (microvia >= 0.05)", 'vias', 'M2 VIA p.32')
+          f">= {D['via_ring']} (microvia >= 0.05)", 'vias', 'M2 via annular ring')
     R.add('dfm', 'via aspect ratio', 'FAIL' if ar > 10 else ('WARN' if ar > 8 else 'PASS'), f'{ar:.1f}:1', '<= 8:1',
-          'vias', 'M2 HDI p.12; VIA p.31')
+          'vias', 'M2 via aspect ratio')
     if uv_vias:
         diel_t = min((d.get('t', 0.08) for d in ph.stackup.get('diel', []) if d.get('t', 0) > 0), default=0.08)
         uar = max(diel_t / v['drill'] for v in uv_vias)
         R.add('dfm', 'microvia aspect ratio', 'FAIL' if uar > 1.0 + 1e-6 else ('WARN' if uar > 0.8 + 1e-6 else 'PASS'),
-              f'{uar:.2f}:1 ({len(uv_vias)} microvias)', '<= 0.8:1 (1.0 max)', 'microvias', 'M2 HDI p.12; IPC-2226')
+              f'{uar:.2f}:1 ({len(uv_vias)} microvias)', '<= 0.8:1 (1.0 max)', 'microvias', 'M2 IPC-2226 microvia')
     pth = [p for p in B.d['pads'] if p['hole'] and p['plated'] and p['shape']]
     bad_p = []
     for p in pth:
@@ -1260,7 +1260,7 @@ def check_dfm(B, R, log):
         if len(p['hole']['pts']) == 1 and ring < D['pth_ring'] - 1e-6:
             bad_p.append(f"{p['ref']}.{p['num']}: {ring:.3f} mm")
     R.add('dfm', 'PTH annular ring', 'WARN' if bad_p else 'PASS', f'{len(bad_p)} under', f">= {D['pth_ring']} mm",
-          'PTH pads', 'DFM p.39-45 (THT ring >= 0.25)', bad_p)
+          'PTH pads', 'M2 PTH annular ring', bad_p)
     # M3 hole to copper / hole to hole (per overlapping layer span for blind/buried/microvias)
     all_lays = frozenset(B.layers)
     holes = [(np.array([v['pos']]), v['drill'] / 2, v['net'], v.get('via_type', 'via'), frozenset(v['layers']))
@@ -1285,7 +1285,7 @@ def check_dfm(B, R, log):
             h2h = min(h2h, d)
     R.add('dfm', 'hole to hole', 'FAIL' if any(float(x.split()[0]) < D['hole_hole_floor'] for x in h2h_det)
           else ('WARN' if h2h_det else 'PASS'), f'{h2h:.3f} mm min; {len(h2h_det)} under', f"{D['hole_hole']}",
-          'all', 'M3 DFM p.79, p.85', h2h_det)
+          'all', 'M3 hole-to-hole', h2h_det)
     h2c, h2c_det = 1e9, []
     for L in B.layers:
         pr = B.prims(L)
@@ -1309,7 +1309,7 @@ def check_dfm(B, R, log):
                 h2c = min(h2c, d)
     R.add('dfm', 'drill to other-net copper', 'FAIL' if any(float(x.split()[1]) < D['hole_cu_floor'] for x in h2c_det)
           else ('WARN' if h2c_det else 'PASS'), f'{h2c:.3f} mm min; {len(h2c_det)} under', f"{D['hole_cu']}",
-          'all', 'M3 CT p.21-22; DFM p.18', h2c_det)
+          'all', 'M3 hole-to-copper', h2c_det)
     # M4 edge clearance (tracks, vias, pads, fills)
     outline = B.d['outline']
     for L in B.layers:
@@ -1333,7 +1333,7 @@ def check_dfm(B, R, log):
         st = 'FAIL' if worst < lim - 0.05 else ('WARN' if (worst < lim - 1e-6 or fw < D['edge_pour'] - 0.01) else 'PASS')
         R.add('dfm', 'copper to board edge (tracks/vias; pours)', st,
               f'{worst:.3f} mm' + (f'; pours {fw:.3f} mm' if fw < 1e9 else ''),
-              f"{lim} ({'outer' if L in B.outer else 'inner'}); pours {D['edge_pour']}", L, 'M4 CT p.8-9; KC p.75', det)
+              f"{lim} ({'outer' if L in B.outer else 'inner'}); pours {D['edge_pour']}", L, 'M4 copper-to-edge', det)
     # M5 acid traps: same-net segments meeting at an end at < 90 degrees (outside pads)
     acute, det = 0, []
     ends = defaultdict(list)
@@ -1365,7 +1365,7 @@ def check_dfm(B, R, log):
                         det.append(f'{L} {B.net_name.get(n, "")} at ({x:.2f}, {y:.2f}): '
                                    f'{math.degrees(math.acos(min(1, c))):.0f} deg')
     R.add('dfm', 'acid traps (track joints < 90 deg outside pads/vias)', 'WARN' if acute else 'PASS', acute, '0',
-          'all', 'M5 DFM p.8, p.55, p.85', det)
+          'all', 'M5 acid traps', det)
     # M5 slivers / floating fill islands
     if B.has_fill:
         from scipy.ndimage import distance_transform_edt, label
@@ -1385,7 +1385,7 @@ def check_dfm(B, R, log):
             sl = [k for k in range(1, nl + 1) if mx[k] < 0.075]
             area = np.bincount(lab.reshape(-1), minlength=nl + 1) * h * h
             R.add('dfm', 'slivers in pours (fill pieces < 0.15 mm wide)', 'WARN' if sl else 'PASS',
-                  f'{len(sl)} pieces, {sum(area[k] for k in sl):.3f} mm2', '0', L, 'M5 DFM p.55, p.66')
+                  f'{len(sl)} pieces, {sum(area[k] for k in sl):.3f} mm2', '0', L, 'M5 copper slivers')
         # floating: fill pieces (connected copper of one net's fill on a layer) touching no pad / via / track of
         # their net
         flo = []
@@ -1413,12 +1413,12 @@ def check_dfm(B, R, log):
                         jj, ii = np.nonzero(lab == k)
                         flo.append(f"{L} {B.net_name.get(zn, '')} {area[k]:.2f} mm2 at "
                                    f"({Rr.x0 + ii[0] * h:.2f}, {Rr.y0 + jj[0] * h:.2f})")
-        R.add('dfm', 'floating pour islands', 'WARN' if flo else 'PASS', len(flo), '0', 'all', 'M5; EMI p.29, p.46-47',
+        R.add('dfm', 'floating pour islands', 'WARN' if flo else 'PASS', len(flo), '0', 'all', 'M5 floating copper',
               flo)
     # M6 teardrops
     td = sum(1 for z in B.d['zones'] if z.get('teardrop'))
     R.add('dfm', 'teardrops', 'INFO' if td == 0 else 'PASS', f'{td} teardrop areas', 'on (KiCad teardrops)',
-          'all', 'M6 KC p.51 (Class 2: recommended)')
+          'all', 'M6 teardrops (IPC Class 2)')
     # M7 mask: expansion and dams between pads of different nets
     smd = [p for p in B.d['pads'] if p['kind'] in ('smd', 'conn') and p['net'] > 0]
     mm_ = [p.get('mask_margin') for p in B.d['pads'] if p.get('mask_margin') is not None]
@@ -1426,7 +1426,7 @@ def check_dfm(B, R, log):
         under = sum(1 for v in mm_ if v < D['mask_margin'] - 1e-6)
         R.add('dfm', 'solder-mask expansion per side', 'WARN' if under else 'PASS',
               f'{under} of {len(mm_)} pads below {D["mask_margin"]} (min {min(mm_):.3f})',
-              f"{D['mask_margin']} mm", 'pads', 'M7 CT p.17-20; DFM p.60-66')
+              f"{D['mask_margin']} mm", 'pads', 'M7 solder mask')
         dams = []
         by = defaultdict(list)
         for p in smd:
@@ -1449,7 +1449,7 @@ def check_dfm(B, R, log):
                         dams.append(f"{p['ref']} {p['num']}-{q['num']}: dam {dam:.3f} mm")
         R.add('dfm', 'solder-mask dams between pads', 'INFO' if dams else 'PASS',
               f'{len(dams)} dams under {D["mask_dam"]} mm (gang openings)', f">= {D['mask_dam']} or deliberate gang opening",
-              'SMD pads', 'M7 CT p.17-20', sorted(set(dams)))
+              'SMD pads', 'M7 solder-mask dam', sorted(set(dams)))
     # M8 via in pad (laser microvias and exposed thermal pads are deliberate VIP)
     vip = []
     for v in B.vias:
@@ -1464,7 +1464,7 @@ def check_dfm(B, R, log):
     n_sig = sum(1 for ep, _ in vip if not ep)
     R.add('dfm', 'vias in SMD pads', 'WARN' if n_sig else 'PASS',
           f'{len(vip)} ({n_sig} outside thermal/microvia pads)', 'Type VII / microvia, or thermal pads', 'all',
-          'M8 VIA p.15-17; DFM p.65', sorted({s for ep, s in vip if not ep}))
+          'M8 IPC-4761 via-in-pad', sorted({s for ep, s in vip if not ep}))
     # M8b via-to-pad wicking: non-microvia copper >= via_pad_gap from every SMD pad, own net included
     from .viapad import violations, gap_of
     gap = gap_of(B.d)
@@ -1483,7 +1483,7 @@ def check_dfm(B, R, log):
     R.add('dfm', 'via-to-pad wicking (via copper to SMD pad copper, own net too)', 'FAIL' if wick else 'PASS',
           f"{len(wick)} vias under {gap} mm ({sum(1 for x in wick if B.vias[x[0]]['routed'])} routed)"
           + (f", {len(exm) - len(wick)} approved exemption(s)" if len(exm) > len(wick) else ''),
-          f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2; DFM-REF 9.6 (CT p.17-20, DFM p.60-66)', det)
+          f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2 via-to-pad wicking', det)
     # M9 copper balance
     h = 0.2
     Rr = Raster.around(B.bbox, h, 2, 0.0)
@@ -1503,7 +1503,7 @@ def check_dfm(B, R, log):
     imb = max((abs(frac[B.layers[k]] - frac[B.layers[n - 1 - k]]) for k in range(n // 2)), default=0)
     R.add('dfm', 'copper balance (area %, layer order)', 'WARN' if imb > D['balance_warn_pts'] else 'PASS',
           ' / '.join(f'{frac[L]:.0f}' for L in B.layers) + f'; worst pair difference {imb:.0f} points',
-          f"<= {D['balance_warn_pts']:.0f} points [unsourced]", 'all', 'M9 TS p.15-16; SU p.23')
+          f"<= {D['balance_warn_pts']:.0f} points", 'all', 'M9 copper balance')
 
 
 # ====================================================================== main

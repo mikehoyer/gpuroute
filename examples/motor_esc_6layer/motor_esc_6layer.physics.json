@@ -1,7 +1,7 @@
 {
-  "notes": "F450-Silent4 Rev-A 6-layer 2 oz Cu 4-in-1 Silent FOC ESC physics constraints (4S LiPo hover envelope).",
+  "notes": "6-layer 2 oz Cu 4-in-1 FOC motor ESC physics constraints (4S LiPo hover envelope).",
   "stackup": {
-    "source": "F450-Silent4 Rev-A 6-layer 2oz Cu 1.6mm FR4 ENIG",
+    "source": "6-layer 2oz Cu 1.6mm FR4 ENIG",
     "board_t": 1.6,
     "plating_um": 25.0,
     "layers": [

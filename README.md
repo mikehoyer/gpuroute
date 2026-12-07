@@ -36,10 +36,10 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 | <img src="docs/images/placement-before.png" alt="Before placement optimization" width="420"> | <img src="docs/images/placement-after.png" alt="After placement optimization" width="420"> |
 | Scattered decaps, courtyard overlaps, long Manhattan wirelength | 0 placement FAILs, shorter routed length, automatic plane fanout ([example](examples/04_placement_pipeline.py)) |
 
-| 6-Layer 2 oz Cu 4-in-1 FOC Drone ESC (`F450-Silent4 Rev-A`) | Front Power Stage (`F.Cu`) &amp; Back Control Side (`B.Cu`) |
+| 6-Layer 2 oz Cu 4-in-1 FOC Motor ESC | Front Power Stage (`F.Cu`) &amp; Back Control Side (`B.Cu`) |
 | :---: | :---: |
-| <img src="docs/images/f450-silent4-6layer.png" alt="6-layer 2 oz Cu F450-Silent4 4-in-1 FOC ESC routed with gpuroute" width="420"> | <img src="docs/images/f450-silent4-front.png" alt="F450-Silent4 front power stage" width="205"> <img src="docs/images/f450-silent4-back.png" alt="F450-Silent4 back MCU and brake chopper side" width="205"> |
-| 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,231 tracks, 780 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_f450_silent4_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + direct-solder wire pads on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
+| <img src="docs/images/esc-6layer.png" alt="6-layer 2 oz Cu 4-in-1 FOC motor ESC routed with gpuroute" width="420"> | <img src="docs/images/esc-6layer-front.png" alt="6-layer motor ESC front power stage" width="205"> <img src="docs/images/esc-6layer-back.png" alt="6-layer motor ESC back MCU and brake chopper side" width="205"> |
+| 65 &times; 65 mm, 278 parts, 217 nets, 1,381 pads, 4&times; QFN-48 + 25&times; MOSFETs; **3,231 tracks, 780 vias, 0 unconnected, 0 new KiCad DRC errors** ([example](examples/08_6layer_motor_esc.py)) | 24&times; `CSD18540Q5B` + 8&times; Kelvin shunts + direct-solder wire pads on `F.Cu`; 4&times; `STM32G431` QFN-48 + 12&times; gate drivers + 2&times; 20 W brake resistors on `B.Cu` |
 
 ---
 
@@ -146,8 +146,8 @@ python3 examples/06_hdi_12layer_microvias.py --backend cpu
 # Coupled 90/100 Ohm differential pairs + 4-bit serpentine bus length tuning + SI/DFM sign-off
 python3 examples/07_diffpair_and_length_tuning.py --backend cpu
 
-# Real-world 6-layer 2 oz Cu 4-in-1 Silent FOC Drone ESC (278 parts, 217 nets, 1,385 pads; GPU recommended)
-python3 examples/08_f450_silent4_esc.py --backend auto --kicad --signoff
+# Real-world 6-layer 2 oz Cu 4-in-1 FOC Motor ESC (278 parts, 217 nets, 1,381 pads; GPU recommended)
+python3 examples/08_6layer_motor_esc.py --backend auto --kicad --signoff
 ```
 
 ### KiCad End-to-End Workflow
@@ -255,7 +255,7 @@ Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) real-wo
 | Undirected search parity (`carrier24`, `test_parity.py`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **7.8&times;&ndash;20&times;** GPU speedup (`0` failures, max rel diff `2.14e-07`) |
 | Directional polish parity (`carrier24` &amp; `0260`, `test_parity_dir.py --via-head 1`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **16.3&times;&ndash;25.7&times;** GPU speedup (`0` failures, max rel diff `1.95e-07`) |
 | 4-layer `carrier24` full 3-pass polish + pour guard (`tests/test_determinism.py`) | AMD RX 7900 XTX (`hip`) | **60.1 s** wall (0 unrouted, 0 conflicts, 0 new KiCad DRC errors) |
-| 6-layer `F450-Silent4` 4-in-1 ESC (278 parts, 217 nets, 1,381 pads) | CPU / GPU (`examples/08_f450_silent4_esc.py`) | **3,231 tracks, 780 vias**, 0 unconnected, 0 new KiCad DRC errors |
+| 6-layer 4-in-1 FOC Motor ESC (278 parts, 217 nets, 1,381 pads) | CPU / GPU (`examples/08_6layer_motor_esc.py`) | **3,231 tracks, 780 vias**, 0 unconnected, 0 new KiCad DRC errors |
 
 See [`STATUS.md`](STATUS.md) for detailed stage timings and kernel optimization breakdowns.
 

@@ -9,7 +9,7 @@
 For every selected part (default: every part whose pads classify as bga / rows / chip with something to fan out):
 1. classify the pads (gpuroute.fanout.classify): `bga` (2-D grid), `rows` (QFN / QFP / SOIC / fine-pitch connector:
    rows of elongated pads, plus an exposed pad), `chip` (two-pad passive), else `other` (left alone).
-2. decide per pin what it needs (plan): `plane` (net owns an inner plane: own via, KC p.71-72), `via` (signal pin that
+2. decide per pin what it needs (plan): `plane` (net owns an inner plane: dedicated via), `via` (signal pin that
    must change layer: BGA rings beyond the surface-escapable ones, or a crossing found by the escape-order pass),
    `top` (escapes on its own layer, left to the router), `done` (pre-routed copper already on the pad), `skip`
    (no net / single-pad net).

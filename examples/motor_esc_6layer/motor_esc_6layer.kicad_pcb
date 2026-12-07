@@ -6,10 +6,9 @@
 
   (paper "A4")
   (title_block
-    (title "F450-Silent4 Rev-A — 65x65mm 6-Layer 2oz Cu Silent 4-in-1 FOC ESC")
+    (title "65x65mm 6-Layer 2oz Cu 4-in-1 FOC Motor ESC")
     (date "2026-12-03")
     (rev "Rev-A")
-    (company "Prandtl BSLD G2B Silent Quadcopter Project")
   )
 
   (layers
