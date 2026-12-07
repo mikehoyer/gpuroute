@@ -1,0 +1,25 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "gpuroute — GPU PCB Autorouter",
+  "description": "GPU-accelerated (CUDA/HIP) and multi-threaded CPU autorouter for KiCad 7/8/9",
+  "description_full": "Route KiCad 7, 8, and 9 PCBs directly inside PCB Editor using gpuroute's CUDA, ROCm/HIP, or multi-threaded C++17 CPU engine. Supports native .kicad_dru custom rules, locked vs. unlocked track preservation, routing presets, selective net/netclass routing, per-layer enable/disable, auto-pour detection, best-effort conflict-free partial output, and live Stop & Keep Best cancellation.",
+  "identifier": "com.github.mikehoyer.gpuroute",
+  "type": "plugin",
+  "author": {
+    "name": "Michael Hoyer",
+    "contact": {
+      "web": "https://github.com/mikehoyer/gpuroute"
+    }
+  },
+  "license": "MIT",
+  "resources": {
+    "homepage": "https://github.com/mikehoyer/gpuroute"
+  },
+  "versions": [
+    {
+      "version": "0.2.0",
+      "status": "stable",
+      "kicad_version": "7.0"
+    }
+  ]
+}
