@@ -149,6 +149,9 @@ class Params:
     # Coupled differential-pair routing and serpentine length / skew tuning (Part C)
     diff_pairs = 1
     length_tune = 1
+    # Best-effort conflict-free partial output: if negotiation ends with residual conflicts (or is stopped early),
+    # deterministically unroute the minimal set of conflicting nets so the output has 0 shorts/conflicts.
+    best_effort = 0
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -199,6 +202,7 @@ class Router:
         self._stamp_bbox = {}                 # net -> (j0, j1, i0, i1) or None
         self._defer_gpu = False
         self.unrouted = {}                    # net -> list of island ids not connected
+        self.dropped_nets = []                # nets unrouted by best_effort conflict resolution
         self.N = G.nx * G.ny
         self._S = {}
         self.stats = defaultdict(float)
@@ -1167,41 +1171,87 @@ class Router:
         self.hist_changed()
 
     def load_solution(self, sol):
-        """Grid routes from a solution dict (one path per track segment, a two-state path per via), stamped. For
-        inspecting a result (guards, conflicts) without re-routing; segment ends must lie on the grid."""
+        """Grid routes from a solution dict (or unlocked tracks/vias dict), stamped. Accepts tracks with 'net_name' or
+        'net' id and vias with 'span'/'layers'."""
         M, G, N = self.m, self.m.grid, self.N
         P = M.prob
         for net in list(self.routes):
             self.stamp(net, -1)
         self.routes = defaultdict(list)
+        self.unrouted = {}
         by_name = {n['name']: n['id'] for n in P.d['nets']}
-        for t in sol['tracks']:
-            net = by_name.get(t['net_name'])
+        rl_idx = {L: i for i, L in enumerate(M.rl)}
+        for t in sol.get('tracks', ()):
+            net = by_name.get(t['net_name']) if 'net_name' in t else t.get('net')
             if net is None or net not in M.net_rcs:
                 continue
-            li = M.rl.index(t['layer'])
+            li = rl_idx.get(t['layer'])
+            if li is None:
+                continue
             ws = [M.rcs[r][1] for r in M.net_rcs[net]]
             v = int(np.argmin([abs(w - t['width']) for w in ws]))
             (i0, j0), (i1, j1) = G.ij(*t['a']), G.ij(*t['b'])
+            i0 = max(0, min(G.nx - 1, i0))
+            j0 = max(0, min(G.ny - 1, j0))
+            i1 = max(0, min(G.nx - 1, i1))
+            j1 = max(0, min(G.ny - 1, j1))
             n = max(abs(i1 - i0), abs(j1 - j0))
             cells = [(j0 + round(k * (j1 - j0) / n)) * G.nx + i0 + round(k * (i1 - i0) / n) for k in range(n + 1)] \
                 if n else [j0 * G.nx + i0]
             s_ = li * M.NV + v
             self.routes[net].append(np.array([s_ * N + c for c in cells], np.int64))
-        for v_ in sol['vias']:
-            net = by_name.get(v_['net_name'])
+        for v_ in sol.get('vias', ()):
+            net = by_name.get(v_['net_name']) if 'net_name' in v_ else v_.get('net')
             if net is None or net not in M.net_rcs or M.nr < 2:
                 continue
             i, j = G.ij(*v_['pos'])
+            i = max(0, min(G.nx - 1, i))
+            j = max(0, min(G.ny - 1, j))
             c = j * G.nx + i
-            self.routes[net].append(np.array([c, (M.nr - 1) * M.NV * N + c], np.int64))
+            vlays = P.via_layers(v_)
+            rl_hit = [rl_idx[L] for L in vlays if L in rl_idx]
+            if len(rl_hit) >= 2:
+                s0, s1 = rl_hit[0] * M.NV, rl_hit[-1] * M.NV
+            else:
+                s0, s1 = 0, (M.nr - 1) * M.NV
+            self.routes[net].append(np.array([s0 * N + c, s1 * N + c], np.int64))
         for net in self.routes:
             self.stamp(net, +1)
 
-    def run(self, resume=None, save=None):
+    def resolve_best_effort(self):
+        """Deterministically unroute the minimal greedy set of conflicting nets until 0 conflicts remain."""
+        M = self.m
+        dropped = []
+        while True:
+            bad = {n: c for n in M.route_nets for c in [self.conflicts(n)] if c}
+            if not bad:
+                break
+            # Drop the net involved in the most conflict cells (greedy vertex-cover approximation; deterministic tie-break)
+            victim = max(sorted(bad), key=lambda n: (len(bad[n]), len(self.blockers(n, bad[n])), n))
+            self.stamp(victim, -1)
+            self.routes[victim] = []
+            self.extra_segs.pop(victim, None)
+            self.extra_vias.pop(victim, None)
+            isl = M.net_islands[victim]
+            if victim in M.planes:
+                self.unrouted[victim] = [k for k, s in enumerate(isl) if not s['plane']]
+            else:
+                self.unrouted[victim] = list(range(1, len(isl)))
+            dropped.append(victim)
+        self.dropped_nets = dropped
+        self.stats['best_effort_dropped'] = len(dropped)
+        if dropped:
+            names = [M.prob.nets[n]['name'] for n in dropped]
+            self.log(f'best-effort: dropped {len(dropped)} conflicting net(s) to guarantee 0 conflicts: {names}')
+        return dropped
+
+    def run(self, resume=None, save=None, initial_solution=None, optimize_only=False,
+            stop_check=None, progress_cb=None):
         """resume: checkpoint from save_routes (skips negotiation, clean-up and smoothing); save: write one after
-        smoothing."""
+        smoothing; initial_solution + optimize_only: optimize existing unlocked routes without PathFinder rip-up;
+        stop_check: optional callable returning True to stop early; progress_cb: optional callback(dict)."""
         M, p = self.m, self.p
+        self.stopped = False
         nets = list(M.route_nets)
         if p.order == 'small-first':
             def area(n):
@@ -1213,7 +1263,24 @@ class Router:
             self.history = []
             t_start = time.perf_counter()
             bad = {n: c for n in nets for c in [self.conflicts(n)] if c}
-            return self._post(nets, bad, t_start)
+            if bad and p.best_effort:
+                self.resolve_best_effort()
+                bad = {}
+            return self._post(nets, bad, t_start, progress_cb=progress_cb)
+        if optimize_only:
+            t_start = time.perf_counter()
+            self.history = []
+            if initial_solution is not None:
+                self.load_solution(initial_solution)
+            opt_nets = [n for n in nets if self.routes.get(n)]
+            bad = {n: c for n in opt_nets for c in [self.conflicts(n)] if c}
+            if bad and p.best_effort:
+                self.resolve_best_effort()
+                opt_nets = [n for n in opt_nets if self.routes.get(n)]
+                bad = {}
+            if not bad and p.smooth and opt_nets:
+                self.smooth_all(opt_nets)
+            return self._post(opt_nets, bad, t_start, progress_cb=progress_cb)
         t_start = time.perf_counter()
         if p.diff_pairs and M.prob.diff_pairs:
             from .diffpair import route_all_diff_pairs
@@ -1226,9 +1293,16 @@ class Router:
         bad = {}
         stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
         for it in range(p.max_iter if nets else 0):
+            if stop_check is not None and stop_check():
+                self.stopped = True
+                self.log(f'stopped by caller before iter {it + 1}')
+                break
             t0 = time.perf_counter()
             batches = self.make_batches(todo)
             for b in batches:
+                if stop_check is not None and stop_check():
+                    self.stopped = True
+                    break
                 self.route_batch(b, pres)
             bad = {}
             for net in nets:
@@ -1237,11 +1311,16 @@ class Router:
                     bad[net] = c
             ncells = sum(len(c) for c in bad.values())
             dt = time.perf_counter() - t0
-            self.history.append(dict(iter=it + 1, routed=len(todo), batches=len(batches), conflict_nets=len(bad),
-                                     conflict_cells=ncells, unrouted_nets=len(self.unrouted), seconds=dt, pres=pres))
+            rec = dict(iter=it + 1, routed=len(todo), batches=len(batches), conflict_nets=len(bad),
+                       conflict_cells=ncells, unrouted_nets=len(self.unrouted), seconds=dt, pres=pres)
+            self.history.append(rec)
             self.log(f'iter {it + 1:2d}: rerouted {len(todo):3d} nets in {len(batches):3d} batches, {len(bad):3d} in '
                      f'conflict ({ncells} cells), {len(self.unrouted)} with unrouted islands, pres {pres:.2f}, '
                      f'{dt:.1f} s')
+            if progress_cb is not None:
+                progress_cb(dict(stage='negotiate', max_iter=p.max_iter, total_nets=len(nets), **rec))
+            if self.stopped:
+                break
             if p.neck_down == 0 and M.NV > 1 and self.unrouted:
                 trapped = [n for n in sorted(self.unrouted) if not self.net_allows_neck(n)]
                 if trapped:
@@ -1299,35 +1378,48 @@ class Router:
                 if not todo:
                     bad = {}
                     break
+        if bad and p.best_effort:
+            self.resolve_best_effort()
+            nets = [n for n in nets if self.routes.get(n)]
+            bad = {}
         if not bad and p.pour_guard and self.m.pour_layers:
-            if p.ripup:
+            if p.ripup and not self.stopped:
                 self.pour_repair(nets)
             self.pour_ok()                      # guard baseline for every later pass
             self.log(f'guards: pour fill islands holding their net {self._pour_base[0]}, '
                      f'{len(self._pour_base[1])} thermal pads, {sum(1 for x in self._pour_base[1] if x < 2)} with < 2 '
                      f'free spokes')
-        if not bad and p.cleanup:
+        if not bad and p.cleanup and not self.stopped:
+            if progress_cb is not None:
+                progress_cb(dict(stage='cleanup', total_nets=len(nets)))
             t0 = time.perf_counter()
             n = self.cleanup(nets)
             self.stats['cleanup_s'] = time.perf_counter() - t0
             self.log(f'clean-up: {n} of {len(nets)} nets rerouted shorter, {self.stats["cleanup_s"]:.1f} s')
-        if not bad and p.smooth:
+        if not bad and p.smooth and not self.stopped:
+            if progress_cb is not None:
+                progress_cb(dict(stage='smooth', total_nets=len(nets)))
             t0 = time.perf_counter()
             n0, n1 = self.smooth_all(nets)
             self.stats['smooth_s'] = time.perf_counter() - t0
             self.log(f'smoothing: {n0} -> {n1} track segments, {self.stats["smooth_s"]:.1f} s')
         if save:
             self.save_routes(save)
-        return self._post(nets, bad, t_start)
+        return self._post(nets, bad, t_start, progress_cb=progress_cb, stop_check=stop_check)
 
-    def _post(self, nets, bad, t_start):
+    def _post(self, nets, bad, t_start, progress_cb=None, stop_check=None):
         """Passes after negotiation, clean-up and smoothing: polish, then the post-route optimizer (optimize.py)."""
         p = self.p
         if not bad and (p.polish or p.clean) and p.pour_guard and not hasattr(self, '_pour_base'):
             self.pour_ok()                      # resumed run: guard baseline here
-        if not bad and p.polish:
+        if not bad and p.polish and not self.stopped:
             t0 = time.perf_counter()
             for ps_ in range(p.polish_passes):
+                if stop_check is not None and stop_check():
+                    self.stopped = True
+                    break
+                if progress_cb is not None:
+                    progress_cb(dict(stage='polish', pass_num=ps_ + 1, polish_passes=p.polish_passes, total_nets=len(nets)))
                 n0, n1, nb = self.polish(nets)
                 self.log(f'polish pass {ps_ + 1}: {nb} of {len(nets)} nets re-routed cleaner, cost {n0:.0f} -> {n1:.0f}')
                 if nb == 0:
@@ -2957,9 +3049,12 @@ class Router:
         for net, ks in self.unrouted.items():
             for k in ks:
                 unrouted.append(dict(net_name=P.nets[net]['name'], island_pads=M.net_islands[net][k]['refs']))
-        return dict(format='gpuroute-solution', version=1, tracks=tracks, vias=vias, unrouted=unrouted,
-                    conflicts={P.nets[n]['name']: len(c) for n, c in getattr(self, 'final_conflicts', {}).items()},
-                    stats=dict(self.stats), history=getattr(self, 'history', []))
+        out = dict(format='gpuroute-solution', version=1, tracks=tracks, vias=vias, unrouted=unrouted,
+                   conflicts={P.nets[n]['name']: len(c) for n, c in getattr(self, 'final_conflicts', {}).items()},
+                   stats=dict(self.stats), history=getattr(self, 'history', []))
+        if getattr(self, 'dropped_nets', None):
+            out['dropped_nets'] = [P.nets[n]['name'] for n in self.dropped_nets]
+        return out
 
 
 def split_junctions(segs, vias):

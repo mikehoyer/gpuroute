@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """gpuroute command line: problem.json -> solution.json
 
-    python3 -m gpuroute.route problem.json solution.json [--pitch 0.05] [--backend auto|cpu|cuda|hip] [--device N]
-        [--skip-net NAME] [--pour-net NAME] [--param name=value ...]
+    python3 -m gpuroute.route problem.json solution.json [--preset fast|balanced|quality|single-sided]
+        [--pitch 0.05] [--backend auto|cpu|cuda|hip] [--device N]
+        [--skip-net NAME] [--only-net GLOB] [--only-netclass CLASS] [--region X0,Y0,X1,Y1]
+        [--disable-layer LAYER] [--no-vias [CLASS ...]] [--pour-net NAME] [--auto-pour]
+        [--reroute-unlocked] [--optimize-only] [--best-effort] [--param name=value ...]
 """
 import argparse
+import fnmatch
 import hashlib
 import json
+import signal
+import sys
 import time
 
 from . import __version__
@@ -14,6 +20,124 @@ from .devices import detect_backend
 from .model import Model
 from .problem import Problem
 from .router import Params, Router
+
+PRESETS = {
+    'fast': dict(max_iter=80, polish=0, clean=1, bus_space=0, ripup=1, repath=0),
+    'balanced': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1, repath=0),
+    'quality': dict(max_iter=300, polish=1, polish_passes=3, clean=1, bus_space=1, ripup=1, repath=1,
+                    via_head=1, pth_as_via=1, no_neck_first=1, widen_necks=1, decap_first=1),
+    'single-sided': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1),
+}
+
+
+def parse_region(spec):
+    parts = [p.strip() for p in spec.split(',')]
+    if len(parts) != 4:
+        raise ValueError(f'invalid --region {spec!r}: expected x0,y0,x1,y1')
+    x0, y0, x1, y1 = (float(p) for p in parts)
+    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+
+
+def split_unlocked(prob_d):
+    """Separate unlocked tracks/vias out of fixed copper into unlocked_tracks/unlocked_vias (in-place)."""
+    locked_t, unl_t = [], list(prob_d.get('unlocked_tracks') or [])
+    for t in prob_d.get('tracks', ()):
+        if t.get('locked', False):
+            locked_t.append(t)
+        else:
+            unl_t.append(t)
+    locked_v, unl_v = [], list(prob_d.get('unlocked_vias') or [])
+    for v in prob_d.get('vias', ()):
+        if v.get('locked', False):
+            locked_v.append(v)
+        else:
+            unl_v.append(v)
+    prob_d['tracks'] = locked_t
+    prob_d['vias'] = locked_v
+    if unl_t or unl_v:
+        prob_d['unlocked_tracks'] = unl_t
+        prob_d['unlocked_vias'] = unl_v
+    return dict(tracks=unl_t, vias=unl_v)
+
+
+def detect_pour_nets(prob_d):
+    """Return sorted list of net names that own non-teardrop copper zones on routable signal layers."""
+    routable = {l['name'] for l in prob_d.get('layers', ()) if l.get('routable')}
+    id_to_name = {n['id']: n['name'] for n in prob_d.get('nets', ()) if n.get('id', 0) > 0 and n.get('name')}
+    found = set()
+    for z in prob_d.get('zones', ()):
+        if z.get('teardrop'):
+            continue
+        nid = z.get('net', 0)
+        if nid not in id_to_name:
+            continue
+        if any(L in routable for L in z.get('layers', ())):
+            found.add(id_to_name[nid])
+    return sorted(found)
+
+
+def _nets_touching_region(prob_d, region):
+    x0, y0, x1, y1 = region
+    hit = set()
+
+    def _in(x, y):
+        return x0 <= x <= x1 and y0 <= y <= y1
+
+    for p in prob_d.get('pads', ()):
+        if p.get('net', 0) > 0 and _in(p['pos'][0], p['pos'][1]):
+            hit.add(p['net'])
+    for t in prob_d.get('tracks', ()):
+        if t.get('net', 0) > 0 and (_in(t['a'][0], t['a'][1]) or _in(t['b'][0], t['b'][1])):
+            hit.add(t['net'])
+    for v in prob_d.get('vias', ()):
+        if v.get('net', 0) > 0 and _in(v['pos'][0], v['pos'][1]):
+            hit.add(v['net'])
+    return hit
+
+
+def prepare_problem_options(prob_d, skip_nets=(), only_nets=(), only_netclasses=(), region=None,
+                            disable_layers=(), pour_nets=(), auto_pour=False,
+                            reroute_unlocked=False, optimize_only=False):
+    """Apply CLI/plugin workflow filters to prob_d (mutating prob_d) and return (skip_set, pour_list, initial_sol)."""
+    initial_sol = None
+    if reroute_unlocked or optimize_only:
+        initial_sol = split_unlocked(prob_d)
+        if not optimize_only:
+            initial_sol = None
+    if disable_layers:
+        dis = set(disable_layers)
+        known = {l['name'] for l in prob_d.get('layers', ())}
+        unknown = sorted(dis - known)
+        if unknown:
+            raise ValueError(f'unknown --disable-layer name(s): {", ".join(unknown)}')
+        for l in prob_d['layers']:
+            if l['name'] in dis:
+                l['routable'] = False
+        if not any(l.get('routable') for l in prob_d['layers']):
+            raise ValueError('cannot disable all routable copper layers')
+    pours = list(pour_nets or ())
+    if auto_pour:
+        for nm in detect_pour_nets(prob_d):
+            if nm not in pours:
+                pours.append(nm)
+    skip = set(skip_nets or ())
+    if only_nets or only_netclasses or region is not None:
+        reg_ids = _nets_touching_region(prob_d, region) if region is not None else None
+        nc_set = set(only_netclasses or ())
+        for n in prob_d.get('nets', ()):
+            if n.get('id', 0) <= 0 or not n.get('name'):
+                continue
+            nm = n['name']
+            keep = True
+            if only_nets and not any(fnmatch.fnmatchcase(nm, pat) for pat in only_nets):
+                keep = False
+            if nc_set and n.get('netclass', '') not in nc_set:
+                keep = False
+            if reg_ids is not None and n['id'] not in reg_ids:
+                keep = False
+            if not keep:
+                skip.add(nm)
+    return skip, pours, initial_sol
 
 
 def timing_path(solution):
@@ -62,12 +186,34 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('problem', help='input problem.json path')
     ap.add_argument('solution', help='output solution.json path')
+    ap.add_argument('--preset', choices=tuple(PRESETS), default=None,
+                    help='routing quality/speed preset (explicit --param flags override preset values)')
     ap.add_argument('--pitch', type=float, default=0.05, help='routing grid pitch in mm (default: 0.05)')
     ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'),
                     help='compute backend (default: auto; prefers CUDA/HIP when available, else CPU)')
     ap.add_argument('--skip-net', action='append', default=[], help='net name to skip routing (repeatable)')
+    ap.add_argument('--only-net', action='append', default=[],
+                    help='route only nets matching this name/glob pattern (repeatable)')
+    ap.add_argument('--only-netclass', action='append', default=[],
+                    help='route only nets belonging to this netclass (repeatable)')
+    ap.add_argument('--region', default=None,
+                    help='route only nets touching bounding box x0,y0,x1,y1 (mm)')
+    ap.add_argument('--disable-layer', action='append', default=[],
+                    help='disable routing on this copper layer (repeatable, e.g. F.Cu)')
+    ap.add_argument('--no-vias', nargs='*', default=None,
+                    help='forbid vias globally (no args) or for listed netclass names')
     ap.add_argument('--pour-net', action='append', default=[],
                     help="net whose copper pour on a routing layer counts as its plane (tracks end in it, no via)")
+    ap.add_argument('--auto-pour', action='store_true',
+                    help='automatically treat signal-layer copper zones as pour nets')
+    ap.add_argument('--reroute-unlocked', action='store_true',
+                    help='treat only locked tracks/vias as fixed; rip up and reroute unlocked tracks/vias')
+    ap.add_argument('--optimize-only', action='store_true',
+                    help='load unlocked tracks/vias and run post-route polish/cleanup without PathFinder rip-up')
+    ap.add_argument('--best-effort', action='store_true',
+                    help='if conflicts remain after max_iter (or stop), drop minimal conflicting nets for 0-conflict output')
+    ap.add_argument('--progress-json', action='store_true',
+                    help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
     ap.add_argument('--threads', type=int, default=1, help='CPU backend: worker threads (default: 1)')
     ap.add_argument('--save-routes', help='write a routes checkpoint (npz) after smoothing')
@@ -82,10 +228,30 @@ def main():
     if a.pitch <= 0:
         raise SystemExit(f'--pitch must be > 0 (got {a.pitch})')
     backend = detect_backend() if a.backend == 'auto' else a.backend
-    kw = dict(_parse_param(s) for s in a.param)
+    kw = dict(PRESETS[a.preset]) if a.preset else {}
+    if a.best_effort:
+        kw['best_effort'] = 1
+    if a.optimize_only and 'polish' not in kw:
+        kw.setdefault('polish', 1)
+        kw.setdefault('clean', 1)
+    kw.update(dict(_parse_param(s) for s in a.param))
+    no_vias = False
+    if a.preset == 'single-sided' and a.no_vias is None:
+        no_vias = True
+    elif a.no_vias is not None:
+        no_vias = True if len(a.no_vias) == 0 else list(a.no_vias)
+    region = parse_region(a.region) if a.region else None
     t0 = time.perf_counter()
     with open(a.problem) as f:
         prob_d = json.load(f)
+    try:
+        skip_nets, pour_nets, initial_sol = prepare_problem_options(
+            prob_d, skip_nets=a.skip_net, only_nets=a.only_net, only_netclasses=a.only_netclass,
+            region=region, disable_layers=a.disable_layer, pour_nets=a.pour_net,
+            auto_pour=a.auto_pour, reroute_unlocked=a.reroute_unlocked, optimize_only=a.optimize_only,
+        )
+    except ValueError as e:
+        raise SystemExit(str(e))
     if kw.get('via_pad_gap', -1.0) >= 0:
         prob_d.setdefault('rules', {})['via_pad_gap'] = kw['via_pad_gap']
     phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
@@ -93,7 +259,7 @@ def main():
         from .physics import prepare
         prepare(prob_d)
     prob = Problem(prob_d)
-    model = Model(prob, a.pitch, skip_nets=a.skip_net, pour_nets=a.pour_net)
+    model = Model(prob, a.pitch, skip_nets=skip_nets, pour_nets=pour_nets, no_vias=no_vias)
     t1 = time.perf_counter()
     if backend == 'cpu':
         from .core import CpuCore
@@ -104,8 +270,21 @@ def main():
         print(f'{backend}: {core.device}')
     else:
         raise SystemExit(f'unknown backend {backend}')
+    stop_flag = [False]
+
+    def _on_stop(signum, frame):
+        stop_flag[0] = True
+
+    old_sigint = signal.signal(signal.SIGINT, _on_stop)
+    old_sigterm = signal.signal(signal.SIGTERM, _on_stop)
+    progress_cb = (lambda ev: print(json.dumps({'gpuroute_progress': ev}), flush=True)) if a.progress_json else None
     r = Router(model, core, Params(**kw))
-    ok = r.run(resume=a.resume, save=a.save_routes)
+    try:
+        ok = r.run(resume=a.resume, save=a.save_routes, initial_solution=initial_sol,
+                   optimize_only=a.optimize_only, stop_check=lambda: stop_flag[0], progress_cb=progress_cb)
+    finally:
+        signal.signal(signal.SIGINT, old_sigint)
+        signal.signal(signal.SIGTERM, old_sigterm)
     if a.save_final:
         r.save_routes(a.save_final)
     sol = r.solution()

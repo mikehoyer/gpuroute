@@ -30,6 +30,7 @@ run() {
 }
 
 run rules_doc python3 tools/rules_doc.py --check
+run cli_workflows python3 tests/test_cli_workflows.py
 run kicad_parsers python3 tests/test_kicad_parsers.py
 run pcb_regressions python3 tests/test_pcb_regressions.py
 run hdi_multilayer python3 tests/test_hdi_multilayer.py

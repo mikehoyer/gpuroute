@@ -102,10 +102,17 @@ def seg_seg(a0, a1, b0, b1):
 
 
 class Model:
-    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print, pour_nets=(), native=True):
+    def __init__(self, prob, pitch=0.05, skip_nets=(), log=print, pour_nets=(), native=True, no_vias=False):
         self.prob, self.g, self.log = prob, pitch, log
         self.native = native                          # C++ static maps / region distances (False: numpy reference)
         self.pour_names = set(pour_nets)              # nets whose copper pours on routing layers count as planes
+        if isinstance(no_vias, bool):
+            self.no_vias_all = no_vias
+            self.no_vias_classes = set()
+        else:
+            vals = set(no_vias or ())
+            self.no_vias_all = '*' in vals
+            self.no_vias_classes = vals - {'*'}
         x0, y0, x1, y1 = prob.outline_bbox()
         self.grid = Grid.around(x0, y0, x1, y1, pitch, pad=0.0)
         G = self.grid
@@ -237,16 +244,23 @@ class Model:
     def _classes(self):
         P = self.prob
         self.rcs = []
+        self.rc_no_vias = []
         self.net_rcs = {}
         neck = max(P.rules.get('min_track_width', 0.0), 0.1)
+        has_nv = self.no_vias_all or bool(self.no_vias_classes)
+        rc_keys = []
         for net in self.route_nets:
             n = P.nets[net]
+            nv = self.no_vias_all or (n.get('netclass', '') in self.no_vias_classes)
             lst = []
             for w in (n['track_width'], min(neck, n['track_width'])):
                 key = (n['cclass'], w, n['via_diameter'], n['via_drill'])
-                if key not in self.rcs:
+                k2 = key + (nv,) if has_nv else key
+                if k2 not in rc_keys:
+                    rc_keys.append(k2)
                     self.rcs.append(key)
-                lst.append(self.rcs.index(key))
+                    self.rc_no_vias.append(nv)
+                lst.append(rc_keys.index(k2))
             self.net_rcs[net] = lst
         self.rc_of = {net: r[0] for net, r in self.net_rcs.items()}
         self.ns = self.nr * self.NV + 1          # state layers: (layer, variant) ... + the virtual plane layer
@@ -401,6 +415,9 @@ class Model:
                     if key not in cache:
                         cache[key] = viapad.block_mask(G, P.d, rv + MARGIN, self.via_pad_gap, layers=vlays)
                     merge_owner(self.own_via_vt[rc, vt], cache[key], -1)
+        for rc, nv_blk in enumerate(self.rc_no_vias):
+            if nv_blk:
+                self.own_via_vt[rc, :, :, :] = -2
 
     def region_dist(self, win, reg):
         if self.native:

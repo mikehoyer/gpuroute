@@ -223,7 +223,8 @@ def export_footprints(board):
     return out
 
 
-def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None, footprints=False):
+def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None, footprints=False,
+                  reroute_unlocked=False):
     """The problem dict of a loaded board. Deterministic: the same board content gives the same dict whatever the
     order of the board's item lists (KiCad keeps them in UUID order, and UUIDs are random on every regeneration)
     and whatever PYTHONHASHSEED is. Every list is sorted by a stable key; nothing iterates a hash-ordered set."""
@@ -582,6 +583,11 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         st = read_stackup(pcb_path, [l['name'] for l in layers])
         prob['physics'] = phys.merge(prob, side, st)
         prob['physics']['sidecar'] = os.path.basename(physics_path) if side else None
+    if reroute_unlocked:
+        prob['unlocked_tracks'] = [t for t in prob['tracks'] if not t.get('locked', False)]
+        prob['unlocked_vias'] = [v for v in prob['vias'] if not v.get('locked', False)]
+        prob['tracks'] = [t for t in prob['tracks'] if t.get('locked', False)]
+        prob['vias'] = [v for v in prob['vias'] if v.get('locked', False)]
     return prob
 
 
@@ -688,6 +694,8 @@ def main():
     ap.add_argument('--refill', action='store_true', help='refill the zones before exporting the fill')
     ap.add_argument('--footprints', action='store_true',
                     help='add the footprints section (placement checker / placer, docs/placement-and-fanout.md)')
+    ap.add_argument('--reroute-unlocked', action='store_true',
+                    help='exclude unlocked tracks/vias from fixed copper (store them in unlocked_tracks/unlocked_vias)')
     a = ap.parse_args()
     base = os.path.splitext(a.pcb)[0]
     board = pcbnew.LoadBoard(a.pcb)
@@ -698,7 +706,8 @@ def main():
         side = a.physics or base + '.physics.json'
     dru_path = a.dru or base + '.kicad_dru'
     prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', dru_path,
-                         with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints)
+                         with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
+                         reroute_unlocked=a.reroute_unlocked)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
     n_rules = len(dru.load(dru_path)) if prob['rules']['dru'] and os.path.exists(dru_path) else 0

@@ -45,48 +45,18 @@ def _copy_if_diff(src, dst):
     shutil.copy(src, dst)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('pcb', help='input .kicad_pcb file')
-    ap.add_argument('solution', help='input gpuroute solution.json')
-    ap.add_argument('outdir', help='output directory')
-    ap.add_argument('--no-fill', action='store_true')
-    ap.add_argument('--no-drc', action='store_true')
-    ap.add_argument('--empty', action='store_true',
-                    help='ignore solution file and write baseline (0 added tracks/vias) for DRC diffing')
-    ap.add_argument('--also', action='append', default=[],
-                    help='more solutions to put on the board (e.g. gpuroute.fanout --solution: the fanout copper that '
-                         'the router treated as fixed)')
-    a = ap.parse_args()
-    os.makedirs(a.outdir, exist_ok=True)
-    base = os.path.splitext(a.pcb)[0]
-    name = os.path.basename(base)
-    out = os.path.join(a.outdir, name + '.kicad_pcb')
-    for ext in ('.kicad_pro', '.kicad_dru', '.kicad_prl'):
-        if os.path.exists(base + ext):
-            _copy_if_diff(base + ext, os.path.join(a.outdir, name + ext))
-    _copy_if_diff(a.pcb, out)
-
-    if a.empty:
-        sol = dict(format='gpuroute-solution', version=1, tracks=[], vias=[])
-    else:
-        with open(a.solution) as f:
-            sol = json.load(f)
-        if sol.get('format') != 'gpuroute-solution':
-            raise ValueError(f'{a.solution}: not a gpuroute-solution file')
-    for extra in a.also:
-        with open(extra) as f:
-            e = json.load(f)
-        if e.get('format') != 'gpuroute-solution':
-            raise ValueError(f'{extra}: not a gpuroute-solution file')
-        sol = dict(sol, tracks=sol['tracks'] + e['tracks'], vias=sol['vias'] + e['vias'])
-    board = pcbnew.LoadBoard(out)
-    # Deterministic UUIDs for added tracks/vias so identical inputs yield byte-identical boards.
-    with open(a.pcb, 'rb') as f:
-        pcb_bytes = f.read()
-    h = hashlib.sha256(pcb_bytes + json.dumps([sol['tracks'], sol['vias']]).encode()).digest()
-    if hasattr(pcbnew, 'KIID') and hasattr(pcbnew.KIID, 'SeedGenerator'):
+def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None):
+    """Apply a gpuroute solution dict directly to a loaded pcbnew.BOARD (in-place, reusable by CLI & Action Plugin).
+    Returns (n_removed, n_tracks_added, n_vias_added, missing_nets)."""
+    if seed_bytes is not None and hasattr(pcbnew, 'KIID') and hasattr(pcbnew.KIID, 'SeedGenerator'):
+        h = hashlib.sha256(seed_bytes + json.dumps([sol.get('tracks', []), sol.get('vias', [])]).encode()).digest()
         pcbnew.KIID.SeedGenerator(int.from_bytes(h[:4], 'little'))
+    n_removed = 0
+    if replace_unlocked:
+        to_del = [t for t in board.GetTracks() if not t.IsLocked()]
+        for t in to_del:
+            board.Remove(t)
+        n_removed = len(to_del)
     lid = {board.GetLayerName(l): l for l in board.GetEnabledLayers().CuStack()}
     f_name, b_name = board.GetLayerName(pcbnew.F_Cu), board.GetLayerName(pcbnew.B_Cu)
     nets = {}
@@ -100,19 +70,25 @@ def main():
         return nets[nm]
 
     nt = nv = 0
-    for t in sol['tracks']:
+    for t in sol.get('tracks', ()):
         n = net(t['net_name'])
         if n is None:
             continue
-        tr = pcbnew.PCB_TRACK(board)
-        tr.SetStart(pcbnew.VECTOR2I(FM(t['a'][0]), FM(t['a'][1])))
-        tr.SetEnd(pcbnew.VECTOR2I(FM(t['b'][0]), FM(t['b'][1])))
+        if t.get('arc') and 'mid' in t and hasattr(pcbnew, 'PCB_ARC'):
+            tr = pcbnew.PCB_ARC(board)
+            tr.SetStart(pcbnew.VECTOR2I(FM(t['a'][0]), FM(t['a'][1])))
+            tr.SetMid(pcbnew.VECTOR2I(FM(t['mid'][0]), FM(t['mid'][1])))
+            tr.SetEnd(pcbnew.VECTOR2I(FM(t['b'][0]), FM(t['b'][1])))
+        else:
+            tr = pcbnew.PCB_TRACK(board)
+            tr.SetStart(pcbnew.VECTOR2I(FM(t['a'][0]), FM(t['a'][1])))
+            tr.SetEnd(pcbnew.VECTOR2I(FM(t['b'][0]), FM(t['b'][1])))
         tr.SetWidth(FM(t['width']))
         tr.SetLayer(lid[t['layer']])
         tr.SetNet(n)
         board.Add(tr)
         nt += 1
-    for v in sol['vias']:
+    for v in sol.get('vias', ()):
         n = net(v['net_name'])
         if n is None:
             continue
@@ -139,10 +115,75 @@ def main():
         x.SetNet(n)
         board.Add(x)
         nv += 1
+    return n_removed, nt, nv, sorted(missing)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('pcb', help='input .kicad_pcb file')
+    ap.add_argument('solution', help='input gpuroute solution.json')
+    ap.add_argument('outdir', nargs='?', default=None, help='output directory (optional with --in-place)')
+    ap.add_argument('--no-fill', action='store_true')
+    ap.add_argument('--no-drc', action='store_true')
+    ap.add_argument('--empty', action='store_true',
+                    help='ignore solution file and write baseline (0 added tracks/vias) for DRC diffing')
+    ap.add_argument('--also', action='append', default=[],
+                    help='more solutions to put on the board (e.g. gpuroute.fanout --solution: the fanout copper that '
+                         'the router treated as fixed)')
+    ap.add_argument('--replace-unlocked', action='store_true',
+                    help='remove existing unlocked tracks/arcs/vias before importing the new solution (preserves locked)')
+    ap.add_argument('--in-place', action='store_true',
+                    help='update the input .kicad_pcb atomically in place (writes a .bak backup unless --no-backup)')
+    ap.add_argument('--no-backup', action='store_true', help='with --in-place, do not write a .kicad_pcb.bak backup')
+    a = ap.parse_args()
+    if not a.in_place and not a.outdir:
+        ap.error('outdir is required unless --in-place is passed')
+    base = os.path.splitext(a.pcb)[0]
+    name = os.path.basename(base)
+    if a.in_place:
+        outdir = a.outdir or os.path.dirname(os.path.abspath(a.pcb))
+        os.makedirs(outdir, exist_ok=True)
+        if not a.no_backup:
+            shutil.copy2(a.pcb, a.pcb + '.bak')
+        out = os.path.abspath(a.pcb)
+        work_out = out + '.gpuroute_tmp.kicad_pcb'
+        shutil.copy2(a.pcb, work_out)
+    else:
+        outdir = a.outdir
+        os.makedirs(outdir, exist_ok=True)
+        out = os.path.join(outdir, name + '.kicad_pcb')
+        for ext in ('.kicad_pro', '.kicad_dru', '.kicad_prl'):
+            if os.path.exists(base + ext):
+                _copy_if_diff(base + ext, os.path.join(outdir, name + ext))
+        _copy_if_diff(a.pcb, out)
+        work_out = out
+
+    if a.empty:
+        sol = dict(format='gpuroute-solution', version=1, tracks=[], vias=[])
+    else:
+        with open(a.solution) as f:
+            sol = json.load(f)
+        if sol.get('format') != 'gpuroute-solution':
+            raise ValueError(f'{a.solution}: not a gpuroute-solution file')
+    for extra in a.also:
+        with open(extra) as f:
+            e = json.load(f)
+        if e.get('format') != 'gpuroute-solution':
+            raise ValueError(f'{extra}: not a gpuroute-solution file')
+        sol = dict(sol, tracks=sol['tracks'] + e['tracks'], vias=sol['vias'] + e['vias'])
+    board = pcbnew.LoadBoard(work_out)
+    with open(a.pcb, 'rb') as f:
+        pcb_bytes = f.read()
+    n_rem, nt, nv, missing = apply_solution_to_board(
+        board, sol, replace_unlocked=a.replace_unlocked, seed_bytes=pcb_bytes,
+    )
     if missing:
-        print('warning: nets not on board:', sorted(missing), file=sys.stderr)
-    pcbnew.SaveBoard(out, board)
-    print(f'{out}: +{nt} tracks, +{nv} vias')
+        print('warning: nets not on board:', missing, file=sys.stderr)
+    pcbnew.SaveBoard(work_out, board)
+    if a.in_place:
+        os.replace(work_out, out)
+    rem_s = f'-{n_rem} unlocked, ' if a.replace_unlocked else ''
+    print(f'{out}: {rem_s}+{nt} tracks, +{nv} vias')
     if not a.no_fill:
         b2 = pcbnew.LoadBoard(out)
         pcbnew.ZONE_FILLER(b2).Fill(b2.Zones())
@@ -150,11 +191,11 @@ def main():
         print('zones filled')
     if not a.no_drc:
         b3 = pcbnew.LoadBoard(out)
-        rpt = os.path.join(a.outdir, 'drc.rpt')
+        rpt = os.path.join(outdir, 'drc.rpt')
         units_mm = getattr(pcbnew, 'EDA_UNITS_MILLIMETRES', getattr(pcbnew, 'EDA_UNITS_MM', 1))
         pcbnew.WriteDRCReport(b3, rpt, units_mm, True)
         s = summarize_drc(rpt)
-        with open(os.path.join(a.outdir, 'drc.json'), 'w') as f:
+        with open(os.path.join(outdir, 'drc.json'), 'w') as f:
             json.dump(s, f, indent=1)
         print('DRC:', json.dumps(s))
 
