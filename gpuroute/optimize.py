@@ -10,6 +10,9 @@ coupled) are left alone.
   branch of the net hangs off the shifted run, and every new cell is legal.
 - chamfers: a 90-degree corner between two straight pieces becomes a 45-degree chamfer of up to chamfer_mm.
 """
+import math
+from collections import defaultdict
+
 import numpy as np
 
 from .router import ANG, DI, DJ, REV, STEP_K
@@ -1254,3 +1257,316 @@ def center_smd_jumpers(router, nets):
                 continue
             centered += 1
     return centered
+
+
+# ---------------------------------------------------------------------------------------------- via reduction
+def _net_vias_and_len(router, net):
+    segs, vs = router.net_geometry(net)
+    length = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs)
+    return len(vs), length
+
+
+def _min_vias_needed(router, net):
+    """Lower bound on required vias for a single-ended net (0 if all islands share a routable layer, else 1)."""
+    M = router.m
+    if net in M.planes:
+        return 1
+    isl = M.net_islands.get(net, [])
+    if len(isl) <= 1:
+        return 0
+    rl_set = set(M.rl)
+    common = set(rl_set)
+    for s in isl:
+        lays = {M.items[i]['layer'] for i in s['items'] if M.items[i]['layer'] in rl_set}
+        if not lays:
+            return 1
+        common &= lays
+    return 0 if common else 1
+
+
+def reduce_vias(router, nets, max_detour_per_via=6.0, max_partners=6):
+    """Deterministic post-polish multi-net via-elimination pass.
+
+    For each non-plane, non-frozen net with excess vias:
+      1. Try an aggressive single-net re-route with elevated via cost and wider ROI.
+      2. If excess vias remain, try pairwise cooperative layer-swap / re-routing with overlapping neighbor nets
+         (unstamping both nets and routing the via-bearing net first, then its neighbor).
+    Accepts only strictly lower total via count with 0 conflicts, complete connectivity, intact pours, and bounded
+    wirelength growth. Returns (vias_removed, pairs_improved).
+    """
+    from .core import CpuCore
+    from .router import PolishCore
+
+    M = router.m
+    if M.nr < 2:
+        return 0, 0
+    if not hasattr(router, '_pcpu'):
+        router._pcpu = CpuCore(1)
+
+    elig = [n for n in nets if not router.frozen(n) and n not in M.planes and router.routes.get(n)]
+    if not elig:
+        return 0, 0
+
+    base_core = router.core
+    old_vc = router.p.polish_via_cost
+    old_margin = router.p.polish_margin
+    router.core = PolishCore(base_core, router._pcpu)
+    router.polishing = True
+    router.p.polish_via_cost = max(25.0, 3.0 * router.pol_via_cost())
+    router.p.polish_margin = max(old_margin, 8.0)
+
+    vias_removed = 0
+    pairs_improved = 0
+    try:
+        # Sort candidates deterministically: most excess vias first
+        cands = []
+        for n in elig:
+            vn, _ = _net_vias_and_len(router, n)
+            if vn > _min_vias_needed(router, n):
+                cands.append((vn, n))
+        cands.sort(key=lambda x: (-x[0], x[1]))
+
+        for _, a in cands:
+            va, la = _net_vias_and_len(router, a)
+            if va <= _min_vias_needed(router, a):
+                continue
+            # Step 1: Single-net high-via-cost squeeze
+            old_ra, old_ua = list(router.routes[a]), router.unrouted.get(a)
+            cells_a = [r % router.N for r in old_ra if len(r)]
+            router._polish_old[a] = np.concatenate(cells_a) if cells_a else np.zeros(0, np.int64)
+            router.route_batch([a], 0.0)
+            va1, la1 = _net_vias_and_len(router, a)
+            if (not router.conflicts_near(a) and router.unrouted.get(a) == old_ua and router.pour_ok()
+                    and va1 < va and (la1 - la) <= max_detour_per_via * (va - va1)):
+                vias_removed += (va - va1)
+                va, la = va1, la1
+                if va <= _min_vias_needed(router, a):
+                    continue
+            else:
+                router.stamp(a, -1)
+                router.routes[a] = old_ra
+                router._set_unrouted(a, old_ua or [])
+                router.stamp(a, +1)
+
+            # Step 2: Pairwise cooperative re-route with overlapping neighbor nets
+            ba = router._stamp_bbox.get(a)
+            if ba is None:
+                continue
+            partners = []
+            for b in elig:
+                if b == a:
+                    continue
+                bb = router._stamp_bbox.get(b)
+                if bb is None:
+                    continue
+                # Bounding-box overlap test (j0, j1, i0, i1)
+                if ba[1] < bb[0] or bb[1] < ba[0] or ba[3] < bb[2] or bb[3] < ba[2]:
+                    continue
+                oj = min(ba[1], bb[1]) - max(ba[0], bb[0]) + 1
+                oi = min(ba[3], bb[3]) - max(ba[2], bb[2]) + 1
+                partners.append((oj * oi, b))
+            partners.sort(key=lambda x: (-x[0], x[1]))
+
+            for _, b in partners[:max_partners]:
+                va, la = _net_vias_and_len(router, a)
+                if va <= _min_vias_needed(router, a):
+                    break
+                vb, lb = _net_vias_and_len(router, b)
+                old_ra, old_ua = list(router.routes[a]), router.unrouted.get(a)
+                old_rb, old_ub = list(router.routes[b]), router.unrouted.get(b)
+                ca = [r % router.N for r in old_ra if len(r)]
+                cb = [r % router.N for r in old_rb if len(r)]
+                router._polish_old[a] = np.concatenate(ca) if ca else np.zeros(0, np.int64)
+                router._polish_old[b] = np.concatenate(cb) if cb else np.zeros(0, np.int64)
+
+                # Unstamp both nets, route `a` first with high via cost, then route `b` around `a`
+                router.stamp(a, -1)
+                router.stamp(b, -1)
+                router.routes[a] = []
+                router.routes[b] = []
+                router.route_batch([a], 0.0)
+                router.route_batch([b], 0.0)
+
+                va2, la2 = _net_vias_and_len(router, a)
+                vb2, lb2 = _net_vias_and_len(router, b)
+                dv = (va + vb) - (va2 + vb2)
+                dl = (la2 + lb2) - (la + lb)
+                ok = (
+                    dv > 0
+                    and dl <= max_detour_per_via * dv
+                    and router.unrouted.get(a) == old_ua
+                    and router.unrouted.get(b) == old_ub
+                    and not router.conflicts_near(a)
+                    and not router.conflicts_near(b)
+                    and router.pour_ok()
+                )
+                if ok:
+                    vias_removed += dv
+                    pairs_improved += 1
+                else:
+                    router.stamp(a, -1)
+                    router.stamp(b, -1)
+                    router.routes[a] = old_ra
+                    router.routes[b] = old_rb
+                    router._set_unrouted(a, old_ua or [])
+                    router._set_unrouted(b, old_ub or [])
+                    router.stamp(a, +1)
+                    router.stamp(b, +1)
+    finally:
+        router.p.polish_via_cost = old_vc
+        router.p.polish_margin = old_margin
+        router.polishing = False
+        router.core = base_core
+    return vias_removed, pairs_improved
+
+
+# ---------------------------------------------------------------------------------------------- arc corner fillets
+def fillet_solution(router, sol, fillet_mm):
+    """Replace eligible degree-2 polyline corners in sol['tracks'] with exact-clearance tangent circular arcs.
+
+    Emits KiCad-compatible arc entries (`arc=True, mid=[mx, my]`) only when every chord along the circular arc
+    passes exact clearance against all board obstacles and neighbor nets (`router.trial_segs_conflict`).
+    Mutates sol['tracks'] in place and returns the number of corners filleted.
+    """
+    if fillet_mm <= 0.0 or not sol.get('tracks'):
+        return 0
+    M = router.m
+    G = M.grid
+    rl_idx = {L: i for i, L in enumerate(M.rl)}
+    net_by_name = {n['name']: n['id'] for n in M.prob.d['nets']}
+
+    # Protected points per (net_name, layer): vias & pads must never be filleted away
+    pinned = defaultdict(set)
+    for v in sol.get('vias', ()):
+        px, py = round(v['pos'][0], 6), round(v['pos'][1], 6)
+        for L in M.rl:
+            pinned[(v['net_name'], L)].add((px, py))
+    for p in M.prob.d.get('pads', ()):
+        if p.get('net', 0) > 0:
+            nm = M.prob.nets[p['net']]['name']
+            px, py = round(p['pos'][0], 6), round(p['pos'][1], 6)
+            for L in p.get('layers', ()):
+                pinned[(nm, L)].add((px, py))
+
+    # Group track indices by (net_name, layer)
+    groups = defaultdict(list)
+    for idx, t in enumerate(sol['tracks']):
+        if t.get('arc'):
+            continue
+        groups[(t['net_name'], t['layer'])].append(idx)
+
+    # Track endpoint updates and emitted arcs
+    tracks = [dict(t) for t in sol['tracks']]
+    new_arcs = []
+    filleted = 0
+
+    for (nname, layer), idxs in sorted(groups.items()):
+        net = net_by_name.get(nname)
+        li = rl_idx.get(layer)
+        if net is None or li is None or net not in M.net_rcs:
+            continue
+        if router.frozen(net):
+            continue
+        pin_set = pinned[(nname, layer)]
+        # Build vertex adjacency on original endpoints
+        adj = defaultdict(list)
+        for ti in idxs:
+            t = tracks[ti]
+            ka = (round(t['a'][0], 6), round(t['a'][1], 6))
+            kb = (round(t['b'][0], 6), round(t['b'][1], 6))
+            adj[ka].append((ti, 0))
+            adj[kb].append((ti, 1))
+
+        # Compute max pullback per endpoint (<= 42% of segment length so adjacent corners never overlap)
+        orig_len = {}
+        for ti in idxs:
+            t = tracks[ti]
+            orig_len[ti] = math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1])
+
+        for pt in sorted(adj):
+            if pt in pin_set or len(adj[pt]) != 2:
+                continue
+            (ti1, end1), (ti2, end2) = adj[pt]
+            if ti1 == ti2:
+                continue
+            t1, t2 = tracks[ti1], tracks[ti2]
+            if abs(t1['width'] - t2['width']) > 1e-6:
+                continue
+            # Other endpoints A (on t1) and B (on t2)
+            A = t1['b'] if end1 == 0 else t1['a']
+            B = t2['b'] if end2 == 0 else t2['a']
+            P = [pt[0], pt[1]]
+            v1x, v1y = A[0] - P[0], A[1] - P[1]
+            v2x, v2y = B[0] - P[0], B[1] - P[1]
+            L1, L2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+            if L1 < 0.08 or L2 < 0.08:
+                continue
+            u1x, u1y = v1x / L1, v1y / L1
+            u2x, u2y = v2x / L2, v2y / L2
+            dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+            interior = math.acos(dot)              # angle between PA and PB (e.g. 90 deg or 135 deg)
+            turn = math.pi - interior              # deflection angle (e.g. 90 deg or 45 deg)
+            if turn < math.radians(15.0) or turn > math.radians(165.0):
+                continue
+            tan_half = math.tan(turn * 0.5)
+            max_pb = 0.42 * min(orig_len[ti1], orig_len[ti2], L1, L2)
+            pb = min(fillet_mm * tan_half, max_pb)
+            r_eff = pb / tan_half
+            if r_eff < 0.05 or pb < 0.03:
+                continue
+            T1 = [round(P[0] + pb * u1x, 6), round(P[1] + pb * u1y, 6)]
+            T2 = [round(P[0] + pb * u2x, 6), round(P[1] + pb * u2y, 6)]
+            # Interior bisector from P toward arc center C
+            bx, by = u1x + u2x, u1y + u2y
+            bl = math.hypot(bx, by)
+            if bl < 1e-9:
+                continue
+            bx, by = bx / bl, by / bl
+            sin_half_int = math.sin(interior * 0.5)
+            dist_pc = r_eff / sin_half_int
+            cx, cy = P[0] + dist_pc * bx, P[1] + dist_pc * by
+            # Arc midpoint M sits on circle (C, r_eff) facing P (along -b from C)
+            M_pt = [round(cx - r_eff * bx, 6), round(cy - r_eff * by, 6)]
+
+            # Exact clearance check: sample circular arc chords and verify legality & 0 conflicts
+            a1 = math.atan2(T1[1] - cy, T1[0] - cx)
+            a2 = math.atan2(T2[1] - cy, T2[0] - cx)
+            am = math.atan2(M_pt[1] - cy, M_pt[0] - cx)
+            sweep = (a2 - a1) % (2.0 * math.pi)
+            if not (((am - a1) % (2.0 * math.pi)) < sweep):
+                sweep -= 2.0 * math.pi
+            nseg = max(4, int(math.ceil(abs(sweep) * r_eff / max(G.g * 0.5, 0.02))))
+            arc_pts = [[cx + r_eff * math.cos(a1 + sweep * k / nseg),
+                        cy + r_eff * math.sin(a1 + sweep * k / nseg)] for k in range(nseg + 1)]
+            w = t1['width']
+            rc = M.net_rcs[net][0]
+            own_l = M.own_trk[rc, li]
+            legal = True
+            for qx, qy in arc_pts:
+                ii, jj = G.ij(qx, qy)
+                if not (0 <= ii < G.nx and 0 <= jj < G.ny) or own_l[jj, ii] not in (-1, net):
+                    legal = False
+                    break
+            if not legal:
+                continue
+            chords = [(li, arc_pts[k][0], arc_pts[k][1], arc_pts[k + 1][0], arc_pts[k + 1][1], w)
+                      for k in range(nseg)]
+            if router.trial_segs_conflict(net, chords):
+                continue
+
+            # Accept fillet: trim t1 & t2 to T1 & T2 and emit PCB_ARC entry
+            if end1 == 0:
+                t1['a'] = T1
+            else:
+                t1['b'] = T1
+            if end2 == 0:
+                t2['a'] = T2
+            else:
+                t2['b'] = T2
+            new_arcs.append(dict(net_name=nname, layer=layer, a=T1, mid=M_pt, b=T2, width=w, arc=True))
+            filleted += 1
+
+    # Drop any degenerate zero-length segments left after trimming
+    kept = [t for t in tracks if math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-5]
+    sol['tracks'] = kept + new_arcs
+    return filleted

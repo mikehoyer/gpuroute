@@ -25,7 +25,7 @@ PRESETS = {
     'fast': dict(max_iter=80, polish=0, clean=1, bus_space=0, ripup=1, repath=0),
     'balanced': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1, repath=0),
     'quality': dict(max_iter=300, polish=1, polish_passes=3, clean=1, bus_space=1, ripup=1, repath=1,
-                    via_head=1, pth_as_via=1, no_neck_first=1, widen_necks=1, decap_first=1),
+                    via_head=1, pth_as_via=1, no_neck_first=1, widen_necks=1, decap_first=1, reduce_vias=1),
     'single-sided': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1),
 }
 
@@ -212,6 +212,8 @@ def main():
                     help='load unlocked tracks/vias and run post-route polish/cleanup without PathFinder rip-up')
     ap.add_argument('--best-effort', action='store_true',
                     help='if conflicts remain after max_iter (or stop), drop minimal conflicting nets for 0-conflict output')
+    ap.add_argument('--fillets', type=float, default=0.0,
+                    help='tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC segments)')
     ap.add_argument('--progress-json', action='store_true',
                     help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
@@ -231,6 +233,8 @@ def main():
     kw = dict(PRESETS[a.preset]) if a.preset else {}
     if a.best_effort:
         kw['best_effort'] = 1
+    if a.fillets > 0:
+        kw['fillet_mm'] = a.fillets
     if a.optimize_only and 'polish' not in kw:
         kw.setdefault('polish', 1)
         kw.setdefault('clean', 1)

@@ -523,40 +523,70 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                             'max of netclass clearances, board minimum and every matching custom rule'),
         netclasses=classes, nets=nets, pads=pads, tracks=tracks, vias=vias, zones=zones, keepouts=keepouts,
         graphics=graphics)
-    # HDI via_types (blind, buried, microvias) when enabled in .kicad_pro/.kicad_pcb or present on the board
-    ds_rules = pro.get('board', {}).get('design_settings', {}).get('rules', {}) if pro else {}
+    # HDI via_types (blind, buried, microvias) and predefined multi-size through-via fallbacks from .kicad_pro
+    ds_obj = pro.get('board', {}).get('design_settings', {}) if pro else {}
+    ds_rules = ds_obj.get('rules', {}) if ds_obj else {}
     uv_allowed = (bool(ds_rules.get('microvias_allowed', False))
                   or bool(getattr(ds, 'm_MicroViasAllowed', False))
                   or any(v.get('via_type') == 'microvia' for v in vias))
     bb_allowed = (bool(ds_rules.get('blind_buried_vias_allowed', False))
                   or bool(getattr(ds, 'm_BlindBuriedViaAllowed', False))
                   or any(v.get('via_type') in ('blind', 'buried') for v in vias))
-    if (uv_allowed or bb_allowed) and len(layers) >= 4:
+    min_ann = max(float(ds_rules.get('min_via_annular_width', 0.0)),
+                  mm(getattr(ds, 'm_ViasMinAnnularWidth', 0)))
+    # Predefined via sizes from .kicad_pro board.design_settings.via_dimensions
+    predef_vias = []
+    def_vd = _nc_val(classes, 'Default', 'via_diameter', 0.6)
+    def_vh = _nc_val(classes, 'Default', 'via_drill', 0.3)
+    for vd_ent in (ds_obj.get('via_dimensions') or []):
+        d_ = float(vd_ent.get('diameter', 0.0) or 0.0)
+        h_ = float(vd_ent.get('drill', 0.0) or 0.0)
+        if d_ <= 0.0 or h_ <= 0.0:
+            continue
+        if d_ + 1e-6 < min_via_d or h_ + 1e-6 < min_via_h:
+            continue
+        if (d_ - h_) * 0.5 + 1e-6 < min_ann:
+            continue
+        if abs(d_ - def_vd) < 1e-4 and abs(h_ - def_vh) < 1e-4:
+            continue
+        predef_vias.append((round(d_, 6), round(h_, 6)))
+    predef_vias = sorted(set(predef_vias), key=lambda x: (-x[0], -x[1]))
+
+    if ((uv_allowed or bb_allowed) and len(layers) >= 4) or (predef_vias and len(layers) >= 2):
         lnames = [l['name'] for l in layers]
         vtypes = [dict(name='through', kind='through', span=[lnames[0], lnames[-1]],
                        diameter=None, drill=None, cost=1.0, allow_in_pad=False)]
-        seen_spans = {(lnames[0], lnames[-1], 'through')}
-        if uv_allowed:
+        seen_spans = {(lnames[0], lnames[-1], 'through', None, None)}
+        for ti, (d_, h_) in enumerate(predef_vias):
+            if len(vtypes) >= 16:
+                break
+            key_p = (lnames[0], lnames[-1], 'through', d_, h_)
+            if key_p not in seen_spans:
+                seen_spans.add(key_p)
+                vtypes.append(dict(
+                    name=f'through_{int(round(d_ * 1000))}_{int(round(h_ * 1000))}',
+                    kind='through', span=[lnames[0], lnames[-1]],
+                    diameter=d_, drill=h_, cost=round(1.15 + 0.05 * ti, 3), allow_in_pad=False,
+                ))
+        if uv_allowed and len(layers) >= 4:
             uv_h = max(float(ds_rules.get('min_microvia_drill', 0.0)),
                        _nc_val(classes, 'Default', 'microvia_drill', 0.10),
                        mm(getattr(ds, 'm_MicroViasMinDrill', 0)))
-            min_ann = max(float(ds_rules.get('min_via_annular_width', 0.0)),
-                          mm(getattr(ds, 'm_ViasMinAnnularWidth', 0)))
             uv_d = max(float(ds_rules.get('min_microvia_diameter', 0.0)),
                        _nc_val(classes, 'Default', 'microvia_diameter', 0.25),
                        mm(getattr(ds, 'm_MicroViasMinSize', 0)),
                        uv_h + 2.0 * min_ann)
             for nm_uv, sp_uv in (('u_top', [lnames[0], lnames[1]]), ('u_bot', [lnames[-2], lnames[-1]])):
-                key_uv = (sp_uv[0], sp_uv[1], 'microvia')
-                if key_uv not in seen_spans:
+                key_uv = (sp_uv[0], sp_uv[1], 'microvia', round(uv_d, 6), round(uv_h, 6))
+                if key_uv not in seen_spans and len(vtypes) < 16:
                     seen_spans.add(key_uv)
                     vtypes.append(dict(name=nm_uv, kind='microvia', span=sp_uv,
                                        diameter=round(uv_d, 6), drill=round(uv_h, 6), cost=1.0, allow_in_pad=True))
         for v in vias:
             vk = v.get('via_type')
             sp_v = v.get('span') or []
-            if vk in ('blind', 'buried', 'microvia') and len(sp_v) >= 2:
-                key_v = (sp_v[0], sp_v[-1], vk)
+            if vk in ('blind', 'buried', 'microvia') and len(sp_v) >= 2 and len(vtypes) < 16:
+                key_v = (sp_v[0], sp_v[-1], vk, round(v['diameter'], 6), round(v['drill'], 6))
                 if key_v not in seen_spans:
                     seen_spans.add(key_v)
                     vtypes.append(dict(name=f'{vk}_{sp_v[0]}_{sp_v[-1]}', kind=vk, span=[sp_v[0], sp_v[-1]],

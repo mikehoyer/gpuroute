@@ -152,6 +152,10 @@ class Params:
     # Best-effort conflict-free partial output: if negotiation ends with residual conflicts (or is stopped early),
     # deterministically unroute the minimal set of conflicting nets so the output has 0 shorts/conflicts.
     best_effort = 0
+    # Post-polish multi-net via-reduction pass (pairwise layer swap & high-via-cost squeeze)
+    reduce_vias = 0
+    # Optional tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC entries in solution.json)
+    fillet_mm = 0.0
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -1469,6 +1473,13 @@ class Router:
                 self.stats['pad_ends_centered'] = nc_p
                 if nc_p:
                     self.log(f'pad center snap: {nc_p} track ends snapped to pad center')
+            if p.reduce_vias and not self.stopped:
+                from .optimize import reduce_vias as _reduce_vias
+                t1 = time.perf_counter()
+                vr, vp = _reduce_vias(self, nets)
+                self.stats['vias_reduced'], self.stats['via_reduce_pairs'] = vr, vp
+                if vr:
+                    self.log(f'via reduction: {vr} vias eliminated ({vp} cooperative swaps), {time.perf_counter() - t1:.1f} s')
             self.stats['polish_s'] = time.perf_counter() - t0
             self.log(f'polish: {self.stats["polish_s"]:.1f} s')
         elif not bad and p.clean:
@@ -3052,6 +3063,10 @@ class Router:
         out = dict(format='gpuroute-solution', version=1, tracks=tracks, vias=vias, unrouted=unrouted,
                    conflicts={P.nets[n]['name']: len(c) for n, c in getattr(self, 'final_conflicts', {}).items()},
                    stats=dict(self.stats), history=getattr(self, 'history', []))
+        if self.p.fillet_mm > 0.0 and not getattr(self, 'final_conflicts', None):
+            from .optimize import fillet_solution
+            nf = fillet_solution(self, out, self.p.fillet_mm)
+            out['stats']['arcs_filleted'] = nf
         if getattr(self, 'dropped_nets', None):
             out['dropped_nets'] = [P.nets[n]['name'] for n in self.dropped_nets]
         return out
