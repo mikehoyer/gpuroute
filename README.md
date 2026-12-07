@@ -209,7 +209,7 @@ ok = router.run()
 sol = router.solution()
 print(f"ok={ok} tracks={len(sol['tracks'])} vias={len(sol['vias'])} unrouted={len(sol['unrouted'])}")
 
-img, _ = render(prob, sol, px_per_mm=16)
+img, _ = render(prob, sol, ppm=16)
 write_png("preview.png", img)
 ```
 
