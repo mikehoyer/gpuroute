@@ -25,9 +25,15 @@
 #include <thread>
 #include <cstdlib>
 
+#if defined(_WIN32)
+#define GR_API __declspec(dllexport)
+#else
+#define GR_API __attribute__((visibility("default")))
+#endif
+
 extern "C" {
 
-int gr_version() { return 1; }
+GR_API int gr_version() { return 1; }
 
 // Union of capsules (segment a-b with radius R; a == b for a disk) as sorted unique flat cell indices j*nx+i.
 // Returns the count, or -(count) if it exceeds cap (nothing written past cap).
@@ -66,7 +72,7 @@ static bool capsule_row(double ax, double ay, double bx, double by, double R, do
 // Union of capsules (segment a-b with radius R; a == b for a disk) as sorted unique flat cell indices j*nx+i.
 // A cell is included when its centre lies inside the closed capsule (row spans, boundary cells included).
 // Returns the count, or -(count) if it exceeds cap (nothing written then).
-int64_t gr_capsule_cells(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
+GR_API int64_t gr_capsule_cells(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
                          int64_t* out, int64_t cap) {
     static thread_local std::vector<uint8_t> mark;
     if (mark.size() < (size_t)nx * ny) mark.assign((size_t)nx * ny, 0);
@@ -96,7 +102,7 @@ int64_t gr_capsule_cells(int nx, int ny, double x0, double y0, double g, int nca
 
 // Union of capsules as row spans (j, i0, i1) inclusive, merged per row, sorted. Same cells as gr_capsule_cells.
 // out: 3 int32 per span. Returns the span count, or -(count) if it exceeds cap.
-int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
+GR_API int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
                          int32_t* out, int64_t cap) {
     std::vector<std::array<int32_t, 3>> sp;
     for (int k = 0; k < ncap; ++k) {
@@ -127,7 +133,7 @@ int64_t gr_capsule_spans(int nx, int ny, double x0, double y0, double g, int nca
 
 // Test which sorted flat cell indices `cells[0..ncells-1]` (j*nx + i) lie inside any capsule (ax, ay, bx, by, R).
 // Exact same row-interval formula as gr_capsule_cells / gr_capsule_spans, O(sum of overlapping cells) instead of full grid.
-void gr_capsule_hit(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
+GR_API void gr_capsule_hit(int nx, int ny, double x0, double y0, double g, int ncap, const double* caps,
                     int64_t ncells, const int64_t* cells, uint8_t* out) {
     std::memset(out, 0, (size_t)ncells);
     if (ncells <= 0 || ncap <= 0) return;
@@ -173,7 +179,7 @@ static int worker_threads_stamp() {
     return std::min(8, hw);
 }
 
-int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
+GR_API int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
                  const double* vias, int nrc, const double* rcp, int nr, double vrB, double vdB, double hc, double h2h,
                  double margin, int32_t* cnt_trk, int32_t* cnt_via, int32_t delta, int32_t* out, int64_t cap) {
     struct Key { int li; double a, b; bool via_map; std::vector<int32_t> sp; };
@@ -286,7 +292,7 @@ int64_t gr_stamp(int nx, int ny, double x0, double y0, double g, int nseg, const
 // vias = [x, y, vr_v, dr_v, phys_mask_bits, flags] (6 doubles).
 // rcp_trk = [w_rc, cl_rc_B] (2 doubles per rc); rcp_via = [vd, vdr, cl_rc_B] (3 doubles per (rc, vt)).
 // Map IDs: 0..nrc*nr-1 -> cnt_trk[rc, li]; nrc*nr..nrc*nr+nrc*nvt-1 -> cnt_via_vt[rc, vt].
-int64_t gr_stamp_hdi(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
+GR_API int64_t gr_stamp_hdi(int nx, int ny, double x0, double y0, double g, int nseg, const double* segs, int nvia,
                      const double* vias, int nrc, int nr, int nvt, const int32_t* rl_phys,
                      const uint32_t* vt_phys_mask, const double* rcp_trk, const double* rcp_via,
                      double hc, double h2h, double margin, int32_t* cnt_trk, int32_t* cnt_via,
@@ -426,7 +432,7 @@ static void octi_cells(int i0, int j0, int i1, int j1, int variant, std::vector<
     }
 }
 
-int64_t gr_smooth_run(int nx, const int32_t* own, const int32_t* cnt, int net, int n, const int32_t* run,
+GR_API int64_t gr_smooth_run(int nx, const int32_t* own, const int32_t* cnt, int net, int n, const int32_t* run,
                       const uint8_t* fixed, int32_t* out, int64_t cap) {
     std::vector<std::array<int32_t, 2>> res, cc, best;
     auto ok = [&](const std::vector<std::array<int32_t, 2>>& cells) {
@@ -544,7 +550,7 @@ template <class F> static void parallel_ranges(int n, F f) {
 }
 
 extern "C" {
-void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
+GR_API void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
                       const double* vr, const double* drr, const int32_t* sig, int nsig, const double* cm,
                       const double* cmp, double reach, double hc, double margin, int nitem, const int32_t* ili,
                       const int32_t* inet, const int32_t* icsig, const uint8_t* iflags, const double* ilc,
@@ -588,7 +594,7 @@ void gr_static_copper(int nx, int ny, double x0, double y0, double g, int nrc, i
 }
 
 // Drilled holes: hole-to-hole for vias of every class; NPTH (inpth) also keep tracks and vias at max(hc, lc).
-void gr_static_holes(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
+GR_API void gr_static_holes(int nx, int ny, double x0, double y0, double g, int nrc, int nr, const double* tr,
                      const double* vr, const double* drr, double reach, double hc, double h2h, double margin, int nh,
                      const uint8_t* inpth, const double* ilc, const double* ir, const int32_t* inpts,
                      const double* pts, int32_t* own_trk, int32_t* own_via) {
@@ -629,7 +635,7 @@ void gr_static_holes(int nx, int ny, double x0, double y0, double g, int nrc, in
 }
 
 // HDI multi-via-type static copper & holes (per-via-type physical layer mask and allow_in_pad).
-void gr_static_copper_hdi(int nx, int ny, double x0, double y0, double g, int nrc, int nr, int nvt,
+GR_API void gr_static_copper_hdi(int nx, int ny, double x0, double y0, double g, int nrc, int nr, int nvt,
                           const double* tr, const double* vr_vt, const double* dr_vt,
                           const uint32_t* vt_pmask, const uint8_t* vt_vip, const int32_t* sig, int nsig,
                           const double* cm, const double* cmp, double reach, double hc, double margin,
@@ -688,7 +694,7 @@ void gr_static_copper_hdi(int nx, int ny, double x0, double y0, double g, int nr
     });
 }
 
-void gr_static_holes_hdi(int nx, int ny, double x0, double y0, double g, int nrc, int nr, int nvt,
+GR_API void gr_static_holes_hdi(int nx, int ny, double x0, double y0, double g, int nrc, int nr, int nvt,
                          const double* tr, const double* vr_vt, const double* dr_vt,
                          const uint32_t* vt_pmask, const int32_t* vt_lo, const int32_t* vt_hi,
                          const uint8_t* vt_micro, const uint8_t* vt_stacked,
@@ -747,7 +753,7 @@ void gr_static_holes_hdi(int nx, int ny, double x0, double y0, double g, int nrc
     });
 }
 // dist (0 inside, else distance to the boundary), inside, boundary distance.
-void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int j1, int nloops, const int32_t* npts,
+GR_API void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int j1, int nloops, const int32_t* npts,
                     const double* pts, double* dist, uint8_t* inside, double* dbound) {
     const int w = i1 - i0;
     auto rows = [&](int ja, int jb) {
@@ -780,7 +786,7 @@ void gr_region_dist(double x0, double y0, double g, int i0, int j0, int i1, int 
 
 // 4-connected component labels of a w x h uint8 mask (0 = background): lab[] = 1..c per component, 0 background.
 // Scanline run-length union-find (no per-pixel integer division). Returns the component count.
-int32_t gr_label(int w, int h, const uint8_t* mask, int32_t* lab) {
+GR_API int32_t gr_label(int w, int h, const uint8_t* mask, int32_t* lab) {
     const int64_t n = (int64_t)w * h;
     if (n <= 0) return 0;
     struct Run { int32_t x0, x1, id; };
@@ -841,7 +847,7 @@ int32_t gr_label(int w, int h, const uint8_t* mask, int32_t* lab) {
 }
 
 // Add delta over spans (map, j, i0, i1) as written by gr_stamp / gr_stamp_hdi. Parallelised over disjoint maps.
-void gr_apply_spans_hdi(int nx, int ny, int ntrk, int nvia_maps, int32_t* cnt_trk, int32_t* cnt_via,
+GR_API void gr_apply_spans_hdi(int nx, int ny, int ntrk, int nvia_maps, int32_t* cnt_trk, int32_t* cnt_via,
                         const int32_t* sp, int64_t n, int32_t delta) {
     if (n <= 0 || delta == 0) return;
     const int64_t N = (int64_t)nx * ny;
@@ -890,12 +896,12 @@ void gr_apply_spans_hdi(int nx, int ny, int ntrk, int nvia_maps, int32_t* cnt_tr
     });
 }
 
-void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
+GR_API void gr_apply_spans(int nx, int ny, int nrc, int nr, int32_t* cnt_trk, int32_t* cnt_via, const int32_t* sp, int64_t n,
                     int32_t delta) {
     gr_apply_spans_hdi(nx, ny, nrc * nr, nrc, cnt_trk, cnt_via, sp, n, delta);
 }
 
-void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t delta) {
+GR_API void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t delta) {
     for (int64_t k = 0; k < n; ++k) {
         int32_t* row = map + (int64_t)spans[3 * k] * nx;
         for (int i = spans[3 * k + 1]; i <= spans[3 * k + 2]; ++i) row[i] += delta;
@@ -903,7 +909,7 @@ void gr_span_add(int32_t* map, int nx, const int32_t* spans, int64_t n, int32_t 
 }
 
 // Mark row spans (j, i0, i1) inside the ROI [i0,i1) x [j0,j1) into a w*h uint8 mask (value 1).
-void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, int rj1, uint8_t* mask) {
+GR_API void gr_spans_mask(const int32_t* spans, int64_t n, int ri0, int rj0, int ri1, int rj1, uint8_t* mask) {
     const int w = ri1 - ri0;
     for (int64_t k = 0; k < n; ++k) {
         int j = spans[3 * k];
@@ -968,7 +974,7 @@ static inline float via_surcharge(uint8_t b) { return (b >= 2 && b < 255) ? 0.5f
 // plane_site: uint32 bitmask per cell (bit p = physical copper layer p has plane/pour for this net).
 // src/tgt: global state indices s*ny*nx + j*nx + i. Returns path length written to `path` (target first), 0 = no
 // path, -1 = path longer than cap. out[0] = cost, out[1] = expanded states.
-int gr_search(int nx, int ny, int ns, int nvt,
+GR_API int gr_search(int nx, int ny, int ns, int nvt,
               const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
               const int32_t* state_layer, const int32_t* state_phys, const float* factor, const float* dirf,
               const int32_t* const* own_via_vt, const int32_t* const* cnt_via_vt, const float* const* hist_via_vt,
@@ -1130,7 +1136,7 @@ int gr_search(int nx, int ny, int ns, int nvt,
 
 // ---------------------------------------------------------------------------------------------------------------
 // Direction-aware search for the polish pass (CPU reference; GPU twin in gpu_core.cu grc_search_dir_batch).
-int gr_search_dir(int nx, int ny, int ns, int nvt,
+GR_API int gr_search_dir(int nx, int ny, int ns, int nvt,
                   const int32_t* const* own, const int32_t* const* cnt, const float* const* hist,
                   const int32_t* state_layer, const int32_t* state_phys, const float* factor, const float* dirf,
                   const int32_t* const* own_via_vt, const int32_t* const* cnt_via_vt,

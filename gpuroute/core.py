@@ -1,12 +1,15 @@
-"""ctypes bindings to the compute cores: libgpuroute_cpu.so (C++ reference) and libgpuroute_cuda/hip.so.
+"""ctypes bindings to the compute cores: libgpuroute_cpu.{so,dylib,dll} (C++ reference) and libgpuroute_cuda/hip.so.
 
-Libraries are looked up in $GPUROUTE_BUILD (default: <repo>/build for editable checkouts, else ~/.cache/gpuroute/build);
-the CPU one is compiled on first use with g++.
+When installed from a binary wheel, a precompiled CPU library under gpuroute/_lib/ is loaded directly without
+requiring a C++ compiler. Otherwise, the CPU library is compiled on first use into $GPUROUTE_BUILD (default:
+<repo>/build for editable checkouts, else ~/.cache/gpuroute/build).
 """
 import ctypes as C
 import hashlib
 import os
+import shutil
 import subprocess
+import sys
 
 import numpy as np
 
@@ -14,11 +17,26 @@ PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(PKG_DIR)
 
 
+def _lib_ext():
+    if sys.platform == 'win32':
+        return '.dll'
+    if sys.platform == 'darwin':
+        return '.dylib'
+    return '.so'
+
+
+def _find_prebuilt_cpu():
+    if os.environ.get('GPUROUTE_FORCE_JIT'):
+        return None
+    p = os.path.join(PKG_DIR, '_lib', f'libgpuroute_cpu{_lib_ext()}')
+    return p if os.path.isfile(p) else None
+
+
 def _find_csrc():
     for d in (os.path.join(REPO, 'csrc'), os.path.join(PKG_DIR, '_csrc')):
         if os.path.isfile(os.path.join(d, 'cpu_core.cpp')):
             return d
-    raise FileNotFoundError(f'native sources (csrc/) not found beside {PKG_DIR}')
+    return None
 
 
 def _default_build_dir():
@@ -53,12 +71,28 @@ def _ptr(a, t):
     return a.ctypes.data_as(t) if a is not None else None
 
 
+def _default_cxx():
+    if os.environ.get('CXX'):
+        return os.environ['CXX']
+    if sys.platform == 'darwin':
+        return shutil.which('clang++') or shutil.which('g++') or 'clang++'
+    if sys.platform == 'win32':
+        return shutil.which('cl') or shutil.which('g++') or shutil.which('clang++') or 'g++'
+    return shutil.which('g++') or shutil.which('clang++') or 'g++'
+
+
 def build_cpu():
+    prebuilt = _find_prebuilt_cpu()
+    if prebuilt is not None:
+        return prebuilt
+    if CSRC is None:
+        raise FileNotFoundError(f'native sources (csrc/) and prebuilt library (_lib/) not found beside {PKG_DIR}')
     os.makedirs(BUILD, exist_ok=True)
     src = os.path.join(CSRC, 'cpu_core.cpp')
-    so = os.path.join(BUILD, 'libgpuroute_cpu.so')
+    ext = _lib_ext()
+    so = os.path.join(BUILD, f'libgpuroute_cpu{ext}')
     meta_path = so + '.meta'
-    cxx = os.environ.get('CXX', 'g++')
+    cxx = _default_cxx()
     meta = f'{cxx}|{_files_hash([src])}'
     if os.path.exists(so):
         try:
@@ -69,10 +103,20 @@ def build_cpu():
             if os.path.getmtime(so) >= os.path.getmtime(src):
                 return so
     # no FMA contraction: the static-map geometry must match numpy's float64 bit for bit
-    tmp = f'{so}.tmp.{os.getpid()}'
+    tmp = f'{so}.tmp.{os.getpid()}{ext}'
     try:
-        subprocess.run([cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
-                        '-o', tmp, src], check=True)
+        if sys.platform == 'win32' and os.path.basename(cxx).lower().startswith('cl'):
+            cmd = [cxx, '/nologo', '/O2', '/fp:precise', '/std:c++17', '/EHsc', '/LD',
+                   '/D_CRT_SECURE_NO_WARNINGS', src, f'/Fe:{tmp}']
+        elif sys.platform == 'darwin':
+            cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-dynamiclib', '-fPIC', '-o', tmp, src]
+        elif sys.platform == 'win32':
+            cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-shared', '-static-libgcc',
+                   '-static-libstdc++', '-o', tmp, src]
+        else:
+            cmd = [cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
+                   '-o', tmp, src]
+        subprocess.run(cmd, check=True)
         os.replace(tmp, so)
         with open(meta_path, 'w') as f:
             f.write(meta + '\n')
