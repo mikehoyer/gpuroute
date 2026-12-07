@@ -1,19 +1,19 @@
-# gpuroute Status & Benchmarks
+# gpuroute Capabilities & Benchmarks
 
-## Capabilities Implemented
+## Architecture & Modules
 
-| Area | Status | Key Modules & Tests |
-|---|---|---|
-| KiCad 7/8/9 export, import, DRC diff | Done | `kicad/export.py`, `kicad/import_solution.py`, `kicad/dru.py`, `kicad/drc_diff.py`, `tests/m0_roundtrip.py` |
-| Native C++17 CPU core | Done | `csrc/cpu_core.cpp`, `gpuroute/core.py`, `tests/test_capsule.py`, `tests/test_stamp.py`, `tests/test_model_native.py` |
-| Unified CUDA / HIP GPU search core | Done | `csrc/gpu_core.cu`, `csrc/gpu_runtime.h`, `gpuroute/gpu.py`, `tests/test_parity.py`, `tests/test_parity_dir.py` |
-| Direction-aware polish & post-route optimizer | Done | `gpuroute/optimize.py`, `gpuroute/repath.py`, `gpuroute/busmetrics.py`, `gpuroute/viapad.py`, `tests/test_optimize.py`, `tests/test_repath.py` |
-| Deterministic export & routing | Done | `tests/test_determinism.py` (byte-identical `problem.json` and `solution.json`) |
-| Physics-aware routing, field solver, sheet solver & sign-off | Done | `gpuroute/physics.py`, `gpuroute/physroute.py`, `gpuroute/fieldsolve.py`, `gpuroute/sheet.py`, `gpuroute/signoff.py`, `csrc/gpu_sheet.cu`, `tests/test_physics.py`, `tests/test_sheet.py`, `tests/test_fieldsolve.py` |
-| Placement checker, congestion-aware placer & fanout | Done | `gpuroute/placecheck.py`, `gpuroute/placer.py`, `gpuroute/fanout.py`, `csrc/gpu_place.cu`, `gpuroute/rules/*.json`, `tests/test_placecheck.py`, `tests/test_placer.py`, `tests/test_fanout.py` |
-| 24-layer stackups & HDI blind/buried/microvias | Done | `csrc/gpu_core.cu`, `csrc/cpu_core.cpp`, `gpuroute/model.py`, `gpuroute/fanout.py`, `tests/test_hdi_multilayer.py` |
-| Coupled diff pairs & serpentine length/skew tuning | Done | `gpuroute/diffpair.py`, `gpuroute/length_tune.py`, `tests/test_diffpair_tuning.py` |
-| Routing aesthetics & PCBWorld-Bench harness | Done | `gpuroute/router.py`, `gpuroute/optimize.py`, `benchmarks/pcbworld_bench.py`, `tests/test_pcb_regressions.py` |
+| Area | Key Modules & Tests |
+|---|---|
+| KiCad 7/8/9 export, import, DRC diff | `kicad/export.py`, `kicad/import_solution.py`, `kicad/dru.py`, `kicad/drc_diff.py`, `tests/m0_roundtrip.py` |
+| Native C++17 CPU core | `csrc/cpu_core.cpp`, `gpuroute/core.py`, `tests/test_capsule.py`, `tests/test_stamp.py`, `tests/test_model_native.py` |
+| Unified CUDA / HIP GPU search core | `csrc/gpu_core.cu`, `csrc/gpu_runtime.h`, `gpuroute/gpu.py`, `tests/test_parity.py`, `tests/test_parity_dir.py` |
+| Direction-aware polish & post-route optimizer | `gpuroute/optimize.py`, `gpuroute/repath.py`, `gpuroute/busmetrics.py`, `gpuroute/viapad.py`, `tests/test_optimize.py`, `tests/test_repath.py` |
+| Deterministic export & routing | `tests/test_determinism.py` (byte-identical `problem.json` and `solution.json`) |
+| Physics-aware routing, field solver, sheet solver & sign-off | `gpuroute/physics.py`, `gpuroute/physroute.py`, `gpuroute/fieldsolve.py`, `gpuroute/sheet.py`, `gpuroute/signoff.py`, `csrc/gpu_sheet.cu`, `tests/test_physics.py`, `tests/test_sheet.py`, `tests/test_fieldsolve.py` |
+| Placement checker, congestion-aware placer & fanout | `gpuroute/placecheck.py`, `gpuroute/placer.py`, `gpuroute/fanout.py`, `csrc/gpu_place.cu`, `gpuroute/rules/*.json`, `tests/test_placecheck.py`, `tests/test_placer.py`, `tests/test_fanout.py` |
+| 24-layer stackups & HDI blind/buried/microvias | `csrc/gpu_core.cu`, `csrc/cpu_core.cpp`, `gpuroute/model.py`, `gpuroute/fanout.py`, `tests/test_hdi_multilayer.py` |
+| Coupled diff pairs & serpentine length/skew tuning | `gpuroute/diffpair.py`, `gpuroute/length_tune.py`, `tests/test_diffpair_tuning.py` |
+| Routing aesthetics & PCBWorld-Bench harness | `gpuroute/router.py`, `gpuroute/optimize.py`, `benchmarks/pcbworld_bench.py`, `tests/test_pcb_regressions.py` |
 
 ## PCBWorld-Bench (`D3-A` + `D3-B`, 109 Real KiCad Boards, Native KiCad 7 DRC)
 
@@ -41,13 +41,10 @@ Measured on AMD RX 7900 XTX (`gfx1100`, ROCm/HIP) + AMD Threadripper 3960X CPU:
 | Directional search parity (`test_parity_dir.py --via-head 1`, 116 jobs) | CPU **42.1 s** (1T) vs GPU **1.89 s** (**22×** GPU speedup; 0 failures, max rel diff `1.95e-07`) |
 | Full `carrier24` route with 3-pass polish + geometry cleanup (HIP) | **60.1 s** wall (**884 tracks, 157 vias, 0 unrouted, 0 conflicts**, polish cost `5202`) |
 
-### Release Optimization Summary (branch `release-prep` vs baseline)
+### Kernel & Hot-Path Performance Architecture
 
-- **GPU kernel & host-overhead optimizations** (`csrc/gpu_core.cu`, `csrc/gpu_sheet.cu`, `csrc/gpu_place.cu`):
-  - Fixed `grc_init` / sheet / placer error-path VRAM leaks and added persistent device buffer pools.
-  - Replaced per-search host initialization transfers with device kernels (`k_fill_u32` / `k_init_jobs`), shrank per-chunk counter zeroing from 256 KiB–1 MiB to 32 bytes, and removed mid-search `gpuDeviceSynchronize()`.
-  - Reduced shared-memory footprint (`relax_tile_dir` LDS ~38.8 KB -> ~29.3 KB for 2× CU occupancy; `relax_tile` ~30.2 KB -> ~10.7 KB) and added per-cell active-wavefront dirty bitmasks.
-  - Result: **1.53×–1.61×** faster GPU search kernels with exact parity (`<= 2.14e-07`).
-- **C++ & Python hot-path optimizations** (`csrc/cpu_core.cpp`, `gpuroute/router.py`, `gpuroute/optimize.py`):
-  - Parallelized `gr_stamp` and `gr_apply_spans`, rewrote `gr_label` with 2-pass scanline run-length union-find, added exact `gr_capsule_hit` for thermal-spoke checks, tightened static obstacle windows, and added lookup tables + cached stamp bounding boxes + incremental trial-segment conflict checking in `clean_net`.
-  - Result: `stamp_s` **11.18 s -> 3.49 s** (**3.2×**), `clean-up geometry` **13.2 s -> 5.6 s** (**2.4×**), `polish_s` **46.18 s -> 26.78 s** (**1.72×**), full `carrier24` wall time **87.45 s -> 60.09 s** (**1.46×**).
+- **GPU kernel & host-overhead design** (`csrc/gpu_core.cu`, `csrc/gpu_sheet.cu`, `csrc/gpu_place.cu`):
+  - Persistent device buffer pools across searches with device-side initialization kernels (`k_fill_u32` / `k_init_jobs`) and minimal per-chunk counter resets (32 bytes) without mid-search host synchronization.
+  - Compact shared-memory layouts (`relax_tile_dir` LDS ~29.3 KB, `relax_tile` ~10.7 KB) with per-cell active-wavefront dirty bitmasks for high CU/SM occupancy and exact CPU/GPU parity (`<= 2.14e-07` relative diff).
+- **C++ & Python hot paths** (`csrc/cpu_core.cpp`, `gpuroute/router.py`, `gpuroute/optimize.py`):
+  - Multi-threaded `gr_stamp` and `gr_apply_spans`, 2-pass scanline run-length union-find `gr_label`, exact `gr_capsule_hit` for thermal-spoke checks, tightened static obstacle windows, and cached stamp bounding boxes with incremental trial-segment conflict checking in `clean_net`.

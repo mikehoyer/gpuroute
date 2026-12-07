@@ -313,7 +313,7 @@ python3 tools/rules_doc.py --check
 - [**`DESIGN.md`**](DESIGN.md) — Core algorithm, obstacle rasterization, PathFinder negotiation, and GPU tile relaxation
 - [**`docs/placement-and-fanout.md`**](docs/placement-and-fanout.md) — Placement &amp; fanout rules (generated from `gpuroute/rules/*.json`)
 - [**`docs/physics-aware-routing.md`**](docs/physics-aware-routing.md) — Electrical, thermal, and DFM physics-aware routing &amp; sign-off
-- [**`STATUS.md`**](STATUS.md) — Benchmark history and milestone status
+- [**`STATUS.md`**](STATUS.md) — Benchmark results and verification summary
 - [**`CONTRIBUTING.md`**](CONTRIBUTING.md) — Development setup, testing, and contribution guide
 - [**`CHANGELOG.md`**](CHANGELOG.md) — Release history
 

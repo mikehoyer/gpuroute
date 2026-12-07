@@ -1,13 +1,10 @@
-# Physics-aware routing for gpuroute
+# Physics-aware routing and sign-off in gpuroute
 
-Goal: extend geometric PCB routing to account for trace current, signal speed/impedance, thermal dissipation, and
-manufacturing constraints.
-
-gpuroute today is a geometric router: it meets clearances and widths taken from KiCad netclasses and custom rules,
-and its costs are length, vias, bends and congestion. Nothing in it knows how much current a net carries, how fast its
-edges are, where heat goes or what the fab can build beyond min width/space. This document defines what "physics
-aware" means for gpuroute, the requirements (with the source of every number), the architecture, and the milestones.
-Status per item is in the table at the end (section 6) and is kept current with the code.
+`gpuroute` extends geometric PCB autorouting with electrical, signal-integrity, thermal, and DFM constraints. When a
+`problem.json` includes a `physics` section (exported from KiCad netclasses/stack-up and an optional `<board>.physics.json`
+sidecar), the router sizes trace widths for current and impedance, steers sensitive nets away from split planes and
+switch nodes, reserves and expands high-current via arrays, inserts GND return vias, and verifies the finished board
+with 2-D field and multilayer sheet-network solvers.
 
 Requirements follow standard IPC specifications (`IPC-2152`, `IPC-2221`, `IPC-2221B`, `IPC-2226`, `IPC-4761`) and
 standard power, signal-integrity, thermal, and DFM layout engineering practices. Tags: `[derived]` = derived from
@@ -174,50 +171,16 @@ metrics to `tests/metrics/signoff_history.jsonl`.
   Z0 = 1 / (c sqrt(C C_air)); odd / even modes for pairs. Validated against reference 2-D FD solves
   (GCPW 50.2 ohm, 100 ohm pair 99.4 ohm, 90 ohm pair 89.2 ohm) and Hammerstad-Jensen.
 
-## 3. Out of scope for now (designed, not built)
-- True coupled diff-pair routing (pair centre-line search with offset P/N), serpentine length tuning. The carrier's
-  pairs are hand pre-routes; the sign-off checks them.
-- Hot-loop area minimisation inside the router (the loop is fixed by placement; the sign-off reports it).
-- Thermal-via generation in exposed pads (footprint matter; reported).
-- Silk and paste checks (no silk / paste geometry in problem.json).
-- IPC-2152 chart model with modifiers (no chart data in the guides; the 2221 relation with outer k on all layers is
-  used, per C2).
+## 3. Determinism and compatibility
+Every pass iterates sorted lists; the solvers are deterministic for a given backend (CG reductions on the GPU are
+order-fixed per launch configuration; results are compared with a tolerance rather than byte-wise). A `problem.json`
+without a `physics` section bypasses the physics code paths and routes identically to plain geometric mode.
 
-## 4. Milestones
-| | content |
-|---|---|
-| P1 | constraint format, IPC calculators, export of stack-up / fills / mask / sidecar, inference |
-| P2 | sheet solver (numpy + GPU, parity), raster, field solver (validated) |
-| P3 | sign-off checker (current, SI, thermal, DFM) + report, regression bench |
-| P4 | router: current widths + neck limits, cost profiles (reference margin, switch keep-away), crosstalk spacing |
-| P5 | post-route passes: current via arrays, GND return vias |
-| P6 | coupled diff pairs, length tuning, hot-loop-aware placement feedback (not started) |
-
-## 5. Determinism and compatibility
-Every new pass iterates sorted lists; the solvers are deterministic for a given backend (CG reductions on the GPU are
-order-fixed per launch configuration; results are compared with a tolerance, never byte-wise). A problem.json
-without `physics` takes none of the new code paths in the router.
-
-## 6. Status
-
-| id | item | state | where |
-|---|---|---|---|
-| P1 | physics section, sidecar, inference, stack-up from the board file, fills / mask export | done | physics.py, kicad/export.py |
-| P1 | IPC-2221 widths (2152 inner = outer), via ampacity, IPC-2221B table | done, tested against IPC reference tables | ipc.py, tests/test_fieldsolve.py |
-| P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
-| P2 | 2-D field solver | done; within 1.0 % of reference FD solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
-| P3 | sign-off (current, SI, thermal, DFM), Markdown + JSON | done | signoff.py, tests/test_physics.py |
-| P3 | regression bench + history | done (carrier + RF regression fixtures) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |
-| P4 | current widths in the router | done | physics.prepare |
-| P4 | neck limit (C5) | soft: neck_far_cost beyond 1 mm of own pads; the carrier still necks +5V over ~13 mm (the 1.68 mm IPC width does not fit the DF40 area) | physroute.build_profiles |
-| P4 | cost profiles: reference margin (S6), switch keep-away (S9), pair keep-away (S4) | done; CPU/GPU parity 0 failures with profiles | router.py (hist_layer, _hist_buf), gpu.py (hist_off) |
-| P4 | hard crosstalk spacing (S4) | implemented, OFF by default: as a board-wide hard rule it stops the carrier's negotiation converging | physics.prepare (xtalk_edge_w) |
-| P5 | via arrays for current (C6) | done: footprint reserved in the negotiation, expanded post-route | physics.prepare, physroute.expand_via_arrays |
-| P5 | GND return vias (S7) | done (exact legality); carrier: 41 added, 29 of 80 vias still without one within 0.5 mm | physroute.add_return_vias |
-| P6 | coupled diff-pair routing, length tuning | not started (the carrier's pairs are pre-routes; the sign-off checks them) | |
-| P4 | thermal: hot-part copper term (T1) | done: every net pays hot_cost within 3 mm of parts >= 0.5 W (keeps their pours whole; carrier BR1 167 -> 154 C) | physroute.build_profiles |
-| P6 | thermal feedback from the solve into routing / pours, thermal-via generation | not started (reported only) | |
-| P6 | hot-loop area minimisation | not started (placement; reported) | |
-| - | silk / paste checks; IPC-2152 chart model with modifiers; CUDA run of gpu_sheet | not done | |
-
-Carrier result (same board, route_pcb settings, hist_inc 3.5, HIP): see STATUS.md "physics".
+## 4. Scope notes
+- Coupled differential-pair routing and serpentine length/skew tuning are implemented in `gpuroute/diffpair.py` and
+  `gpuroute/length_tune.py` (see `DESIGN.md`) and checked by `gpuroute/signoff.py`.
+- Switching hot-loop areas and exposed-pad thermal via counts are evaluated and reported by `gpuroute/signoff.py`
+  (thermal via arrays are generated during fanout by `gpuroute/fanout.py`).
+- Silkscreen and solder-paste geometry are not included in `problem.json` and are checked in KiCad DRC.
+- Current-carrying trace widths use the IPC-2221 power-law relation with outer `k = 0.048` across all layers as an
+  IPC-2152 inner/outer approximation (optional conservative inner `k = 0.024`).

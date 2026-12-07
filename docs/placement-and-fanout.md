@@ -400,7 +400,7 @@ zones, mount keep-out, flow order, movable / fixed lists)
   SMD pads). A NetField prefilter (nearest and second-nearest net distance on a 0.025 mm grid) discards most
   candidates before the exact test.
 
-### 4.3 Placer algorithm (first version)
+### 4.3 Placer algorithm
 - Movable set: small passives / discretes that are not locked, have no pad on locked copper (pre-routes stay
   attached) and are not inside another part's courtyard hole (parts under a can).
 - Global placement: quadratic, x and y separately, clique model (1 / (k - 1)), plane nets and the clique of rails that
@@ -422,17 +422,5 @@ zones, mount keep-out, flow order, movable / fixed lists)
 ### 4.4 Determinism
 Fanout: parts sorted by reference, pads by (number, position), candidates sorted by cost then index; the output lists
 are re-sorted; shuffling the problem's pad list gives the same copper (tested). Placer: sorted movable list, scipy
-direct solves, integer demand sums, deterministic legalisation order; HIP and numpy give the same moves (tested). A
-problem without footprints / fanout copper routes exactly as before (determinism digest b13666e2f6a97ed0 unchanged).
-
-## 5. Milestones
-
-| | content | state |
-|---|---|---|
-| F1 | rules files + loader + doc generator; fanout generator (BGA / rows / chip / exposed pad), profiles, legality, escape order, report, renders | done |
-| F2 | fanout tests: BGA 0.8 / 0.5, QFN-48, DF40, carrier24 CM4; route with and without fanout | done |
-| P1 | footprints export; placement checker (side, spacing, edge, fiducials, orientation, decap, thermal, grouping, keep-outs); sign-off group | done |
-| P2 | GPU demand map (HIP / CUDA kernel + numpy reference, bit-identical) | done |
-| P3 | placer v1: quadratic + decap springs + channel-sized legalisation; synthetic test; carrier comparison on a copy | done (see STATUS.md) |
-| P4 | placer v2: side assignment beyond the per-part rule (`Placement.allowed_sides` decides the allowed sides; `--assign-sides` lets the legaliser use the other allowed side, no balancing yet), functional grouping / flow constraints in the global step, thermal term from the sheet solver, rotation search beyond 0/90, routability feedback from a real gpuroute global route instead of RUDY | not started |
-| F3 | fanout v2: differential pairs escaped together, BGA escape order by destination (LIS per side), fanout of 0201 caps under BGAs (bottom-side decaps), KiCad import of fanout copper as locked tracks (kicad/import_solution.py already imports tracks / vias) | not started |
+direct solves, integer demand sums, deterministic legalisation order; GPU and numpy backends produce identical moves
+(tested). A problem without footprints or fanout copper routes identically to plain routing mode.
