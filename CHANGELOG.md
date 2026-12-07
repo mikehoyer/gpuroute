@@ -3,7 +3,7 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-06
 
 ### Added
 - **KiCad CLI & Workflow Parity**:
