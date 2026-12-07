@@ -1,5 +1,4 @@
-"""Re-path pass (25 Oct 2026, owner: "the router needs some work ... the weird staircase trace"): clean, minimal-bend
-routes where the negotiation left staircases, wiggles and short layer hops.
+"""Re-path pass: clean, minimal-bend routes where the negotiation left staircases, wiggles, and short layer hops.
 
 Root cause (carrier, STATUS.md '25 Oct: repath'): the negotiation search has no bend cost, so between two cells every
 monotone grid path of the same length costs the same and the one it returns is a tie-break; with diag_cost 1.6 >

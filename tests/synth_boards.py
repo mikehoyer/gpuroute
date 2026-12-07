@@ -1,6 +1,6 @@
 """SYNTHETIC test boards (hand-built problem dicts, not real designs) for the fanout and placement tests.
 
-Every board: 4 layers SIG / GND / GND / SIG (owner's JLC04161H-7628 order), GND planes on In1 and In2 over the whole
+Every board: 4 layers SIG / GND / GND / SIG (standard JLC04161H-7628 stack), GND planes on In1 and In2 over the whole
 board, one netclass (0.15 mm clearance, 0.15 mm track, 0.3 / 0.6 via), board rules as the carrier's .kicad_dru
 (edge 0.3, hole clearance 0.25, hole to hole 0.25, min track 0.127).
 """

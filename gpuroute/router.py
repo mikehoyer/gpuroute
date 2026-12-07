@@ -102,19 +102,18 @@ class Params:
     pad_axis = 0             # polish: enter / leave non-round pads along their grid centre lines, end at the centre (M7)
     polish_gpu = 1       # GPU backends: the polish's direction-aware search on the GPU (0 = CPU reference)
     pour_penalty = 0.0   # extra step cost factor for routing through a pour-net's pour on its layer (keeps it whole)
-    # 24 Oct (owner review: 'long single traces out to lone vias'): vias belong at the source or the load, not
-    # mid-line [Sierra SI p.9, HS p.16]. With via_near_mm > 0 the polish first re-routes each signal (tree) net with
-    # its vias confined to within via_near_mm of the net's own fixed copper (pads, locked pre-routes); the polish
-    # metric charges via_far_cost per via outside that zone, so a near-via route wins unless it is much longer.
+    # Via placement preference: vias belong near the source or load rather than mid-line (SI p.9, HS p.16).
+    # With via_near_mm > 0 the polish first re-routes each signal (tree) net with its vias confined to within
+    # via_near_mm of the net's own fixed copper (pads, locked pre-routes); the polish metric charges via_far_cost
+    # per via outside that zone, so a near-via route wins unless it is much longer.
     via_near_mm = 0.0
-    # 25 Oct (owner: via 'too close to the pad and will suck in solder'): a via's copper stays >= via_pad_gap from
-    # every SMD pad's copper, same net included (hard, in the model's via maps); -1 = rules default
-    # (fanout.clear.via_own_smd, gpuroute/viapad.py). route.py writes it into the problem's rules.
+    # Solder-wicking guard: keep via copper >= via_pad_gap from every SMD pad's copper, same net included
+    # (hard constraint in the model's via maps); -1 = rules default (fanout.clear.via_own_smd, gpuroute/viapad.py).
+    # route.py writes it into the problem's rules.
     via_pad_gap = -1.0
-    # 25 Oct (owner: 'the router needs some work ... weird staircase'; 'unnecessary wiggles ... evenly spaced'):
-    # after the polish, groups of nets around staircases / jogs / short layer hops are re-routed together by a
-    # negotiated polish (bend-cost search, soft occupancy, PathFinder history; repath.py), then clean-up, then buses
-    # re-spaced to one pitch (optimize.space_buses). 0 = off (master behaviour).
+    # Post-polish repath & bus-spacing pass: groups of nets around staircases / jogs / short layer hops are
+    # re-routed together by a negotiated polish (bend-cost search, soft occupancy, PathFinder history; repath.py),
+    # then clean-up, then buses re-spaced to uniform pitch (optimize.space_buses). 0 = off.
     repath = 0
     repath_short_mm = 1.5    # defect window: >= 3 consecutive segments shorter than this with a turn reversal
     repath_hop_mm = 3.0      # ... or a same-layer run between two layer changes shorter than this
@@ -803,10 +802,9 @@ class Router:
             pm = None
             rois = (bbox_roi, self.full_roi())
         vias = []
-        # 25 Oct (owner, the /+3V3_GPS trace at U6 / C24): decoupling first. Each IC power pin with a cap beside it is
-        # joined to that cap on its own, and the rest of the net then joins at the cap (or beyond), never at the pin
-        # or on the pin-cap link: supply -> cap -> pin, the order every decoupling guide asks for (pcb-design-guides
-        # 8.6), and the route a careful human draws (the supply comes to the cap, not past it to the pin).
+        # Decoupling-first routing: each IC power pin with an adjacent bypass cap is joined to that cap first,
+        # and the rest of the net then joins at the cap (or beyond), never at the pin or on the pin-cap link,
+        # enforcing supply -> cap -> pin ordering.
         comp = list(range(len(isl)))
         excl = set()                 # islands / cells that are no source or target for the other joins
         excl_cells = set()

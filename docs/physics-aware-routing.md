@@ -1,7 +1,7 @@
-# Physics-aware routing for gpuroute (design, rev 0, 24 Oct 2026)
+# Physics-aware routing for gpuroute
 
-Owner's brief: "board routing and layout should be a solved problem ... take into account trace current and speed,
-thermal considerations and manufacturing constraints."
+Goal: extend geometric PCB routing to account for trace current, signal speed/impedance, thermal dissipation, and
+manufacturing constraints.
 
 gpuroute today is a geometric router: it meets clearances and widths taken from KiCad netclasses and custom rules,
 and its costs are length, vias, bends and congestion. Nothing in it knows how much current a net carries, how fast its
@@ -9,11 +9,11 @@ edges are, where heat goes or what the fab can build beyond min width/space. Thi
 aware" means for gpuroute, the requirements (with the source of every number), the architecture, and the milestones.
 Status per item is in the table at the end (section 6) and is kept current with the code.
 
-Requirements source: the owner's distilled guide skills, `pcb-design-guides` (Sierra Circuits guides, keys as in that
-skill: HP = High-Power PCB Design Guide, HS = High-Speed PCB Design Guide, VIA = PCB Via Design Guide, CI = Controlled
-Impedance Design Guide, SI = Signal Integrity eBook, CT = Clearance and Tolerance Handbook, DFM, DFA, TS, KC, EMI) and
-`rf-pcb-layout` (vendor app notes; takes precedence on RF nets). Tags as in the skill: [derived] = arithmetic from cited
-numbers, [unsourced] = engineering judgement that no guide states, [owner] = the owner's standing decision.
+Requirements source: standard IPC and PCB design reference guides (`HP` = High-Power PCB Design, `HS` = High-Speed
+PCB Design, `VIA` = PCB Via Design, `CI` = Controlled Impedance Design, `SI` = Signal Integrity, `CT` = Clearance and
+Tolerance, `DFM`, `DFA`, `TS`, `KC`, `EMI`) and vendor RF PCB layout application notes (which take precedence on RF
+nets). Tags: `[derived]` = arithmetic from cited numbers, `[unsourced]` = engineering judgement not stated by a
+reference, `[default]` = project default policy.
 
 ## 1. Requirements
 
@@ -23,7 +23,7 @@ numbers, [unsourced] = engineering judgement that no guide states, [owner] = the
 | C1 | Every net may carry a design current I (A) and an allowed temperature rise dT (C) | dT default 10 C (high reliability); 20 C industrial; 30 C only with cooling | HP p.8, p.11 |
 | C2 | Trace width from current: IPC-2152 governs; IPC-2221 relation I = k dT^0.44 A^0.725 (A in mil^2, width = A / thickness) is the conservative fallback. IPC-2152 finds inner ~= outer, so k = 0.048 on every layer by default; k = 0.024 inner as the worst case (option) | 1 oz outer at dT 10: 0.5 A 0.12 mm, 1 A 0.30, 2 A 0.78, 3 A 1.37 | TS p.22-23; HP p.13-14; DFM p.47; IPC p.42-44 |
 | C3 | Derate the current 20-30 % (design current = I x derate) | derate 1.2 default | HP p.8 |
-| C4 | Use the finished copper thickness of the layer (stack-up) | outer 35 um, inner 15.2 um on JLC04161H-7628 | owner (stack-up), DFM p.73 |
+| C4 | Use the finished copper thickness of the layer (stack-up) | outer 35 um, inner 15.2 um on JLC04161H-7628 | default stack-up, DFM p.73 |
 | C5 | Neck-down below the current width only where a pad forces it, short, at the pad; constant width through pad entries | neck <= 1.0 mm from the pad [unsourced length]; teardrops | HP p.18, p.49 |
 | C6 | Via current: <= 1 A per 0.3 mm via (20 um barrel, dT 20); >= 4 identical vias per high-current transition, never one; arrays for > 5 A; vias >= 2x drill apart | via ampacity = 0.024 dT^0.44 A_barrel^0.725 at dT 20 [derived] | VIA p.40; HP p.19-20, p.70, p.84-85 |
 | C7 | IR drop <= 1-2 % of every main rail | 2 % FAIL, 1 % WARN | HP p.14, p.75 |
@@ -35,7 +35,7 @@ numbers, [unsourced] = engineering judgement that no guide states, [owner] = the
 | id | requirement | value | source |
 |---|---|---|---|
 | S1 | A net is high speed when Fm = 0.5/tr > 50 MHz; controlled impedance once length >= lambda_m/12 (~28 mm per ns of tr on FR-4 microstrip) | | HS p.11-13 |
-| S2 | Impedance from a 2-D field solve on the real stack (mask, thickness), never closed forms; fab +-10 %, interface +-15 % | owner: build to drawn geometry, so the width must be right | CI p.15-16, p.53-56; HS p.44-45; owner |
+| S2 | Impedance from a 2-D field solve on the real stack (mask, thickness), never closed forms; fab +-10 %, interface +-15 % | build to drawn geometry, so the width must be right | CI p.15-16, p.53-56; HS p.44-45; default |
 | S3 | Pairs: same layer, constant gap, symmetric, same via count on P and N, nothing between them | | HS p.33-34, p.90-91; CI p.31-33 |
 | S4 | Spacing: >= 5W pair to pair, >= 0.76 mm pair to other signals, >= 1.27 mm to clocks; single-ended 3W centre-centre (2W edge gap) minimum; 3W pairs only at documented bottlenecks | | HS p.34, p.89; CI p.31-32; SI p.16 |
 | S5 | Skew: tightest of datasheet, 0.127 mm, 0.2 tr; compensate within 15 mm of the cause | | SI p.19; HS p.42; CI p.34-35 |
@@ -43,22 +43,22 @@ numbers, [unsourced] = engineering judgement that no guide states, [owner] = the
 | S7 | Every signal via that changes reference plane gets a GND via within 0.5 mm (1.0 mm absolute); pairs two, symmetric, outside the pair. Interpretation here: pad edge to pad edge [unsourced: a centre distance of 0.5 mm cannot fit two 0.6 mm vias] | | VIA p.51, p.55; HS p.39, p.99; EMI p.51-52 |
 | S8 | Vias at the source or load, not mid-line; stubs < lambda/4 | | SI p.9; HS p.16; VIA p.49 |
 | S9 | Keep sensitive copper >= 3W from a switch node, over unbroken GND | | HP p.70-71, p.85; EMI p.46 |
-| S10 | RF nets: rf-pcb-layout rules (no vias in the line, bends > 3W radius or mitred, fences <= 2-3 mm, no test points) | | rf-pcb-layout 2-5 |
+| S10 | RF nets: RF layout rules (no vias in the line, bends > 3W radius or mitred, fences <= 2-3 mm, no test points) | | RF layout ref 2-5 |
 
 ### 1.3 Thermal
 | id | requirement | value | source |
 |---|---|---|---|
 | T1 | Parts may carry a power dissipation P (W); heat spreads in copper (~400 W/mK) not FR-4 (0.3-0.4) | | HP p.49, p.56 |
 | T2 | Exposed-pad parts: thermal vias in the pad, 0.2-0.4 mm drill at 0.8-1.2 mm pitch, landing on plane copper; QFN 1 W -> 4x4, 2 W buck -> 3x3 into a large pour; datasheet pattern first | | VIA p.25-29; HP p.41, p.50-52 |
-| T3 | Board temperature: standard FR-4 <= 100-110 C continuous; Tg >= board temperature + 20-25 C; owner orders high-Tg (Tg >= 170) | limit = Tg - 25 C = 145 C for high-Tg, 105 C standard | HP p.11, p.21-22; owner |
+| T3 | Board temperature: standard FR-4 <= 100-110 C continuous; Tg >= board temperature + 20-25 C; high-Tg default (Tg >= 170) | limit = Tg - 25 C = 145 C for high-Tg, 105 C standard | HP p.11, p.21-22; default |
 | T4 | Junction: RthJC chain at worst-case ambient with >= 20 % margin | | HP p.57, p.74 |
 | T5 | Spread power parts; sensitive parts away from heat | placement-level, reported only | HP p.44, p.56 |
 
-### 1.4 Manufacturing (JLC, IPC Class 2, owner decisions)
+### 1.4 Manufacturing (JLC, IPC Class 2, project defaults)
 | id | requirement | value | source |
 |---|---|---|---|
 | M1 | Min track/space 1 oz outer 0.15 mm (0.127 floor at fine-pitch necks); 0.5 oz inner 0.10 | | CT p.7, p.15; DFM p.51; TS p.6 |
-| M2 | Via 0.3/0.6 (ring 0.15), PTH ring >= 0.25, aspect <= 8:1 (10:1 max) | | owner; VIA p.31-32; DFM p.39-45 |
+| M2 | Via 0.3/0.6 (ring 0.15), PTH ring >= 0.25, aspect <= 8:1 (10:1 max) | | default; VIA p.31-32; DFM p.39-45 |
 | M3 | Hole to other-net copper 0.25 (0.20 floor); hole to hole 0.25 (0.20); via pad to SMD pad 0.25 (0.18) | | CT p.21-23; DFM p.18, p.79 |
 | M4 | Copper to edge: outer 0.30, inner 0.40; pours 0.50 | | CT p.8-9; KC p.75 |
 | M5 | No acid traps (acute angles), slivers, stubs, dangling copper, starved thermals | | DFM p.8, p.55, p.66, p.85-86 |
@@ -173,8 +173,8 @@ metrics to `tests/metrics/signoff_history.jsonl`.
   scipy direct solve in the tests.
 - Field solver: quasi-static 2-D Laplace on a uniform grid (ground plane, dielectric, conductor of finite thickness,
   conformal mask, optional coplanar ground), capacitance from the field energy with and without dielectric:
-  Z0 = 1 / (c sqrt(C C_air)); odd / even modes for pairs. Validated against the owner's solve in
-  `sim/carrier/out/impedance.json` (GCPW 50.2, 100 ohm pair 99.4, 90 ohm pair 89.2) and Hammerstad-Jensen.
+  Z0 = 1 / (c sqrt(C C_air)); odd / even modes for pairs. Validated against reference 2-D FD solves
+  (GCPW 50.2 ohm, 100 ohm pair 99.4 ohm, 90 ohm pair 89.2 ohm) and Hammerstad-Jensen.
 
 ## 3. Out of scope for now (designed, not built)
 - True coupled diff-pair routing (pair centre-line search with offset P/N), serpentine length tuning. The carrier's
@@ -200,14 +200,14 @@ Every new pass iterates sorted lists; the solvers are deterministic for a given 
 order-fixed per launch configuration; results are compared with a tolerance, never byte-wise). A problem.json
 without `physics` takes none of the new code paths in the router.
 
-## 6. Status (24 Oct 2026, branch `physics`)
+## 6. Status
 
 | id | item | state | where |
 |---|---|---|---|
 | P1 | physics section, sidecar, inference, stack-up from the board file, fills / mask export | done | physics.py, kicad/export.py |
-| P1 | IPC-2221 widths (2152 inner = outer), via ampacity, IPC-2221B table | done, tested against the skill's tables | ipc.py, tests/test_fieldsolve.py |
+| P1 | IPC-2221 widths (2152 inner = outer), via ampacity, IPC-2221B table | done, tested against IPC reference tables | ipc.py, tests/test_fieldsolve.py |
 | P2 | sheet solver numpy + HIP/CUDA (separate library), scipy reference | done; HIP tested (6 networks, err <= 1e-12, repeatable); CUDA builds from the same source | sheet.py, csrc/gpu_sheet.cu, tests/test_sheet.py |
-| P2 | 2-D field solver | done; within 1.0 % of the owner's carrier solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
+| P2 | 2-D field solver | done; within 1.0 % of reference FD solve, 1.6 % of Hammerstad-Jensen | fieldsolve.py |
 | P3 | sign-off (current, SI, thermal, DFM), Markdown + JSON | done | signoff.py, tests/test_physics.py |
 | P3 | regression bench + history | done (carrier copy, ant-fe, gps-ant, fe-lna) | tools/physics_bench.py, tests/metrics/signoff_history.jsonl |
 | P4 | current widths in the router | done | physics.prepare |

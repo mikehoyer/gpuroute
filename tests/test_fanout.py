@@ -5,7 +5,7 @@
 
 1. escape ordering: LIS / layer chains / crossing counts (unit)
 2. classification: BGA 0.8 / 0.5, QFN-48 with exposed pad, DF40 dual row, 0402
-3. BGA 0.8 mm: owner profile jlc_std places no dog-bone (0.6 via pads cannot keep 0.18 mm to the lands: FO-CLR-1),
+3. BGA 0.8 mm: default profile jlc_std places no dog-bone (0.6 via pads cannot keep 0.18 mm to the lands: FO-CLR-1),
    jlc_bga dog-bones every ball that needs a via, quadrant direction away from the centre (FO-BGA-1)
 4. BGA 0.5 mm: no through-via dog-bone in any profile (FO-VIA-8); jlc_vip puts Type VII vias in every pad
 5. QFN: exposed-pad thermal array (FO-QFN-1), plane pins dog-boned outward
@@ -114,7 +114,7 @@ def main():
     fo = run(d8, 'jlc_std', ['U1'])
     st = fo.summary()['parts']['U1']
     ok(st['result'].get('dogbone', 0) == 0 and st['result'].get('failed', 0) > 0,
-       f"jlc_std (owner 0.3/0.6, 0.25/0.18 to lands): no dog-bone fits at 0.8 mm: {st['result']}")
+       f"jlc_std (default 0.3/0.6, 0.25/0.18 to lands): no dog-bone fits at 0.8 mm: {st['result']}")
     fo = run(d8, 'jlc_bga', ['U1'])
     st = fo.summary()['parts']['U1']
     nneed = st['need'].get('plane', 0) + st['need'].get('via', 0)

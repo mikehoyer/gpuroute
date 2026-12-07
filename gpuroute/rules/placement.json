@@ -3,17 +3,17 @@
  "area": "placement",
  "version": 1,
  "sources": {
-  "OWNER": {
-   "title": "Project standing design decisions (default fab and assembly rules)",
+  "DEFAULT": {
+   "title": "Project default fab and assembly design policy",
    "file": "",
    "url": ""
   },
-  "SKILL": {
-   "title": "Distilled Sierra Circuits PCB design guides (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI)",
+  "DFM-REF": {
+   "title": "Standard PCB design and DFM/DFA/SI/EMI reference guidelines (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI)",
    "file": "",
    "url": ""
   },
-  "RFSKILL": {
+  "RF-REF": {
    "title": "RF PCB layout reference guidelines",
    "file": "",
    "url": ""
@@ -44,7 +44,7 @@
    "url": "https://resources.altium.com/p/best-design-practices-double-sided-pcb-soldering-smd-parts"
   },
   "ALT-DFA": {
-   "title": "Altium / Sierra, DFA Guidelines for an Efficient PCB Design",
+   "title": "Altium, DFA Guidelines for an Efficient PCB Design",
    "file": "refs/altium_res_dfa-guidelines-efficient-pcb-design.html",
    "url": "https://resources.altium.com/p/dfa-guidelines-efficient-pcb-design"
   },
@@ -168,11 +168,6 @@
    "file": "refs/wurth_wedirekt_basic_design_guide_0325_en.pdf",
    "url": "https://www.wedirekt.com/web/cms/content/_files//pdf1/basic_design-guide_110325_en_web.pdf"
   },
-  "SC-BLOG": {
-   "title": "Sierra Circuits blog, How to breakout a .5mm BGA",
-   "file": "refs/sierra_blog_how_to_breakout_a_5mm_bga.html",
-   "url": "https://www.protoexpress.com/blog/how-to-breakout-a-5mm-bga/"
-  },
   "VSE": {
    "title": "VSE, Wave Soldering Placement Guidelines (assembler)",
    "file": "refs/misc_vse_wave_soldering_placement.html",
@@ -265,7 +260,7 @@
    "group": "side",
    "rule": "Prefer a single-sided SMT build (one reflow); every flip costs assembly time",
    "applies": "any board",
-   "source": "SKILL 10.2 (DFA p.10); JLC-ASSY (Economic PCBA is single-sided only)",
+   "source": "DFM-REF 10.2 (DFA p.10); JLC-ASSY (Economic PCBA is single-sided only)",
    "tag": "cited",
    "key": "place.side.prefer_single",
    "value": null,
@@ -276,7 +271,7 @@
    "group": "side",
    "rule": "Small passives (chip <= 1206) and small discretes (SOD / SOT-23 class) may go on the bottom of a double-sided board",
    "applies": "double-sided boards",
-   "source": "ALT-2SIDE Overlapping BGAs (caps behind BGAs); TN02024 p.28; SPRABB3 p.24 Fig 34; SKILL 10.2",
+   "source": "ALT-2SIDE Overlapping BGAs (caps behind BGAs); TN02024 p.28; SPRABB3 p.24 Fig 34; DFM-REF 10.2",
    "tag": "cited",
    "key": "place.side.bottom_ok_classes",
    "value": [
@@ -290,7 +285,7 @@
    "group": "side",
    "rule": "Top only: through-hole, hand-soldered, reflow-sensitive, connectors, heat-sinked parts, and parts taller than the bottom height limit",
    "applies": "double-sided boards",
-   "source": "SKILL 8.8 (HP p.42-45: heavy and tall parts on top); ALT-2SIDE (heavy parts hand / selective soldered); VSE (no tall SMD on the wave side); AD-PLACE Permitted Layers",
+   "source": "DFM-REF 8.8 (HP p.42-45: heavy and tall parts on top); ALT-2SIDE (heavy parts hand / selective soldered); VSE (no tall SMD on the wave side); AD-PLACE Permitted Layers",
    "tag": "cited",
    "key": "place.side.top_only",
    "value": [
@@ -307,7 +302,7 @@
    "group": "side",
    "rule": "Bottom-side part height limit (parts hang through the second reflow; probe / fixture clearance)",
    "applies": "bottom-side parts",
-   "source": "derived from SKILL 10.6 (test-point shadow L = 0.29 H + 0.7 mm) and DFT p.11; no source states a bottom reflow height",
+   "source": "derived from DFM-REF 10.6 (test-point shadow L = 0.29 H + 0.7 mm) and DFT p.11; no source states a bottom reflow height",
    "tag": "unsourced",
    "key": "place.side.bottom_max_h",
    "value": 4.0,
@@ -344,7 +339,7 @@
    "group": "side",
    "rule": "Never a BGA directly opposite another BGA; no leadless parts (BGA / QFN / LGA) mirrored top and bottom at the same XY (X-ray, rework, reliability)",
    "applies": "double-sided boards",
-   "source": "SKILL 10.2 (DFA p.27); SPRABB3 17 p.13; SPRAAV1 12 p.9",
+   "source": "DFM-REF 10.2 (DFA p.27); SPRABB3 17 p.13; SPRAAV1 12 p.9",
    "tag": "cited",
    "check": "side_mirror"
   },
@@ -371,7 +366,7 @@
    "group": "side",
    "rule": "Under a top-side heat-sinked or hot part: no bottom parts inside its courtyard unless declared (heat sink back-plate / clip, hot spot)",
    "applies": "bottom parts under heat-sinked / hot top parts",
-   "source": "SKILL 8.8; HP p.53-56 (heatsink mounting); IPC-7095E 6.7.5 (title only)",
+   "source": "DFM-REF 8.8; HP p.53-56 (heatsink mounting); IPC-7095E 6.7.5 (title only)",
    "tag": "cited",
    "check": "side_under"
   },
@@ -389,8 +384,8 @@
    "group": "space",
    "rule": "Courtyards never overlap on the same side",
    "applies": "all parts",
-   "source": "SKILL 10.1 (DFA p.19-20, p.30); IPC-7351B 3.4.1 (title); AD-PLACE Component Clearance",
-   "tag": "owner",
+   "source": "DFM-REF 10.1 (DFA p.19-20, p.30); IPC-7351B 3.4.1 (title); AD-PLACE Component Clearance",
+   "tag": "default",
    "key": "place.space.courtyard_overlap",
    "value": 0.0,
    "unit": "mm",
@@ -401,8 +396,8 @@
    "group": "space",
    "rule": "Courtyard excess around the part: 0.25 mm (0.15 below 0603); connectors, crystals, cans 0.5 mm + mating space; BGA 1.0 mm",
    "applies": "part spacing (courtyard to courtyard when the library courtyard is tighter)",
-   "source": "SKILL 10.1 (DFA p.30, p.47); PCBSYNC and PCBLIB (IPC-7351B nominal 0.25, least 0.10, most 0.50)",
-   "tag": "owner",
+   "source": "DFM-REF 10.1 (DFA p.30, p.47); PCBSYNC and PCBLIB (IPC-7351B nominal 0.25, least 0.10, most 0.50)",
+   "tag": "default",
    "key": "place.space.courtyard",
    "value": {
     "default": 0.25,
@@ -411,7 +406,7 @@
     "bga": 1.0
    },
    "unit": "mm",
-   "conflict": "IPC-7351B density levels A 0.50 / B 0.25 / C 0.10 (secondary); BGA 1.0 only secondary. Resolved: owner values = level B.",
+   "conflict": "IPC-7351B density levels A 0.50 / B 0.25 / C 0.10 (secondary); BGA 1.0 only secondary. Resolved: default values match IPC-7351B level B.",
    "check": "space_excess"
   },
   {
@@ -419,8 +414,8 @@
    "group": "space",
    "rule": "Chip-to-chip minimum spacing (DFA p.48-49 table, pad end to pad end, side by side): 0402-0402 0.30 / 0.46 / 0.25 mm (A / B / C); larger parts per the table",
    "applies": "chip pairs on one side (A column, larger part decides)",
-   "source": "SKILL 10.1, dfa_dft 3.4 (DFA p.48-49)",
-   "tag": "owner",
+   "source": "DFM-REF 10.1, dfa_dft 3.4 (DFA p.48-49)",
+   "tag": "default",
    "key": "place.space.chip_a",
    "value": {
     "0201": 0.25,
@@ -445,7 +440,7 @@
     "height_factor": 1.0
    },
    "unit": "mm",
-   "conflict": "Conflicts with dense 0402 packing (DFA 0.30) and the owner's 0.25 courtyards. Resolved: WARN only (rework access), the owner's courtyard rule is the FAIL.",
+   "conflict": "Conflicts with dense 0402 packing (DFA 0.30) and 0.25 mm courtyards. Resolved: WARN only (rework access); the courtyard rule is FAIL.",
    "check": "space_rework"
   },
   {
@@ -453,7 +448,7 @@
    "group": "space",
    "rule": "PTH component hole to hole >= 0.45 mm (JLC pad hole-to-hole); vias 0.25",
    "applies": "component PTH holes",
-   "source": "JLC-CAP Drilling (pad hole-to-hole 0.45, via 0.20); SKILL 2 (0.25)",
+   "source": "JLC-CAP Drilling (pad hole-to-hole 0.45, via 0.20); DFM-REF 2 (0.25)",
    "tag": "cited",
    "key": "place.space.pth_h2h",
    "value": 0.45,
@@ -465,8 +460,8 @@
    "group": "space",
    "rule": "SMT pad edge to hole wall >= 0.20 mm; pad edge to annular ring >= 0.18; hand soldering 1.27-2.54 mm",
    "applies": "SMD pads near THT / NPTH holes",
-   "source": "SKILL 10.3 (DFA p.30, p.50); ALT-DFA Part-to-hole spacing",
-   "tag": "owner",
+   "source": "DFM-REF 10.3 (DFA p.30, p.50); ALT-DFA Part-to-hole spacing",
+   "tag": "default",
    "key": "place.space.pad_hole",
    "value": {
     "hole": 0.2,
@@ -492,7 +487,7 @@
    "group": "space",
    "rule": "Small parts not right beside large ones in the hot-gas shadow; tall parts not in front of short ones",
    "applies": "placement review (INFO)",
-   "source": "SKILL dfa_dft 3.8 (DFA p.45), 9.1 (DFT p.6)",
+   "source": "DFM-REF dfa_dft 3.8 (DFA p.45), 9.1 (DFT p.6)",
    "tag": "cited"
   },
   {
@@ -500,7 +495,7 @@
    "group": "space",
    "rule": "BGA rework clearance ~2 mm; ICT hold-down 5.08 mm around BGAs and between adjacent BGAs",
    "applies": "BGAs (INFO; ICT only if a fixture is planned)",
-   "source": "SKILL dfa_dft 10.5 (DFT p.22); IPC-7095E 6.1.2 (title only; ~2 mm secondary)",
+   "source": "DFM-REF dfa_dft 10.5 (DFT p.22); IPC-7095E 6.1.2 (title only; ~2 mm secondary)",
    "tag": "cited",
    "key": "place.space.bga_rework",
    "value": {
@@ -513,10 +508,10 @@
   {
    "id": "PL-EDGE-1",
    "group": "edge",
-   "rule": "Part to board edge: large parts 3.18 mm, small parts 0.64 mm, hand-fitted parts 0.25 mm; more on the secondary side; less only with rails (owner: rails only when ordering JLC PCBA)",
+   "rule": "Part to board edge: large parts 3.18 mm, small parts 0.64 mm, hand-fitted parts 0.25 mm; more on the secondary side; less only with rails (rails optional unless required by assembly house)",
    "applies": "courtyard to outline",
-   "source": "SKILL 10.3 (DFA p.29-30, p.50); ALT-DFA Part-to-edge spacing; OWNER 0.6",
-   "tag": "owner",
+   "source": "DFM-REF 10.3 (DFA p.29-30, p.50); ALT-DFA Part-to-edge spacing; DEFAULT",
+   "tag": "default",
    "key": "place.edge.part",
    "value": {
     "large": 3.18,
@@ -536,7 +531,7 @@
    "key": "place.edge.jlc_body",
    "value": 2.5,
    "unit": "mm",
-   "conflict": "PCBWay: rails if copper < 3.5 mm from the edge (PCBW-REMIND 3). Owner: rails only for JLC PCBA. Resolved: WARN when no rails are declared.",
+   "conflict": "PCBWay: rails if copper < 3.5 mm from the edge (PCBW-REMIND 3). Default policy: rails required only for JLC PCBA. Resolved: WARN when no rails are declared.",
    "check": "edge"
   },
   {
@@ -558,8 +553,8 @@
    "group": "edge",
    "rule": "Edge-launch and panel connectors that overhang the edge are exempt (by design)",
    "applies": "connectors whose courtyard crosses the outline",
-   "source": "SKILL 2 (edge-launch exception)",
-   "tag": "owner",
+   "source": "DFM-REF 2 (edge-launch exception)",
+   "tag": "default",
    "check": "edge"
   },
   {
@@ -567,8 +562,8 @@
    "group": "fid",
    "rule": "Three global fiducials per populated side, near the edges, non-collinear and not symmetric (2 minimum)",
    "applies": "every populated side of an assembled board",
-   "source": "SKILL 10.4 (DFA p.51; FAN p.56-57; DFT p.16); JLC-FID; PCBW-PANEL fiducials 1-10; SPRU811 p.36",
-   "tag": "owner",
+   "source": "DFM-REF 10.4 (DFA p.51; FAN p.56-57; DFT p.16); JLC-FID; PCBW-PANEL fiducials 1-10; SPRU811 p.36",
+   "tag": "default",
    "key": "place.fid.global",
    "value": 3,
    "check": "fid"
@@ -578,15 +573,15 @@
    "group": "fid",
    "rule": "Fiducial: 1.0 mm bare copper dot, copper / mask keep-out 3 mm, no silk",
    "applies": "fiducials",
-   "source": "SKILL 10.4 (DFA p.51); JLC-FID (mask opening >= 2x dot); PCBW-PANEL (clear radius >= 2R, 3R better)",
-   "tag": "owner",
+   "source": "DFM-REF 10.4 (DFA p.51); JLC-FID (mask opening >= 2x dot); PCBW-PANEL (clear radius >= 2R, 3R better)",
+   "tag": "default",
    "key": "place.fid.geom",
    "value": {
     "dot": 1.0,
     "keepout": 3.0
    },
    "unit": "mm",
-   "conflict": "FAN p.56 says 2 mm keep-out, DFA 3 mm; JLC 2x dot. Resolved: owner 3 mm.",
+   "conflict": "FAN p.56 says 2 mm keep-out, DFA 3 mm; JLC 2x dot. Resolved: default 3 mm.",
    "check": "fid"
   },
   {
@@ -602,20 +597,20 @@
     "pcbway": 5.0
    },
    "unit": "mm",
-   "conflict": "Not in the owner list. Added as WARN; on a railed panel the rail fiducials govern.",
+   "conflict": "Not in the default rule set. Added as WARN; on a railed panel the rail fiducials govern.",
    "check": "fid"
   },
   {
    "id": "PL-FID-4",
    "group": "fid",
-   "rule": "Two local fiducials, diagonally across each fine-pitch part (pitch < 0.5 mm owner; <= 0.5 mm JLC / PCBWay)",
+   "rule": "Two local fiducials, diagonally across each fine-pitch part (pitch < 0.5 mm default; <= 0.5 mm JLC / PCBWay)",
    "applies": "fine-pitch parts",
-   "source": "SKILL 10.4 (DFA p.51); JLC-FID",
-   "tag": "owner",
+   "source": "DFM-REF 10.4 (DFA p.51); JLC-FID",
+   "tag": "default",
    "key": "place.fid.local_pitch",
    "value": 0.5,
    "unit": "mm",
-   "conflict": "JLC / PCBWay include exactly 0.5 mm. Resolved: owner (< 0.5) is FAIL, = 0.5 is INFO.",
+   "conflict": "JLC / PCBWay include exactly 0.5 mm. Resolved: < 0.5 mm is FAIL, = 0.5 mm is INFO.",
    "check": "fid"
   },
   {
@@ -635,8 +630,8 @@
    "group": "tool",
    "rule": "Tooling holes (only when a test fixture is planned): 2 NPTH 2.7 mm +- 0.05 on the long diagonal, 3 mm keep-out; JLC high-precision routing wants 3 holes >= 1.5 mm; PCBWay ~2 mm",
    "applies": "fixture-tested boards (INFO)",
-   "source": "SKILL 10.7 (DFT p.18); JLC-CAP Outline 4; PCBW-PANEL Tooling holes",
-   "tag": "owner",
+   "source": "DFM-REF 10.7 (DFT p.18); JLC-CAP Outline 4; PCBW-PANEL Tooling holes",
+   "tag": "default",
    "key": "place.tool.holes",
    "value": {
     "d": 2.7,
@@ -650,8 +645,8 @@
    "group": "orient",
    "rule": "One orientation per row of like parts; polarised parts all one way; at most two orientations per part family per side",
    "applies": "like parts (same footprint) on one side",
-   "source": "SKILL 10.2 (DFA p.27-28); ALT-DFA Component orientation; SPRU811 p.37",
-   "tag": "owner",
+   "source": "DFM-REF 10.2 (DFA p.27-28); ALT-DFA Component orientation; SPRU811 p.37",
+   "tag": "default",
    "key": "place.orient.max_per_family",
    "value": 2,
    "check": "orient"
@@ -661,8 +656,8 @@
    "group": "orient",
    "rule": "Rotations in 90 degree steps only (pick-and-place, AOI, silk)",
    "applies": "all parts",
-   "source": "SKILL 9.7 (refdes 0 / 90); DFA p.36 (conveyor alignment)",
-   "tag": "owner",
+   "source": "DFM-REF 9.7 (refdes 0 / 90); DFA p.36 (conveyor alignment)",
+   "tag": "default",
    "key": "place.orient.step",
    "value": 90.0,
    "unit": "deg",
@@ -673,7 +668,7 @@
    "group": "orient",
    "rule": "Wave-soldered side: two-terminal SMDs with the body axis perpendicular to the board travel, multi-pin SMT ICs parallel, no small parts in the shadow of large ones",
    "applies": "only when a wave side is declared",
-   "source": "VSE; SKILL dfa_dft 2.5 (DFA p.10, p.25)",
+   "source": "VSE; DFM-REF dfa_dft 2.5 (DFA p.10, p.25)",
    "tag": "cited",
    "check": "orient"
   },
@@ -682,7 +677,7 @@
    "group": "orient",
    "rule": "Orient parts along the conveyor; keep BGA / large QFN / QFP off the board centre (bow and twist)",
    "applies": "large leadless parts (INFO)",
-   "source": "SKILL dfa_dft 4.2-4.3 (DFA p.27, p.36)",
+   "source": "DFM-REF dfa_dft 4.2-4.3 (DFA p.27, p.36)",
    "tag": "cited",
    "check": "orient"
   },
@@ -691,7 +686,7 @@
    "group": "decap",
    "rule": "Each IC power pin gets its smallest decoupling cap nearest, millimetres away (not centimetres): cap pad to pin <= 3 mm FAIL beyond 6 mm",
    "applies": "caps between an IC power pin net and GND",
-   "source": "SKILL 8.6 (KC p.71-72; SI p.30); emi 27 (EMI p.54); ALT-DECAP (directly at the pin pair); SPRABB3 11 p.9 (as close as possible to the ball)",
+   "source": "DFM-REF 8.6 (KC p.71-72; SI p.30); emi 27 (EMI p.54); ALT-DECAP (directly at the pin pair); SPRABB3 11 p.9 (as close as possible to the ball)",
    "tag": "cited",
    "key": "place.decap.dist",
    "value": {
@@ -707,8 +702,8 @@
    "group": "decap",
    "rule": "Smallest value nearest the pin, larger values farther out (concentric rings)",
    "applies": "pins with several caps",
-   "source": "SKILL 8.6 (KC p.71-72); UG483 p.36; SKILL conflict table (RF p.30 wording resolved: smallest at the pin)",
-   "tag": "owner",
+   "source": "DFM-REF 8.6 (KC p.71-72); UG483 p.36; DFM-REF (RF p.30 wording resolved: smallest at the pin)",
+   "tag": "default",
    "check": "decap"
   },
   {
@@ -716,8 +711,8 @@
    "group": "decap",
    "rule": "The cap sits between its GND via and the IC pin; the via at the cap pad, own via per cap (fanout FO-PAS-1 / FO-PAS-2)",
    "applies": "decoupling caps (fanout places the via)",
-   "source": "SKILL 8.6; emi 27 (EMI p.54 figure); UG483 p.24, p.30",
-   "tag": "owner"
+   "source": "DFM-REF 8.6; emi 27 (EMI p.54 figure); UG483 p.24, p.30",
+   "tag": "default"
   },
   {
    "id": "PL-DECAP-4",
@@ -733,7 +728,7 @@
    "group": "therm",
    "rule": "Spread power parts (no clusters); temperature-sensitive parts away from heat",
    "applies": "parts with power (physics sidecar) and sensitive parts",
-   "source": "SKILL power_conn 5.8 (HP p.44, p.56, p.84); SKILL T5",
+   "source": "DFM-REF power_conn 5.8 (HP p.44, p.56, p.84); DFM-REF T5",
    "tag": "cited",
    "check": "therm"
   },
@@ -742,7 +737,7 @@
    "group": "therm",
    "rule": "Mutual heating: the hot neighbours together must add less than half the part's own temperature rise; a sensitive part must see < 10 C from any hot part. Rise from a plate model: dT(r) = P / (2 pi k t) K0(r / lambda), lambda = sqrt(k t / h), copper of the stack-up, h = 2 x 12 W/m2K",
    "applies": "parts >= place.therm.hot_w (WARN)",
-   "source": "derived (fin / plate spreading solution; no guide gives a distance, only \"spread power parts\", SKILL power_conn 5.8 HP p.44, p.56); thresholds unsourced",
+   "source": "derived (fin / plate spreading solution; no guide gives a distance, only \"spread power parts\", DFM-REF power_conn 5.8 HP p.44, p.56); thresholds unsourced",
    "tag": "unsourced",
    "key": "place.therm.mutual",
    "value": {
@@ -776,7 +771,7 @@
    "group": "group",
    "rule": "Floorplan by function, signal flow one way; place the largest BGA / main IC first and build around it",
    "applies": "placer order, checker INFO",
-   "source": "SKILL 6.1 (HS p.77-80, p.85); ALT-BGA design (G1)",
+   "source": "DFM-REF 6.1 (HS p.77-80, p.85); ALT-BGA design (G1)",
    "tag": "cited",
    "check": "group"
   },
@@ -785,7 +780,7 @@
    "group": "group",
    "rule": "Support parts (passives sharing a non-plane net with exactly one IC) within this distance of that IC's courtyard",
    "applies": "resistors, caps, ferrites tied to one IC (WARN)",
-   "source": "SKILL 6.1 (HS p.77-80); DFA p.25 (bypass caps close)",
+   "source": "DFM-REF 6.1 (HS p.77-80); DFA p.25 (bypass caps close)",
    "tag": "unsourced",
    "key": "place.group.support_dist",
    "value": 5.0,
@@ -797,7 +792,7 @@
    "group": "group",
    "rule": "Devices that talk through a connector within 20 mm of it; no unrelated traces between them; surge / ESD parts at the connector",
    "applies": "interface ICs and their connector",
-   "source": "SKILL 6.8 (CON p.23-24; HS p.84)",
+   "source": "DFM-REF 6.8 (CON p.23-24; HS p.84)",
    "tag": "cited",
    "key": "place.group.connector_dist",
    "value": 20.0,
@@ -809,7 +804,7 @@
    "group": "group",
    "rule": "Signal flow: groups listed in the sidecar flow order appear in that order along the flow axis",
    "applies": "boards with a declared flow",
-   "source": "SKILL 6.1 (HS p.77-80, p.85)",
+   "source": "DFM-REF 6.1 (HS p.77-80, p.85)",
    "tag": "cited",
    "check": "group"
   },
@@ -818,7 +813,7 @@
    "group": "keep",
    "rule": "No part inside a rule area that forbids footprints; no part in a declared height zone above its limit (e.g. under a module, under a heat sink)",
    "applies": "rule areas, sidecar zones",
-   "source": "AD-PLACE Room Definition (Outside) and Height; SKILL 12 (KiCad rule areas)",
+   "source": "AD-PLACE Room Definition (Outside) and Height; DFM-REF 12 (KiCad rule areas)",
    "tag": "cited",
    "check": "keep"
   },
@@ -854,8 +849,8 @@
    "group": "keep",
    "rule": "Mounting holes: no parts within the screw head / washer keep-out (head diameter + 0.75 mm, IPC-2221B uncoated hardware)",
    "applies": "mounting holes",
-   "source": "SKILL 2 (IPC-2221B hardware clearance), owner carrier note",
-   "tag": "owner",
+   "source": "DFM-REF 2 (IPC-2221B hardware clearance); DEFAULT",
+   "tag": "default",
    "unit": "mm",
    "check": "keep"
   },
@@ -864,7 +859,7 @@
    "group": "keep",
    "rule": "Printed antennas: no copper or metal parts in the near-field keep-out on any layer",
    "applies": "antenna keep-outs",
-   "source": "RFSKILL 10 (SCRF p.5, p.34)",
+   "source": "RF-REF 10 (RF layout p.5, p.34)",
    "tag": "cited",
    "check": "keep"
   },

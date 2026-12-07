@@ -425,7 +425,7 @@ class Fanout:
         need = self.vsmd(floor)
         own = self.R.v('fanout.clear.via_own_smd')
         if self._cur_kind == 'bga' and 'bga_via_land' in self.prof:
-            own = min(own, self.prof['bga_via_land'])     # opt-in BGA profiles (owner-approved; vias reported for fill)
+            own = min(own, self.prof['bga_via_land'])     # opt-in BGA profiles (vias reported for fill)
         x, y = pos
         seen = set()
         for i in range(int(x) - 2, int(x) + 3):
@@ -445,7 +445,7 @@ class Fanout:
 
     def vsmd(self, floor):
         """Via pad to other-net SMD pad: rule fanout.clear.via_smd, or the profile's BGA-land value inside a BGA field
-        (profiles that carry `bga_via_land` need the owner's approval: they relax the owner's 0.25 / 0.18)."""
+        (opt-in profiles that carry `bga_via_land` relax the default 0.25 / 0.18 clearance)."""
         if self._cur_kind == 'bga' and 'bga_via_land' in self.prof:
             return self.prof['bga_via_land']
         need = self.R.v('fanout.clear.via_smd')

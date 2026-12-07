@@ -3,17 +3,17 @@
  "area": "fanout",
  "version": 1,
  "sources": {
-  "OWNER": {
-   "title": "Project standing design decisions (default fab and assembly rules)",
+  "DEFAULT": {
+   "title": "Project default fab and assembly design policy",
    "file": "",
    "url": ""
   },
-  "SKILL": {
-   "title": "Distilled Sierra Circuits PCB design guides (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI)",
+  "DFM-REF": {
+   "title": "Standard PCB design and DFM/DFA/SI/EMI reference guidelines (CT, DFA, DFM, VIA, HP, KC, HS, SI, TS, EMI)",
    "file": "",
    "url": ""
   },
-  "RFSKILL": {
+  "RF-REF": {
    "title": "RF PCB layout reference guidelines",
    "file": "",
    "url": ""
@@ -44,7 +44,7 @@
    "url": "https://resources.altium.com/p/best-design-practices-double-sided-pcb-soldering-smd-parts"
   },
   "ALT-DFA": {
-   "title": "Altium / Sierra, DFA Guidelines for an Efficient PCB Design",
+   "title": "Altium, DFA Guidelines for an Efficient PCB Design",
    "file": "refs/altium_res_dfa-guidelines-efficient-pcb-design.html",
    "url": "https://resources.altium.com/p/dfa-guidelines-efficient-pcb-design"
   },
@@ -168,11 +168,6 @@
    "file": "refs/wurth_wedirekt_basic_design_guide_0325_en.pdf",
    "url": "https://www.wedirekt.com/web/cms/content/_files//pdf1/basic_design-guide_110325_en_web.pdf"
   },
-  "SC-BLOG": {
-   "title": "Sierra Circuits blog, How to breakout a .5mm BGA",
-   "file": "refs/sierra_blog_how_to_breakout_a_5mm_bga.html",
-   "url": "https://www.protoexpress.com/blog/how-to-breakout-a-5mm-bga/"
-  },
   "VSE": {
    "title": "VSE, Wave Soldering Placement Guidelines (assembler)",
    "file": "refs/misc_vse_wave_soldering_placement.html",
@@ -265,8 +260,8 @@
    "group": "fab",
    "rule": "Default fab profile: JLC 4-layer JLC04161H-7628, IPC Class 2, through vias 0.3 / 0.6 only, no via-in-pad",
    "applies": "always unless --fab",
-   "source": "OWNER 0.1-0.2; SKILL 5.1",
-   "tag": "owner",
+   "source": "DEFAULT; DFM-REF 5.1",
+   "tag": "default",
    "key": "fanout.fab.default",
    "value": "jlc_std"
   },
@@ -275,14 +270,14 @@
    "group": "via",
    "rule": "Standard through via 0.3 mm drill / 0.6 mm pad (ring 0.15) on every board",
    "applies": "every fanout via in profile jlc_std",
-   "source": "SKILL 5.1 (VIA p.31-32, HDI p.12); OWNER 24 Oct",
-   "tag": "owner",
+   "source": "DEFAULT; DFM-REF 5.1 (VIA p.31-32, HDI p.12)",
+   "tag": "default",
    "value": {
     "drill": 0.3,
     "pad": 0.6
    },
    "unit": "mm",
-   "conflict": "Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default (owner); smaller BGA vias only in opt-in profile jlc_bga (owner approved 2026-10-25)."
+   "conflict": "Every BGA vendor uses smaller BGA vias: 0.25/0.48 at 1.0 and 0.8 mm (UG1099 Table 2 p.13), 0.25/0.485 at 0.8 (AN10778 Table 3 p.9), 0.2/0.425 at 0.65 (AN10778 Table 4 p.10); Altium max dog-bone via pad at 0.8 mm is 0.53 (ALT-MATCH Example 1). Resolved: 0.3/0.6 stays the default; smaller BGA vias are enabled in opt-in profile jlc_bga."
   },
   {
    "id": "FO-VIA-2",
@@ -314,10 +309,10 @@
    "group": "via",
    "rule": "Via-in-pad only as IPC-4761 Type VII (filled, Cu-capped, planarised); otherwise dog-bone; never an open via in an SMD pad",
    "applies": "every via inside an SMD pad except thermal pads",
-   "source": "SKILL 5.5 (VIA p.15-17; DFM p.29-30, p.65); IPC-4761 TOC 5.7 p.9; SPRAAV1 16 p.12",
-   "tag": "owner",
+   "source": "DFM-REF 5.5 (VIA p.15-17; DFM p.29-30, p.65); IPC-4761 TOC 5.7 p.9; SPRAAV1 16 p.12",
+   "tag": "default",
    "value": "VII",
-   "conflict": "ALT-BGA p.3 says via-in-pad should always be preferred for density and inductance despite the cost; owner: dog-bone unless Type VII is ordered. Resolved: owner (profile jlc_std has no via-in-pad; jlc_vip enables it)."
+   "conflict": "ALT-BGA p.3 says via-in-pad should always be preferred for density and inductance despite the cost; default policy: dog-bone unless Type VII is ordered (profile jlc_std has no via-in-pad; jlc_vip enables it)."
   },
   {
    "id": "FO-VIA-5",
@@ -331,10 +326,10 @@
   {
    "id": "FO-VIA-6",
    "group": "via",
-   "rule": "Thermal-pad vias need not be filled (the owner's Type VII exception); tent from the top with mask 0.1 larger than the hole, or plug",
+   "rule": "Thermal-pad vias need not be filled (standard Type VII exception); tent from the top with mask 0.1 larger than the hole, or plug",
    "applies": "exposed-pad thermal arrays",
-   "source": "SKILL 5.5 (VIA p.15-17); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
-   "tag": "owner"
+   "source": "DFM-REF 5.5 (VIA p.15-17); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
+   "tag": "default"
   },
   {
    "id": "FO-VIA-7",
@@ -346,7 +341,7 @@
    "key": "fanout.cover.plug_to_opening",
    "value": 0.35,
    "unit": "mm",
-   "conflict": "Dog-bones at 0.8-1.0 mm pitch sit 0.13-0.28 mm from the lands; owner tents every via (SKILL 5.5). Resolved: the fanout report lists dog-bone vias closer than this so the fab note can call them filled (VII) or let JLC expand the mask; the geometry rule stays FO-CLR-1."
+   "conflict": "Dog-bones at 0.8-1.0 mm pitch sit 0.13-0.28 mm from the lands; default policy tents every via (DFM-REF 5.5). Resolved: the fanout report lists dog-bone vias closer than this so the fab note can call them filled (VII) or let JLC expand the mask; the geometry rule stays FO-CLR-1."
   },
   {
    "id": "FO-VIA-8",
@@ -357,42 +352,42 @@
    "tag": "cited",
    "value": 0.5,
    "unit": "mm",
-   "conflict": "SKILL conflict table: \"dog-bone pitch >= 0.5 mm\" (HDI p.57-58). Vendors: a through-via dog-bone at 0.5 mm is impossible (AN10778, Altium, AdvancedPCB). Resolved by geometry: the generator only places what passes every clearance, so at 0.5 mm it reports failure unless via-in-pad (jlc_vip) is allowed."
+   "conflict": "DFM-REF note: \"dog-bone pitch >= 0.5 mm\" (HDI p.57-58). Vendors: a through-via dog-bone at 0.5 mm is impossible (AN10778, Altium, AdvancedPCB). Resolved by geometry: the generator only places what passes every clearance, so at 0.5 mm it reports failure unless via-in-pad (jlc_vip) is allowed."
   },
   {
    "id": "FO-CLR-1",
    "group": "clearance",
    "rule": "Via pad to other-net SMD pad: 0.25 mm, 0.18 mm floor at fine pitch (logged as floor)",
    "applies": "every fanout via (jlc_std, jlc_vip)",
-   "source": "SKILL 2 table (CT p.23; DFA p.30; HDI p.72); ALT-DFA Part-to-hole spacing (7 mil)",
-   "tag": "owner",
+   "source": "DFM-REF 2 table (CT p.23; DFA p.30; HDI p.72); ALT-DFA Part-to-hole spacing (7 mil)",
+   "tag": "default",
    "key": "fanout.clear.via_smd",
    "value": {
     "use": 0.25,
     "floor": 0.18
    },
    "unit": "mm",
-   "conflict": "JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: owner value by default; opt-in profile jlc_bga uses 0.10 inside BGA fields (owner approved 2026-10-25)."
+   "conflict": "JLC 4-layer BGA: via copper to BGA pad 0.10 (JLC-BGA table G); UG1099 0.8 mm geometry gives ~0.13. With 0.25/0.18 no dog-bone fits at 0.8 mm. Resolved: default 0.25/0.18 in jlc_std; opt-in profile jlc_bga uses 0.10 inside BGA fields."
   },
   {
    "id": "FO-CLR-2",
    "group": "clearance",
    "rule": "Via copper to every SMD pad's copper, its own net included (dog-bone stringer, decoupling and router vias): >= 0.25 mm, so a solder-mask web survives between the pad's mask opening and the tented via (else the tent breaks at the opening and the joint wicks down the barrel)",
    "applies": "every via that is not a deliberate via-in-pad (Type VII, thermal vias in an exposed pad); router (model via maps), fanout, post-route vias (physroute), sign-off 'via-to-pad wicking'",
-   "source": "SPRABB3 20.4 p.17; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66); owner review 25 Oct 2026",
+   "source": "SPRABB3 20.4 p.17; DFM-REF 9.6 (CT p.17-20, DFM p.60-66)",
    "tag": "derived",
    "key": "fanout.clear.via_own_smd",
    "value": 0.25,
    "unit": "mm",
-   "conflict": "SPRABB3 asks >= 0.127 mm (a dam across the stringer; below 0.076 no tent). With the owner's mask expansion 0.05 mm per side, a dam >= 0.10 mm and registration +/- 0.05 mm the via edge needs 0.05 + 0.10 + 0.05 = 0.20 mm from the pad edge; 0.25 keeps 0.05 margin (owner review 25 Oct 2026: a via at 0.01-0.03 mm from its pad 'will suck in solder'). UG483 p.24 butts vias against cap pads: rejected (owner never leaves an open via at a pad, SKILL 5.5). Inside BGA fields the opt-in profiles' bga_via_land applies instead (vias there are reported for fill, FO-VIA-7)."
+   "conflict": "SPRABB3 asks >= 0.127 mm (a dam across the stringer; below 0.076 no tent). With 0.05 mm mask expansion per side, a >= 0.10 mm solder-mask dam, and +/- 0.05 mm registration, the via edge needs 0.20 mm from the pad edge; 0.25 mm provides 0.05 mm margin to prevent solder wicking down the via barrel. UG483 p.24 butts vias against cap pads, which is avoided under tented-via rules (DFM-REF 5.5). Inside BGA fields the opt-in profiles' bga_via_land applies instead (vias there are reported for fill, FO-VIA-7)."
   },
   {
    "id": "FO-CLR-3",
    "group": "clearance",
    "rule": "Copper to copper inside the fanout: the problem's clearance matrices (netclass / .kicad_dru), 0.15 default, 0.127 floor only at fine-pitch necks",
    "applies": "all fanout copper",
-   "source": "SKILL 2 (CT p.7, p.15; DFM p.51; TS p.6)",
-   "tag": "owner",
+   "source": "DFM-REF 2 (CT p.7, p.15; DFM p.51; TS p.6)",
+   "tag": "default",
    "unit": "mm"
   },
   {
@@ -400,8 +395,8 @@
    "group": "clearance",
    "rule": "Hole to hole 0.25 (0.20 floor); hole to other-net copper 0.25; via hole to track 0.20 (JLC)",
    "applies": "every fanout via (problem rules hole_to_hole / hole_clearance)",
-   "source": "SKILL 2 (DFM p.79; CT p.21-22); JLC-CAP Drilling",
-   "tag": "owner",
+   "source": "DFM-REF 2 (DFM p.79; CT p.21-22); JLC-CAP Drilling",
+   "tag": "default",
    "unit": "mm",
    "conflict": "JLC: via hole-to-hole 0.20 but PTH (component) hole-to-hole 0.45. Resolved: the board rule (0.25) for vias; the placement checker applies 0.45 between component PTH holes."
   },
@@ -410,12 +405,12 @@
    "group": "neck",
    "rule": "Escape neck width = max(board minimum track width, 0.127 mm)",
    "applies": "fanout necks / dog-bone stringers",
-   "source": "SKILL 2 table and 9.3 (CT p.7, p.15)",
-   "tag": "owner",
+   "source": "DFM-REF 2 table and 9.3 (CT p.7, p.15)",
+   "tag": "default",
    "key": "fanout.neck.width",
    "value": 0.127,
    "unit": "mm",
-   "conflict": "JLC accepts 3 mil (0.076) in BGA fan-outs, 0.09 preferred (JLC-CAP BGA; JLC-BGA); vendors use 0.08-0.10 between balls at 0.5-0.8 mm (UG1099 Table 3 p.14; AN10778). Resolved: owner floor 0.127; consequence: no trace between 0.5 mm balls (FO-BGA-4)."
+   "conflict": "JLC accepts 3 mil (0.076) in BGA fan-outs, 0.09 preferred (JLC-CAP BGA; JLC-BGA); vendors use 0.08-0.10 between balls at 0.5-0.8 mm (UG1099 Table 3 p.14; AN10778). Resolved: default floor 0.127 mm; consequence: no trace between 0.5 mm balls (FO-BGA-4)."
   },
   {
    "id": "FO-NECK-2",
@@ -497,8 +492,8 @@
    "group": "bga",
    "rule": "Channel space for the BGA estimate = the board copper clearance",
    "applies": "surface rings / layer estimate",
-   "source": "SKILL 2 table",
-   "tag": "owner",
+   "source": "DFM-REF 2 table",
+   "tag": "default",
    "key": "fanout.bga.trace_space",
    "value": 0.15,
    "unit": "mm"
@@ -559,7 +554,7 @@
    "group": "qfn",
    "rule": "Exposed-pad thermal vias 0.3 mm drill at ~1.0 mm pitch (NXP: 1.2 grid, 0.30-0.33), landing on plane copper",
    "applies": "exposed pads of plane nets",
-   "source": "SKILL 5.4 (VIA p.25-29; HP p.50-52); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
+   "source": "DFM-REF 5.4 (VIA p.25-29; HP p.50-52); SLUA271 3.4.1 p.7; AN1902 4.2.2.3 p.16",
    "tag": "cited",
    "key": "fanout.ep.thermal_via",
    "value": {
@@ -720,8 +715,8 @@
    "group": "passive",
    "rule": "Every plane pin and every decoupling-cap pad gets its own via, never shared",
    "applies": "plane pins, decoupling caps",
-   "source": "SKILL 8.6 (KC p.71-72; SI p.30); UG483 p.30",
-   "tag": "owner",
+   "source": "DFM-REF 8.6 (KC p.71-72; SI p.30); UG483 p.30",
+   "tag": "default",
    "key": "fanout.plane.own_via",
    "value": true,
    "conflict": "TI SPRABB3 11 p.9 lets one cap serve up to 3 balls; that is a cap count, not via sharing. No conflict on vias."
@@ -731,14 +726,14 @@
    "group": "passive",
    "rule": "Passive via side: outboard (the cap sits between the IC pin and its via), then beside the pad",
    "applies": "two-pad parts on plane nets",
-   "source": "SKILL 8.6 (cap between its vias and the pins); RFSKILL 6 (never a via between cap and pin)",
-   "tag": "owner",
+   "source": "DFM-REF 8.6 (cap between its vias and the pins); RF-REF 6 (never a via between cap and pin)",
+   "tag": "default",
    "key": "fanout.chip.via_side",
    "value": [
     "outboard",
     "side"
    ],
-   "conflict": "UG483 p.24 Fig 2-1: vias at the sides of the pads beat vias at the ends (lower mounting inductance). Resolved: owner order by default; the side option is the fallback and a rules override can put it first."
+   "conflict": "UG483 p.24 Fig 2-1: vias at the sides of the pads beat vias at the ends (lower mounting inductance). Resolved: outboard-first order by default; the side option is the fallback and a rules override can put it first."
   },
   {
    "id": "FO-PAS-3",
@@ -764,8 +759,8 @@
  ],
  "profiles": {
   "jlc_std": {
-   "title": "JLC 4-layer, owner defaults: 0.3/0.6 through vias, no via-in-pad",
-   "approval": "owner (standing)",
+   "title": "JLC 4-layer default: 0.3/0.6 through vias, no via-in-pad",
+   "approval": "default",
    "vias": [
     {
      "name": "std",
@@ -779,8 +774,8 @@
    }
   },
   "jlc_bga": {
-   "title": "JLC 4-layer, BGA via classes (NOT the owner default: smaller vias and 0.10 via-to-land in BGA fields)",
-   "approval": "owner approved 2026-10-25 (opt-in profile; FO-VIA-1, FO-CLR-1)",
+   "title": "JLC 4-layer BGA via classes (opt-in: smaller vias and 0.10 mm via-to-land in BGA fields)",
+   "approval": "opt-in profile (relaxes FO-VIA-1, FO-CLR-1)",
    "bga_via_land": 0.1,
    "vias": [
     {
@@ -810,7 +805,7 @@
   },
   "jlc_vip": {
    "title": "JLC 4-layer with POFV via-in-pad (IPC-4761 Type VII, paid on 4-layer)",
-   "approval": "owner approved 2026-10-25 (opt-in, paid option; FO-VIA-4/5)",
+   "approval": "opt-in profile (paid POFV option on 4 layers; FO-VIA-4/5)",
    "bga_via_land": 0.1,
    "vias": [
     {

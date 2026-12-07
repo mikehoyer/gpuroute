@@ -2,7 +2,7 @@
 
 Each rule file is {format, area, version, sources: {KEY: {title, file, url}}, rules: [...], profiles: {...}}.
 A rule: {id, group, rule (text), key (dotted parameter name the code reads, or null for a documented-only rule),
-value, unit, applies (when it applies), source (document key + page / section), tag (owner | cited | derived |
+value, unit, applies (when it applies), source (document key + page / section), tag (default | cited | derived |
 unsourced), conflict (optional: what another source says and why this value was chosen)}.
 
 The code never hard-codes a rule value: it asks `R.v('key')` and cites `R.cite('key')` in reports. A local override
@@ -82,7 +82,7 @@ def validate(R):
         for f in ('id', 'group', 'rule', 'applies', 'source', 'tag'):
             if not r.get(f):
                 bad.append(f"{r.get('id')}: missing {f}")
-        if r.get('tag') not in ('owner', 'cited', 'derived', 'unsourced'):
+        if r.get('tag') not in ('default', 'cited', 'derived', 'unsourced'):
             bad.append(f"{r.get('id')}: tag {r.get('tag')!r}")
         if r.get('key') and 'value' not in r:
             bad.append(f"{r['id']}: key without value")

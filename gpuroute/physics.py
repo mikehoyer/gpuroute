@@ -10,9 +10,9 @@ import re
 
 from . import ipc
 
-# owner's standing stack-up: JLCPCB JLC04161H-7628 (pcb-design-guides section 0.2)
+# Default 4-layer stack-up: JLCPCB JLC04161H-7628
 DEFAULT_STACKUP = dict(
-    source='default JLC04161H-7628 (owner)', board_t=1.6, plating_um=20.0,
+    source='default JLC04161H-7628', board_t=1.6, plating_um=20.0,
     layers=[dict(name='F.Cu', t_cu=0.035), dict(name='In1.Cu', t_cu=0.0152), dict(name='In2.Cu', t_cu=0.0152),
             dict(name='B.Cu', t_cu=0.035)],
     dielectrics=[dict(above='F.Cu', below='In1.Cu', h=0.2104, er=4.4),
@@ -32,7 +32,7 @@ DEFAULTS = dict(
     max_drop_pct=2.0,       # C7 (HP p.14)
     warn_drop_pct=1.0,
     ambient_c=25.0,         # T: worst-case ambient (sidecar should set the enclosure's)
-    tg_c=170.0,             # owner: high-Tg FR-4
+    tg_c=170.0,             # default: high-Tg FR-4
     tg_margin_c=25.0,       # T3: board <= Tg - 20..25 C (HP p.11, p.21-22)
     h_conv=10.0,            # W/m^2K natural convection, each side [unsourced: textbook still-air value]
     fast_rise_ns=None,      # S1: nets with rise_ns <= this count as fast (None: only kind='fast')
@@ -55,7 +55,7 @@ DEFAULTS = dict(
     min_track_floor=0.127,
     min_space=0.15,
     min_space_floor=0.127,
-    via_ring=0.15,          # M2 owner 0.3/0.6
+    via_ring=0.15,          # M2 default 0.3/0.6
     pth_ring=0.25,          # DFM 9.2 (THT ring >= 0.25)
     hole_cu=0.25, hole_cu_floor=0.20,      # M3
     hole_hole=0.25, hole_hole_floor=0.20,
@@ -74,7 +74,7 @@ CONTROLLED = ('rf', 'diff')
 
 
 def default_stackup(layer_names):
-    """The owner's default stack, mapped onto the board's copper layer names (2-layer: F/B 35 um over 1.5 mm)."""
+    """Default stack-up mapped onto the board's copper layer names (2-layer: F/B 35 um over 1.5 mm)."""
     st = copy.deepcopy(DEFAULT_STACKUP)
     if len(layer_names) == 4:
         st['layers'] = [dict(name=n, t_cu=t['t_cu']) for n, t in zip(layer_names, DEFAULT_STACKUP['layers'])]

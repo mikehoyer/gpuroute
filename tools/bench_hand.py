@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Hand-routing bench (25 Oct 2026, owner: "keep improving the GPU route algorithm until the finished product looks like
-it was made by hand routing"). Routes the regression boards with the carrier's route_pcb settings on the free GPUs
+"""Hand-routing quality benchmark. Routes the regression boards with standard carrier settings on the free GPUs
 (gpuroute/devices.py, one route per device at a time), measures every hand-routing tell and combines them into one
 penalty score (lower = more like hand routing), optionally imports the result into KiCad for DRC.
 

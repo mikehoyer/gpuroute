@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Regression fixture for the owner's 25 Oct 2026 review of the REAL carrier (tests/carrier25, see its README):
-staircases / micro-stairs in the CM4 bundle and the /+3V3_GPS staircase at U6 / C24, vias touching their own pads.
+"""Regression fixture for dense carrier board routing quality (tests/carrier25, see its README):
+staircases / micro-stairs in the CM4 bundle and the /+3V3_GPS trace at U6 / C24, plus via-to-pad wicking clearances.
 
-From the checkpoint after smoothing (what master's polish started from), run route_pcb.py's settings plus the
-25 Oct passes (repath, bus spacing, via_pad_gap) and require: complete and conflict-free; no router via closer than
-the gap to an SMD pad; staircase segments on the whole board <= 60 (master's final route of this checkpoint: 247 in
-19 staircases); tiny jogs <= 30 (master: 174); 90-degree bends <= 20 (master: 144); every /+3V3_GPS via >= the gap
-from U6 / C24; the /+3V3_GPS supply reaches U6.5 only through C24.1 (one path touches U6.5's pad: supply -> cap ->
-pin, the owner's 'L' instead of the drop to a via beside U6.5).
+From the checkpoint after smoothing, run the polish, repath, bus-spacing, and via_pad_gap passes and require:
+complete and conflict-free; no router via closer than the gap to an SMD pad; staircase segments on the whole
+board <= 60 (baseline: 247 in 19 staircases); tiny jogs <= 30 (baseline: 174); 90-degree bends <= 20 (baseline: 144);
+every /+3V3_GPS via >= the gap from U6 / C24; and the /+3V3_GPS supply reaches U6.5 only through C24.1
+(supply -> cap -> pin ordering, single clean link to U6.5).
 
-    python3 tests/test_owner_case.py [--backend hip|cpu]       (HIP ~5 min on the 7900 XTX)
+    python3 tests/test_carrier_regression.py [--backend hip|cuda|cpu]
 """
 import json
 import os
@@ -40,7 +39,7 @@ def main():
     a = ap.parse_args()
     backend = detect_backend() if a.backend == 'auto' else a.backend
     fx = os.path.join(HERE, 'carrier25')
-    out = tempfile.mkdtemp(prefix='gpuroute-owner-')
+    out = tempfile.mkdtemp(prefix='gpuroute-carrier25-')
     try:
         sol_p = os.path.join(out, 'solution.json')
         cmd = [sys.executable, '-m', 'gpuroute.route', os.path.join(fx, 'problem.json'), sol_p, '--backend', backend,
@@ -88,7 +87,7 @@ def main():
             print(('PASS ' if ok else 'FAIL ') + name)
         print(f"({st['segments']} segments, {st['vias']} vias, {st['length_mm']} mm)")
         ok = all(c[1] for c in checks)
-        print('test_owner_case:', 'PASS' if ok else 'FAIL')
+        print('test_carrier_regression:', 'PASS' if ok else 'FAIL')
         return 0 if ok else 1
     finally:
         if not a.keep:

@@ -3,7 +3,7 @@
 (rule "fab: min track" (constraint track_width (min 0.152mm)))
 # (0.152: 1 oz outer copper, no 0.127 necks - DFM review 24 Oct; the fab's own minimum is 0.127)
 (rule "fab: min clearance" (constraint clearance (min 0.127mm)))
-# 25 Oct (owner: via 'too close to the pad and will suck in solder'): via copper >= 0.25 mm from any OTHER net's SMD pad
+# Solder-wicking clearance: via copper >= 0.25 mm from any OTHER net's SMD pad
 # (VIA_PAD_GAP; KiCad's clearance is between nets only: same-net vias are checked by via_pad_check() below). Early in the
 # file so the stricter class / isolation rules after it still win where they match.
 (rule "fab: via to SMD pad" (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD'")
@@ -15,11 +15,10 @@
 (rule "fab: hole to hole" (constraint hole_to_hole (min 0.25mm)))
 (rule "fab: hole to copper" (constraint hole_clearance (min 0.25mm)))
 (rule "fab: copper to edge" (constraint edge_clearance (min 0.3mm)))
-# 25 Oct: vias keep 0.4 from the edge (their inner-layer pads: inner copper >= 0.4, pcb-design-guides 2)
+# Vias keep 0.4 mm from the board edge (inner-layer copper clearance >= 0.4 mm)
 (rule "fab: vias to edge" (condition "A.Type == 'Via' || B.Type == 'Via'") (constraint edge_clearance (min 0.4mm)))
 (rule "fab: planes and pours to edge" (condition "A.Type == 'Zone' || B.Type == 'Zone'") (constraint edge_clearance (min 0.5mm)))
-# (24 Oct, owner: 0.5 mm, pcb-design-guides pour-to-edge; was 0.4 = inner planes >= 0.381 mm, DFM review. Tracks stay 0.3:
-#  ETH2's escape lane beside the DF40 pads is 0.38 from the edge)
+# (0.5 mm pour-to-edge clearance; tracks stay 0.3 mm because ETH2's escape lane beside the DF40 pads is 0.38 mm from the edge)
 (rule "fab: silkscreen" (layer "?.Silkscreen") (constraint text_height (min 0.8mm)) (constraint text_thickness (min 0.15mm)))
 # Controlled impedance (2-D field solver, sim/carrier/impedance.py, on the stackup above)
 (rule "Ethernet 100 ohm (MDI)" (condition "A.NetClass == 'Diff100'")

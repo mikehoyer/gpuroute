@@ -62,7 +62,7 @@ if [ "$BACKEND" != "cpu" ]; then
   run parity_dir_c24 python3 tests/test_parity_dir.py tests/carrier24/problem.json --backend "$BACKEND"
   run parity_dir_phys python3 tests/test_parity_dir.py tests/carrier_phys/problem.json --backend "$BACKEND"
   run parity_dir_vhead python3 tests/test_parity_dir.py tests/carrier24/problem.json --backend "$BACKEND" --via-head 1
-  run owner_case python3 tests/test_owner_case.py --backend "$BACKEND"
+  run carrier_regression python3 tests/test_carrier_regression.py --backend "$BACKEND"
 fi
 
 ROUTE_FLAG=""

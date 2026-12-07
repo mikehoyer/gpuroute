@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Before / after renders of the two carrier areas the PCB owner flagged (24 Oct 2026):
+"""Before / after renders of two dense carrier board inspection regions:
   bottom: around the GPS can SH1, the test-point row TP1-TP10, U3, U4, Q1 (B.Cu, seen from below: mirrored)
   top:    between the CM4's two DF40 connectors (F.Cu)
 

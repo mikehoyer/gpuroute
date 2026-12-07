@@ -753,7 +753,7 @@ def check_si(B, R, log):
                 if vf > 0.05:
                     st = 'FAIL'
                 if ln < 2.0 and st != 'PASS':
-                    st = 'INFO'      # short inter-part piece: a discontinuity, not a line (SWRA640 4.10, rf skill 2)
+                    st = 'INFO'      # short inter-part piece: a discontinuity, not a line (SWRA640 4.10, RF ref 2)
                 R.add('si', 'impedance (2-D field solve, as built)', st,
                       f'{z:.1f} ohm ({L} w {w:.3f}{", gap %.3f" % g if g else " microstrip"}, {ln:.1f} mm)'
                       + (f'; {100 * vf:.0f} % of the line has no reference plane (value assumes one)' if vf > 0.05
@@ -797,15 +797,14 @@ def check_si(B, R, log):
             if ang < 135 - 0.5:
                 sharp.append(f'{L} ({x:.2f}, {y:.2f}): {ang:.0f} deg')
         R.add('si', 'bends on controlled nets (>= 135 deg)', 'WARN' if sharp else 'PASS', f'{len(sharp)} sharper',
-              '0', B.net_name[n], 'S10 rf-pcb-layout 3; SI p.33; HS p.88', sharp)
+              '0', B.net_name[n], 'S10 RF layout ref 3; SI p.33; HS p.88', sharp)
         if kinds[n] == 'rf':
             nv = sum(1 for v in B.vias if v['net'] == n)
             R.add('si', 'vias in the RF line', 'WARN' if nv else 'PASS', nv, '0 (several in parallel if forced)',
-                  B.net_name[n], 'S10 rf-pcb-layout 4; MCHP 3.6')
+                  B.net_name[n], 'S10 RF layout ref 4; MCHP 3.6')
     # ---- S4 crosstalk / S9 switch node / edge
     check_spacing_si(B, R, kinds)
-    # ---- S11 bundles (25 Oct, owner: 'unnecessary wiggles ... evenly spaced'): pitch spread in each bus of routed
-    # tracks, and wiggles (lateral offsets < 2 x pitch) inside buses (gpuroute/busmetrics.py)
+    # ---- S11 bundles: pitch spread and wiggles (lateral offsets < 2 x pitch) inside routed buses (gpuroute/busmetrics.py)
     check_buses(B, R)
     # ---- S12 declared diff_pairs and length_groups skew / length checks
     check_diff_and_length(B, R)
@@ -868,11 +867,11 @@ def check_buses(B, R):
           'WARN' if uneven else 'PASS',
           f"{len(uneven)} of {summ['buses']} buses uneven; max spread {summ['spread_max']:.2f} mm, mean std "
           f"{summ['std_mean']:.3f} mm", '<= 0.05 mm (one grid step)', 'routed + fixed tracks',
-          'S11 owner review 25 Oct 2026; SI p.16 (constant spacing in parallel runs)', det)
+          'S11 bus spacing check; SI p.16 (constant spacing in parallel runs)', det)
     wb = [w for w in wg if w['in_bus']]
     R.add('si', 'wiggles in buses (lateral offset < 2 x pitch)', 'WARN' if wb else 'PASS',
           f"{len(wb)} in buses ({summ['wiggles']} overall)", '0', 'routed + fixed tracks',
-          'S11 owner review 25 Oct 2026', [f"{B.net_name.get(w['net'], w['net'])} {w['layer']} ({w['at'][0]:.2f}, "
+          'S11 bus wiggle check', [f"{B.net_name.get(w['net'], w['net'])} {w['layer']} ({w['at'][0]:.2f}, "
                                             f"{w['at'][1]:.2f}) {w['offset']:.2f} mm" for w in wb])
 
 
@@ -1466,7 +1465,7 @@ def check_dfm(B, R, log):
     R.add('dfm', 'vias in SMD pads', 'WARN' if n_sig else 'PASS',
           f'{len(vip)} ({n_sig} outside thermal/microvia pads)', 'Type VII / microvia, or thermal pads', 'all',
           'M8 VIA p.15-17; DFM p.65', sorted({s for ep, s in vip if not ep}))
-    # M8b via-to-pad wicking (25 Oct, owner): non-microvia copper >= via_pad_gap from every SMD pad, own net included
+    # M8b via-to-pad wicking: non-microvia copper >= via_pad_gap from every SMD pad, own net included
     from .viapad import violations, gap_of
     gap = gap_of(B.d)
     vv = [dict(pos=v['pos'], diameter=v['d'], layers=[L for L in v['layers'] if L in B.outer])
@@ -1484,7 +1483,7 @@ def check_dfm(B, R, log):
     R.add('dfm', 'via-to-pad wicking (via copper to SMD pad copper, own net too)', 'FAIL' if wick else 'PASS',
           f"{len(wick)} vias under {gap} mm ({sum(1 for x in wick if B.vias[x[0]]['routed'])} routed)"
           + (f", {len(exm) - len(wick)} approved exemption(s)" if len(exm) > len(wick) else ''),
-          f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2; pcb-design-guides 9.6 (CT p.17-20, DFM p.60-66)', det)
+          f'>= {gap} mm', 'vias outside pads', 'FO-CLR-2; DFM-REF 9.6 (CT p.17-20, DFM p.60-66)', det)
     # M9 copper balance
     h = 0.2
     Rr = Raster.around(B.bbox, h, 2, 0.0)
