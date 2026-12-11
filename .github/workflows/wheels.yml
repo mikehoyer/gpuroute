@@ -2,6 +2,11 @@ name: Build Cross-Platform Wheels
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish built sdist and wheels to PyPI (requires pypi Trusted Publisher)"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -11,6 +16,7 @@ on:
       - "gpuroute/core.py"
       - "setup.py"
       - "pyproject.toml"
+      - "tools/smoke_wheel.py"
       - ".github/workflows/wheels.yml"
 
 jobs:
@@ -27,10 +33,10 @@ jobs:
           - os: ubuntu-22.04-arm
             arch: aarch64
             cibw_archs: aarch64
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             cibw_archs: arm64
-          - os: macos-13
+          - os: macos-15-intel
             arch: x86_64
             cibw_archs: x86_64
           - os: windows-2022
@@ -41,36 +47,64 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build & test py3-none wheel with precompiled CPU core
-        uses: pypa/cibuildwheel@v2.22
+        uses: pypa/cibuildwheel@v2.23
         env:
           GPUROUTE_BUILD_NATIVE: "1"
           CIBW_BUILD: "cp312-*"
           CIBW_ARCHS: ${{ matrix.cibw_archs }}
           CIBW_ENVIRONMENT: GPUROUTE_BUILD_NATIVE=1
-          CIBW_TEST_COMMAND: >
-            python -c "
-            import os, gpuroute.core as core;
-            from gpuroute import Problem, Model, Router, Params;
-            from gpuroute.core import CpuCore;
-            p = core._find_prebuilt_cpu();
-            assert p and os.path.isfile(p), f'prebuilt lib missing: {p}';
-            assert core.cpu_lib().gr_version() == 1;
-            prob = Problem({'format': 'gpuroute-problem', 'version': 1, 'source': 'smoke',
-                'layers': [{'name': 'F.Cu', 'id': 0, 'type': 'signal', 'routable': True}],
-                'outline': [{'outer': [[0,0],[10,0],[10,10],[0,10]], 'holes': []}],
-                'nets': [{'id': 0, 'name': '', 'netclass': 'Default', 'cclass': 0, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3, 'clearance': 0.2},
-                         {'id': 1, 'name': 'N1', 'netclass': 'Default', 'cclass': 0, 'track_width': 0.2, 'via_diameter': 0.6, 'via_drill': 0.3, 'clearance': 0.2}],
-                'pads': [{'ref': 'R1', 'num': '1', 'net': 1, 'pos': [2.0, 5.0], 'kind': 'smd', 'layers': ['F.Cu'], 'shape': {'pts': [[2.0, 5.0]], 'r': 0.3}, 'shapes': {}, 'hole': None, 'plated': False, 'local_clearance': 0.0, 'zone_conn': 1},
-                         {'ref': 'R2', 'num': '1', 'net': 1, 'pos': [8.0, 5.0], 'kind': 'smd', 'layers': ['F.Cu'], 'shape': {'pts': [[8.0, 5.0]], 'r': 0.3}, 'shapes': {}, 'hole': None, 'plated': False, 'local_clearance': 0.0, 'zone_conn': 1}],
-                'tracks': [], 'vias': [], 'zones': [], 'keepouts': [], 'graphics': [],
-                'clearance': {'signatures': [['Default','']], 'matrix': [[0.2]], 'matrix_pad': [[0.2]]},
-                'rules': {'min_track_width': 0.15, 'min_clearance': 0.15, 'min_via_diameter': 0.5, 'min_via_drill': 0.25, 'edge_clearance': 0.3, 'hole_clearance': 0.25, 'hole_to_hole': 0.25, 'dru': False}});
-            r = Router(Model(prob, 0.1), CpuCore(1), Params(max_iter=10, polish=1, clean=1), log=lambda s: None);
-            assert r.run() and len(r.solution()['tracks']) >= 1;
-            print('PREBUILT CPU WHEEL OK:', p)
-            "
+          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+          CIBW_TEST_COMMAND: python {project}/tools/smoke_wheel.py
 
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.arch }}
           path: ./wheelhouse/*.whl
+
+  build_sdist:
+    name: Build source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --sdist --outdir dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: ./dist/*.tar.gz
+
+  publish:
+    name: Publish to PyPI
+    needs: [build_wheels, build_sdist]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/gpuroute
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify artifacts
+        run: ls -la dist
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
