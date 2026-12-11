@@ -34,6 +34,8 @@ DEFAULTS = dict(
     ambient_c=25.0,         # T: worst-case ambient (sidecar should set the enclosure's)
     tg_c=170.0,             # default: high-Tg FR-4
     tg_margin_c=25.0,       # T3: board <= Tg - 25 C
+    max_board_c=None,       # T3: optional explicit max board temperature (C); caps min(tg_c - tg_margin_c, max_board_c)
+    thermal_via_pitch=0.95, # T2: nominal centre-to-centre pitch (mm) for thermal via arrays
     h_conv=10.0,            # W/m^2K natural convection, each side (still air)
     fast_rise_ns=None,      # S1: nets with rise_ns <= this count as fast (None: only kind='fast')
     ref_margin_w=3.0,       # S6: plane >= 3W beyond each side
@@ -179,6 +181,13 @@ class Physics:
         self.layer_type = {l['name']: l['type'] for l in prob_d['layers']}
         self.parts = ph.get('parts', {})
         self.loops = ph.get('loops', [])
+
+    def board_temp_limit(self):
+        """Effective maximum board temperature limit (C): min(tg_c - tg_margin_c, max_board_c)."""
+        D = self.defaults
+        tg_lim = float(D['tg_c']) - float(D['tg_margin_c'])
+        mb = D.get('max_board_c')
+        return min(tg_lim, float(mb)) if mb is not None else tg_lim
 
     def net(self, name_or_id):
         name = self.nets_by_id[name_or_id]['name'] if isinstance(name_or_id, int) else name_or_id

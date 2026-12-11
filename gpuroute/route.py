@@ -216,6 +216,8 @@ def main():
                     help='tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC segments)')
     ap.add_argument('--layer-cost', default='',
                     help='per-routable-layer step cost multipliers >= 1.0 (e.g. "1.0,1.25" or "auto")')
+    ap.add_argument('--max-board-c', type=float, default=None,
+                    help='maximum board temperature target in C (overrides physics.defaults.max_board_c)')
     ap.add_argument('--progress-json', action='store_true',
                     help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
@@ -262,6 +264,8 @@ def main():
         raise SystemExit(str(e))
     if kw.get('via_pad_gap', -1.0) >= 0:
         prob_d.setdefault('rules', {})['via_pad_gap'] = kw['via_pad_gap']
+    if a.max_board_c is not None and prob_d.get('physics'):
+        prob_d['physics'].setdefault('defaults', {})['max_board_c'] = a.max_board_c
     phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
     if phys_on:
         from .physics import prepare
@@ -306,6 +310,11 @@ def main():
         if r.p.return_vias:
             c = physroute.add_return_vias(prob_d, sol)
             st.update(phys_return_vias=c['added'], phys_return_needed=c['needed'], phys_return_failed=c['failed'])
+        if r.p.thermal_vias and any(pa.get('power_w') for pa in (prob_d.get('physics', {}).get('parts') or {}).values()):
+            tb = 'numpy' if backend == 'cpu' else backend
+            c = physroute.add_thermal_vias(prob_d, sol, max_board_c=a.max_board_c, backend=tb)
+            st.update(phys_thermal_vias=c['added'], phys_t_before_c=c['t_before_c'],
+                      phys_t_after_c=c['t_after_c'], phys_t_target_c=c['target_c'])
         sol['stats'].update(st)
     t2 = time.perf_counter()
     sol['stats'].update(backend=backend, pitch=a.pitch)

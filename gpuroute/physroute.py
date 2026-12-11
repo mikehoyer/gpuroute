@@ -310,13 +310,14 @@ class Legal:
                 return True
         return False
 
-    def copper_ok(self, net, L, pts, r, margin=0.005, no_smd=False):
+    def copper_ok(self, net, L, pts, r, margin=0.005, no_smd=False, allow_own_smd=False):
         bb = geom.bbox(pts, r + self._reach)
         for (n2, q, r2, kind, lc, smd) in self.bk[L].near(bb):
             d = poly_poly_dist(pts, r, q, r2)
-            # no_smd (a via): its copper >= via_pad_gap from every SMD pad, own net included (viapad.py)
+            # no_smd (a via): its copper >= via_pad_gap from every SMD pad, own net included (viapad.py),
+            # unless allow_own_smd=True for deliberate Type VII thermal via-in-pad inside an exposed pad.
             if n2 == net and n2 > 0:
-                if no_smd and smd and d < self.via_pad_gap - 1e-9:
+                if no_smd and smd and not allow_own_smd and d < self.via_pad_gap - 1e-9:
                     return False
                 continue
             need = max(self.clear(net, n2, kind in ('pad', 'graphic')), lc) if n2 > 0 else max(
@@ -332,11 +333,11 @@ class Legal:
                 return False
         return True
 
-    def via_ok(self, net, pos, d, drill, need_plane_net=None, anchor=None):
+    def via_ok(self, net, pos, d, drill, need_plane_net=None, anchor=None, allow_own_smd=False):
         pts = np.array([pos], float)
         R = self.R
         for L in self.layers:
-            if not self.copper_ok(net, L, pts, d / 2, no_smd=True):
+            if not self.copper_ok(net, L, pts, d / 2, no_smd=True, allow_own_smd=allow_own_smd):
                 return False
         for (n2, q, r2, npth) in self.hb.near(geom.bbox(pts, d / 2 + self._reach)):
             dd = poly_poly_dist(pts, drill / 2, q, r2)
@@ -372,14 +373,16 @@ class Legal:
                 if not ok:
                     return False
         # outer-layer pours of other nets: a new via there cuts an antipad into them (could split them): avoid, unless
-        # it sits beside an existing via (anchor) whose clearance hole the pour already has
+        # it sits beside an existing via (anchor) whose clearance hole the pour already has.
+        # Full-board internal power pours (In2/In3 marked type='signal') naturally take antipads around through-vias.
         if anchor is not None and math.dist(anchor, pos) <= 1.0:
             return True
+        outer_layers = (self.layers[0], self.layers[-1])
         for z in self.zones:
             if z['net'] in (net, 0) or z.get('teardrop'):
                 continue
             for L in z['layers']:
-                if L in self.plane_layers:
+                if L in self.plane_layers or L not in outer_layers:
                     continue
                 for reg in z['outline']:
                     dist, ins, db = geom.poly_region_dist(pts[:, 0], pts[:, 1], reg)
@@ -689,6 +692,248 @@ def add_current_vias(prob_d, sol, log=print):
     return dict(added=added, groups=groups, short=short)
 
 
+def add_thermal_vias(prob_d, sol, max_board_c=None, backend='auto', th_pitch=0.5, log=print):
+    """T2/T3 closed-loop thermal via stitching pass guided by the 3-D steady-state thermal solver.
+
+    1. Solves the 3-D board thermal field (identical physics to `signoff.solve_thermal`).
+    2. Places legally-checked Type VII thermal vias inside declared exposed pads (`parts.<REF>.ep`)
+       meeting T2 counts and extra cooling when a part exceeds `target_c`.
+    3. For any hot part still exceeding `target_c`, ties thermal stitching vias directly to the hot
+       part's pads (preferring ground/power/EP nets) and adds surrounding GND plane stitching vias,
+       re-solving the 3-D thermal field to verify the achieved temperature reduction.
+    """
+    from .signoff import Board, solve_thermal
+
+    ph = Physics(prob_d)
+    D = ph.defaults
+    parts = {r: p for r, p in ph.parts.items() if p.get('power_w')}
+    if not parts:
+        return dict(added=0, tracks_added=0, target_c=ph.board_temp_limit(),
+                    t_before_c=None, t_after_c=None, isothermal_floor_c=None, met_target=True, parts_over=[])
+
+    target_c = float(max_board_c) if max_board_c is not None else ph.board_temp_limit()
+    res0 = solve_thermal(Board(prob_d, sol), h=th_pitch, backend=backend, log=lambda s: None)
+    if res0 is None:
+        return dict(added=0, tracks_added=0, target_c=target_c,
+                    t_before_c=None, t_after_c=None, isothermal_floor_c=None, met_target=True, parts_over=[])
+
+    t_before = res0['t_max']
+    iso_floor = res0['isothermal_floor_c']
+    LG = Legal(prob_d, sol)
+    P = LG.P
+    layers = P.layer_names
+    plane_layers = {l['name'] for l in P.layers if l['type'] == 'plane'}
+    plane_nets = sorted({z['net'] for z in prob_d['zones'] if z['net'] > 0 and set(z['layers']) & plane_layers})
+    gnd_nets = [n for n in plane_nets if ph.kind(P.nets[n]['name']) == 'ground']
+    gnd_net = gnd_nets[0] if gnd_nets else (plane_nets[0] if plane_nets else None)
+
+    pads_by_ref = defaultdict(list)
+    for p in prob_d['pads']:
+        if p.get('ref'):
+            pads_by_ref[p['ref']].append(p)
+
+    def _via_size(nid):
+        n = P.nets[nid]
+        vd = float(n.get('via_diameter') or 0.6)
+        vh = float(n.get('via_drill') or 0.3)
+        return vd, vh
+
+    def _existing_vias_in_pad(p_shape, pad_pos):
+        pts = np.asarray(p_shape['pts'], float).reshape(-1, 2)
+        rr = float(p_shape['r'])
+        cnt = 0
+        for v in prob_d['vias']:
+            if float(geom.prim_dist(np.array(v['pos'][0]), np.array(v['pos'][1]), pts, rr)) <= 0:
+                cnt += 1
+        for v in sol['vias']:
+            if float(geom.prim_dist(np.array(v['pos'][0]), np.array(v['pos'][1]), pts, rr)) <= 0:
+                cnt += 1
+        return cnt
+
+    added = 0
+    tracks_added = 0
+    cur_res = res0
+    pitch_nom = float(D.get('thermal_via_pitch', 0.95))
+
+    for rnd in range(2):
+        part_temps = cur_res['part_temps']
+        round_added = 0
+
+        # Order hottest parts first (deterministic tie-break by ref)
+        ordered_refs = sorted(parts.keys(), key=lambda r: (-part_temps.get(r, 0.0), r))
+        for ref in ordered_refs:
+            pa = parts[ref]
+            tp = part_temps.get(ref, 0.0)
+            over = tp > target_c
+            ps_all = pads_by_ref.get(ref, [])
+            if not ps_all:
+                continue
+
+            # ---- Pass A: Type VII thermal via array inside declared exposed pad (`ep`)
+            ep_num = pa.get('ep')
+            if ep_num and (rnd == 0 or over):
+                ep_pads = [p for p in ps_all if str(p['num']) == str(ep_num) and p['net'] > 0 and not p['hole']]
+                for ep in ep_pads:
+                    ep_net = ep['net']
+                    ep_lay = ep['layers'][0] if ep['layers'] else layers[0]
+                    sh = ep['shape'] or (ep['shapes'] or {}).get(ep_lay)
+                    if not sh:
+                        continue
+                    vd, vh = _via_size(ep_net)
+                    need = 9 if pa['power_w'] >= 1.0 else (4 if pa['power_w'] >= 0.5 else 1)
+                    if over:
+                        need = max(need, 9)
+                    have = _existing_vias_in_pad(sh, ep['pos'])
+                    if have >= need:
+                        continue
+                    pts = np.asarray(sh['pts'], float).reshape(-1, 2)
+                    rr = float(sh['r'])
+                    bb = geom.bbox(pts, rr)
+                    cx, cy = 0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3])
+                    pitch = max(pitch_nom, vd + 0.15, vh + P.rules['hole_to_hole'] + 0.05)
+                    # Build centred deterministic candidate grid inside the pad bbox
+                    nx_g = max(1, int(math.floor((bb[2] - bb[0]) / pitch)) + 1)
+                    ny_g = max(1, int(math.floor((bb[3] - bb[1]) / pitch)) + 1)
+                    cands = []
+                    for ix in range(-nx_g, nx_g + 1):
+                        for iy in range(-ny_g, ny_g + 1):
+                            x = round(cx + ix * pitch, 4)
+                            y = round(cy + iy * pitch, 4)
+                            # Keep entire via pad strictly inside exposed pad copper (zero M8 wicking violations)
+                            if float(geom.prim_dist(np.array(x), np.array(y), pts, rr)) <= -vd * 0.5 - 0.02:
+                                cands.append((math.hypot(x - cx, y - cy), x, y))
+                    if float(geom.prim_dist(np.array(cx), np.array(cy), pts, rr)) <= -vd * 0.5 - 0.02:
+                        cands.append((0.0, round(cx, 4), round(cy, 4)))
+                    cands.sort(key=lambda c: (round(c[0], 4), c[1], c[2]))
+                    seen_xy = set()
+                    for _, x, y in cands:
+                        if have >= need:
+                            break
+                        if (x, y) in seen_xy:
+                            continue
+                        seen_xy.add((x, y))
+                        pos = (x, y)
+                        if LG.via_ok(ep_net, pos, vd, vh, anchor=ep['pos'], allow_own_smd=True):
+                            sol['vias'].append(dict(
+                                net_name=P.nets[ep_net]['name'], pos=list(pos), diameter=vd, drill=vh,
+                                span=[layers[0], layers[-1]], physics='thermal',
+                            ))
+                            LG.add_via(ep_net, pos, vd, vh)
+                            have += 1
+                            added += 1
+                            round_added += 1
+
+            # ---- Pass B: Hot part still above target -> pad-tied vias + surrounding GND stitching ring
+            if not over:
+                continue
+
+            # B1: Tie thermal vias directly to the hot part's own pads (ground/power/EP nets first)
+            def _pad_prio(p):
+                if p['net'] <= 0:
+                    return (9, p['num'])
+                k = ph.kind(P.nets[p['net']]['name'])
+                is_ep = 0 if (ep_num and str(p['num']) == str(ep_num)) else 1
+                is_plane = 0 if p['net'] in plane_nets else 1
+                k_rank = 0 if k == 'ground' else (1 if k == 'power' else 2)
+                return (is_ep, is_plane, k_rank, str(p['num']))
+
+            per_part_cap = 8 if rnd == 0 else 6
+            part_got = 0
+            for p in sorted(ps_all, key=_pad_prio):
+                if part_got >= per_part_cap:
+                    break
+                pnet = p['net']
+                if pnet <= 0 or not p['layers']:
+                    continue
+                play = p['layers'][0]
+                if play not in layers:
+                    continue
+                sh = p['shape'] or (p['shapes'] or {}).get(play)
+                if not sh:
+                    continue
+                vd, vh = _via_size(pnet)
+                pts = np.asarray(sh['pts'], float).reshape(-1, 2)
+                bb = geom.bbox(pts, float(sh['r']))
+                pad_r = 0.5 * min(bb[2] - bb[0], bb[3] - bb[1])
+                w_base = min(max(float(P.nets[pnet].get('track_width') or 0.25), vd * 0.75), 0.55)
+                w_cands = sorted({round(w_base, 4), 0.25, max(0.15, float(P.rules['min_track_width']))}, reverse=True)
+                pad_got = 0
+                pad_lim = 4 if (pnet in plane_nets or (ep_num and str(p['num']) == str(ep_num))) else 2
+                for dist_out in (0.35, 0.55, 0.85, 1.25, 1.75, 2.3):
+                    if pad_got >= pad_lim or part_got >= per_part_cap:
+                        break
+                    rho = pad_r + vd * 0.5 + dist_out
+                    for ang in range(0, 360, 15):
+                        if pad_got >= pad_lim or part_got >= per_part_cap:
+                            break
+                        pos = (round(p['pos'][0] + rho * math.cos(math.radians(ang)), 4),
+                               round(p['pos'][1] + rho * math.sin(math.radians(ang)), 4))
+                        need_pn = pnet if pnet in plane_nets else None
+                        if not LG.via_ok(pnet, pos, vd, vh, need_plane_net=need_pn, anchor=p['pos']):
+                            continue
+                        w_ok = next((wt for wt in w_cands if LG.track_ok(pnet, play, p['pos'], pos, wt)), None)
+                        if w_ok is None:
+                            continue
+                        sol['vias'].append(dict(
+                            net_name=P.nets[pnet]['name'], pos=list(pos), diameter=vd, drill=vh,
+                            span=[layers[0], layers[-1]], physics='thermal',
+                        ))
+                        sol['tracks'].append(dict(
+                            net_name=P.nets[pnet]['name'], layer=play, a=list(p['pos']), b=list(pos),
+                            width=round(w_ok, 4), physics='thermal',
+                        ))
+                        LG.add_via(pnet, pos, vd, vh)
+                        LG.add_track(pnet, play, p['pos'], pos, w_ok)
+                        pad_got += 1
+                        part_got += 1
+                        added += 1
+                        tracks_added += 1
+                        round_added += 1
+
+            # B2: Surrounding GND stitching vias around the hot part's footprint to pull heat through all layers
+            if gnd_net is not None and part_got < per_part_cap:
+                gd, gh = _via_size(gnd_net)
+                xs = [p['pos'][0] for p in ps_all]
+                ys = [p['pos'][1] for p in ps_all]
+                cx, cy = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
+                base_r = max(0.8, 0.5 * math.hypot(max(xs) - min(xs), max(ys) - min(ys)))
+                for dr in (0.6, 1.2, 1.9, 2.6, 3.3):
+                    if part_got >= per_part_cap:
+                        break
+                    rho = base_r + dr
+                    for ang in range(0, 360, 15):
+                        if part_got >= per_part_cap:
+                            break
+                        pos = (round(cx + rho * math.cos(math.radians(ang)), 4),
+                               round(cy + rho * math.sin(math.radians(ang)), 4))
+                        if LG.via_ok(gnd_net, pos, gd, gh, need_plane_net=gnd_net, anchor=(cx, cy)):
+                            sol['vias'].append(dict(
+                                net_name=P.nets[gnd_net]['name'], pos=list(pos), diameter=gd, drill=gh,
+                                span=[layers[0], layers[-1]], physics='thermal',
+                            ))
+                            LG.add_via(gnd_net, pos, gd, gh)
+                            part_got += 1
+                            added += 1
+                            round_added += 1
+
+        if round_added == 0:
+            break
+        cur_res = solve_thermal(Board(prob_d, sol), h=th_pitch, backend=backend, log=lambda s: None)
+        if cur_res['t_max'] <= target_c:
+            break
+
+    t_after = cur_res['t_max']
+    parts_over = sorted(r for r, t in cur_res['part_temps'].items() if t > target_c)
+    met = t_after <= target_c
+    iso_msg = (f' (still-air isothermal floor ~{iso_floor:.1f} C; airflow/heatsink needed for <= {target_c:.0f} C)'
+               if (not met and target_c < iso_floor + 2.0) else '')
+    log(f'physics: thermal vias: {added} vias (+{tracks_added} ties) added, '
+        f'peak {t_before:.1f} -> {t_after:.1f} C (target <= {target_c:.0f} C){iso_msg}')
+    return dict(added=added, tracks_added=tracks_added, target_c=round(target_c, 2),
+                t_before_c=round(t_before, 2), t_after_c=round(t_after, 2),
+                isothermal_floor_c=round(iso_floor, 2), met_target=met, parts_over=parts_over)
+
+
 def main():
     """python3 -m gpuroute.physroute problem.json solution.json out.json: (re)apply the post-route passes to a
     solution (earlier physics additions are dropped first)."""
@@ -697,15 +942,22 @@ def main():
     from .physics import prepare
     from .route import digest
     ap = argparse.ArgumentParser(
-        description='Post-route physics passes: expand high-current via arrays and insert ground return vias.')
+        description='Post-route physics passes: high-current via arrays, ground return vias, and thermal via stitching.')
     ap.add_argument('problem', help='input problem.json path (with physics metadata)')
     ap.add_argument('solution', help='input solution.json path')
     ap.add_argument('out', help='output solution.json path with physics vias added')
     ap.add_argument('--no-return', action='store_true', help='skip ground return-via insertion near signal vias')
     ap.add_argument('--no-current', action='store_true', help='skip high-current via-array expansion')
+    ap.add_argument('--no-thermal', action='store_true', help='skip closed-loop thermal via stitching')
+    ap.add_argument('--max-board-c', type=float, default=None,
+                    help='target maximum board temperature in C for thermal via stitching')
+    ap.add_argument('--backend', default='auto', choices=('auto', 'numpy', 'cpu', 'hip', 'cuda'),
+                    help='PDE solver backend for thermal via stitching (default: auto)')
     a = ap.parse_args()
     with open(a.problem) as f:
         d = json.load(f)
+    if a.max_board_c is not None:
+        d.setdefault('physics', {}).setdefault('defaults', {})['max_board_c'] = a.max_board_c
     prepare(d, log=lambda s: None)
     with open(a.solution) as f:
         sol = json.load(f)
@@ -718,6 +970,9 @@ def main():
             print('  short:', s)
     if not a.no_return:
         add_return_vias(d, sol)
+    if not a.no_thermal:
+        tb = 'numpy' if a.backend == 'cpu' else a.backend
+        add_thermal_vias(d, sol, max_board_c=a.max_board_c, backend=tb)
     sol['digest'] = digest(sol)
     with open(a.out, 'w') as f:
         json.dump(sol, f)

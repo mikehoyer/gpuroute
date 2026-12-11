@@ -1059,13 +1059,35 @@ def parallel_run(t, s, keep):
 
 
 # ====================================================================== thermal
-def check_thermal(B, R, h, backend, log):
+def _isothermal_floor_c(total_w, area_m2, amb_c, hconv, eps_ir):
+    """Exact steady-state equilibrium temperature (C) of an isothermal board dissipating `total_w` from both faces."""
+    if total_w <= 0.0 or area_m2 <= 0.0:
+        return float(amb_c)
+    ta = amb_c + 273.15
+    sig = 5.670374e-8
+    two_a = 2.0 * area_m2
+    t = ta + total_w / max(two_a * (hconv + 4.0 * eps_ir * sig * (ta ** 3)), 1e-12)
+    for _ in range(10):
+        f = two_a * (hconv * (t - ta) + eps_ir * sig * (t ** 4 - ta ** 4)) - total_w
+        df = two_a * (hconv + 4.0 * eps_ir * sig * (t ** 3))
+        dt = f / max(df, 1e-12)
+        t -= dt
+        if abs(dt) < 1e-6:
+            break
+    return float(t - 273.15)
+
+
+def solve_thermal(B, h=0.25, backend='auto', log=print):
+    """Solve the 3-D steady-state board thermal field (conduction + convection + radiation).
+
+    Returns dict(T, x, net, raster, srcs, part_temps, t_max, hot_pos, hot_layer, total_w,
+                 isothermal_floor_c, missing, info) or None when no part power annotations exist.
+    """
     from . import sheet
     ph, D = B.ph, B.ph.defaults
     parts = {r: p for r, p in ph.parts.items() if p.get('power_w')}
     if not parts:
-        R.add('thermal', 'board temperature', 'INFO', 'no part power annotations', '', 'all', 'T1')
-        return
+        return None
     Rr = Raster.around(B.bbox, h, 2, 0.0)
     win = Rr.full()
     Ls = B.layers
@@ -1102,6 +1124,8 @@ def check_thermal(B, R, h, backend, log):
         if not (0 <= i < Rr.nx and 0 <= j < Rr.ny):
             continue
         idx = sorted(Ls.index(L) for L in lays if L in Ls)
+        if len(idx) < 2:
+            continue
         a = ipc.via_barrel_area_mm2(drill, st.get('plating_um', 20.0)) * 1e-6
         for k in range(idx[0], idx[-1]):
             d = diel.get((Ls[k], Ls[k + 1]))
@@ -1110,21 +1134,29 @@ def check_thermal(B, R, h, backend, log):
     hconv = float(D['h_conv'])
     eps_ir = float(D.get('emissivity', 0.9))
     amb = float(D['ambient_c'])
-    # sources: the part's exposed pad when given, else all its pads, by pad area
+    # sources: the part's exposed pad when given, else its connected pads (skipping floating NC pads), by pad area
     srcs = {}
+    missing = []
+    total_w = 0.0
     for ref, pa in sorted(parts.items()):
-        ps = B.pad_by_ref(f"{ref}.{pa['ep']}") if pa.get('ep') else B.pad_by_ref(ref)
+        if pa.get('ep'):
+            ps = B.pad_by_ref(f"{ref}.{pa['ep']}")
+        else:
+            ps_all = B.pad_by_ref(ref)
+            ps = [p for p in ps_all if p.get('net', 0) > 0] or ps_all
         if not ps:
-            R.add('thermal', 'part power', 'WARN', f'{ref} not on the board', '', ref, 'T1')
+            missing.append(ref)
             continue
         cells = []
         for p in ps:
             li = Ls.index(p['layer'])
             for (j, i) in pad_cells(Rr, p):
                 cells.append((li, j, i))
+        pw = float(pa['power_w']) * float(pa.get('to_board', 1.0))
         for c in cells:
-            net.b[c] += pa['power_w'] * pa.get('to_board', 1.0) / len(cells)
+            net.b[c] += pw / len(cells)
         srcs[ref] = cells
+        total_w += pw
     # convection + linearised radiation (h_rad = 4 eps sigma Tm^3, Tm = mean of surface and ambient), both faces;
     # the radiation term is re-linearised at the solved temperature (fixed point, 4 rounds)
     t0 = time.perf_counter()
@@ -1144,11 +1176,39 @@ def check_thermal(B, R, h, backend, log):
     info['iters'] = its
     log(f'thermal: {int(net.active.sum())} cells, {its} it, {time.perf_counter() - t0:.1f} s ({info["backend"]})')
     T = amb + x
-    B.thermal = dict(T=T, x=x, net=net, raster=Rr, srcs=srcs, info=info)
-    lim = float(D['tg_c']) - float(D['tg_margin_c'])
-    for ref, cells in srcs.items():
+    part_temps = {ref: max(float(T[c]) for c in cells) for ref, cells in srcs.items()}
+    tb = float(T.max())
+    k = int(np.argmax(T))
+    li, rem = divmod(k, Rr.ny * Rr.nx)
+    jj, ii = divmod(rem, Rr.nx)
+    area_m2 = float(inside.sum()) * hm * hm
+    iso_c = _isothermal_floor_c(total_w, area_m2, amb, hconv, eps_ir)
+    res = dict(T=T, x=x, net=net, raster=Rr, srcs=srcs, part_temps=part_temps, t_max=tb,
+               hot_pos=(Rr.x0 + ii * h, Rr.y0 + jj * h), hot_layer=Ls[li], total_w=total_w,
+               isothermal_floor_c=iso_c, missing=missing, info=info)
+    B.thermal = res
+    return res
+
+
+def check_thermal(B, R, h, backend, log):
+    ph, D = B.ph, B.ph.defaults
+    parts = {r: p for r, p in ph.parts.items() if p.get('power_w')}
+    if not parts:
+        R.add('thermal', 'board temperature', 'INFO', 'no part power annotations', '', 'all', 'T1')
+        return
+    res = solve_thermal(B, h=h, backend=backend, log=log)
+    for ref in res['missing']:
+        R.add('thermal', 'part power', 'WARN', f'{ref} not on the board', '', ref, 'T1')
+    hconv = float(D['h_conv'])
+    eps_ir = float(D.get('emissivity', 0.9))
+    amb = float(D['ambient_c'])
+    lim = ph.board_temp_limit()
+    mb = D.get('max_board_c')
+    lim_src = (f'max_board_c {float(mb):.0f} C'
+               if mb is not None and float(mb) < float(D['tg_c']) - float(D['tg_margin_c'])
+               else f'Tg {D["tg_c"]:.0f} - {D["tg_margin_c"]:.0f}')
+    for ref, tp in res['part_temps'].items():
         pa = parts[ref]
-        tp = max(float(T[c]) for c in cells)
         tj = tp + pa.get('theta_jb', 0.0) * pa['power_w'] if pa.get('theta_jb') else None
         lim_j = pa.get('tj_max_c')
         stt = 'PASS'
@@ -1160,15 +1220,16 @@ def check_thermal(B, R, h, backend, log):
         elif lim_j and (tj or tp) > 0.8 * lim_j:
             stt = 'WARN'
         R.add('thermal', 'part pad temperature (board conduction only)', stt, val,
-              f'board <= {lim:.0f} C (Tg {D["tg_c"]:.0f} - {D["tg_margin_c"]:.0f})'
+              f'board <= {lim:.0f} C ({lim_src})'
               + (f'; 20 % margin to Tj {lim_j}' if lim_j else ''), ref, 'T3-T4 thermal limit')
-    tb = float(T.max())
-    k = int(np.argmax(T))
-    li, rem = divmod(k, Rr.ny * Rr.nx)
-    jj, ii = divmod(rem, Rr.nx)
+    tb = res['t_max']
+    hx, hy = res['hot_pos']
+    info = res['info']
+    iso_note = (f'; isothermal floor ~{res["isothermal_floor_c"]:.0f} C'
+                if lim < res['isothermal_floor_c'] + 1.0 else '')
     R.add('thermal', 'board hot spot (steady state, still air both sides)', 'FAIL' if tb > lim else 'PASS',
-          f'{tb:.0f} C at ({Rr.x0 + ii * h:.1f}, {Rr.y0 + jj * h:.1f}) {Ls[li]}; ambient {amb:.0f} C',
-          f'<= {lim:.0f} C', f"{sum(p['power_w'] for p in parts.values()):.1f} W total",
+          f'{tb:.0f} C at ({hx:.1f}, {hy:.1f}) {res["hot_layer"]}; ambient {amb:.0f} C',
+          f'<= {lim:.0f} C ({lim_src}){iso_note}', f"{sum(p['power_w'] for p in parts.values()):.1f} W total",
           f"T3 ({info['backend']}, {info['iters']} it, h_conv {hconv} W/m2K + radiation eps {eps_ir})")
     # T2 thermal vias in exposed pads
     for ref, pa in sorted(parts.items()):

@@ -145,6 +145,7 @@ class Params:
     physics = 1
     return_vias = 1          # physics: GND return via beside every reference-changing signal via (route.py, S7)
     current_vias = 1         # physics: via arrays sized for the current at every layer change of a current net (C6)
+    thermal_vias = 1         # physics: closed-loop 3-D thermal via stitching under/around hot parts (T2/T3)
     # HDI blind / buried / microvia cost multipliers relative to via_cost (Part B)
     microvia_cost = 0.85
     blind_via_cost = 1.0

@@ -200,6 +200,37 @@ def main():
     xs_cross = [(x1, x2) for (li, x1, y1, x2, y2, w) in segs if li == 0 and min(x1, x2) < 15 < max(x1, x2)]
     ok(not xs_cross and len(vias) >= 1, f'CLK does not cross the In1 slot on F.Cu ({len(segs)} segments, {len(vias)} vias)')
 
+    # ---------------------------------------------------------------- max_board_c + closed-loop thermal via stitching
+    d5 = board()
+    d5['pads'].append(dict(
+        ref='U_HOT', num='9', net=1, pos=[22.2, 13.2], layers=['F.Cu'],
+        shape=dict(pts=[[20.0, 11.2], [24.4, 11.2], [24.4, 15.2], [20.0, 15.2]], r=0.0),
+        shapes=None, hole=None, plated=False, zone_conn=-1, spoke_angle=0, kind='smd',
+        local_clearance=0.0, mask_margin=0.05, fp_value='',
+    ))
+    d5['physics']['defaults']['ambient_c'] = 25.0
+    d5['physics']['defaults']['max_board_c'] = 70.0
+    d5['physics']['parts'] = {'U_HOT': dict(power_w=1.5, ep='9', tj_max_c=125.0)}
+    ph5 = physics.Physics(d5)
+    ok(abs(ph5.board_temp_limit() - 70.0) < 1e-6, f'max_board_c caps board_temp_limit(): {ph5.board_temp_limit()}')
+    sol5_a = dict(tracks=[], vias=[])
+    sol5_b = dict(tracks=[], vias=[])
+    tb_backend = 'numpy' if a.backend == 'cpu' else a.backend
+    st5a = physroute.add_thermal_vias(d5, sol5_a, max_board_c=70.0, backend=tb_backend, th_pitch=0.5, log=lambda s: None)
+    st5b = physroute.add_thermal_vias(d5, sol5_b, max_board_c=70.0, backend=tb_backend, th_pitch=0.5, log=lambda s: None)
+    ok(st5a['added'] >= 4 and st5a['t_after_c'] < st5a['t_before_c'] - 5.0,
+       f'thermal via stitching lowers hot-part peak: {st5a["t_before_c"]} -> {st5a["t_after_c"]} C ({st5a["added"]} vias)')
+    ok(sol5_a == sol5_b, 'thermal via stitching is deterministic')
+    B5, R5, _ = signoff.run(d5, sol5_a, groups=('thermal', 'dfm'), backend=a.backend, th_pitch=0.5, log=lambda s: None)
+    t2_rows = rows(R5, 'thermal vias in the exposed pad', 'U_HOT')
+    ok(t2_rows and t2_rows[0]['status'] == 'PASS', f'T2 exposed-pad thermal vias pass: {t2_rows}')
+    # Tightening max_board_c below solved temperature flags FAIL in signoff
+    d5_strict = copy.deepcopy(d5)
+    d5_strict['physics']['defaults']['max_board_c'] = 40.0
+    _, R5s, _ = signoff.run(d5_strict, sol5_a, groups=('thermal',), backend=a.backend, th_pitch=0.5, log=lambda s: None)
+    hot_rows = rows(R5s, 'board hot spot')
+    ok(hot_rows and hot_rows[0]['status'] == 'FAIL', f'max_board_c=40 C fails signoff hot spot: {hot_rows}')
+
     print('PASS' if not FAILS else f'FAIL ({len(FAILS)})')
     return 1 if FAILS else 0
 
