@@ -362,7 +362,78 @@ def test_kicad_hdi_diffpair_roundtrip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_fine_pitch_connector_diffpair_launch():
+    """Verify coupled diff-pair launch escapes fine-pitch / long-pad connector rows cleanly with outward bumps."""
+    w, h = 44.0, 24.0
+    nets = [dict(id=0, name='', netclass='Default'), dict(id=1, name='/GND', netclass='Default'),
+            dict(id=2, name='/ETH_P', netclass='Diff100'), dict(id=3, name='/ETH_N', netclass='Diff100')]
+    pads = []
+
+    def add_pad(ref, num, nid, x, y, pw, ph, layer='F.Cu'):
+        s = dict(pts=_rect(round(x - pw / 2, 6), round(y - ph / 2, 6),
+                           round(x + pw / 2, 6), round(y + ph / 2, 6)), r=0.0)
+        pads.append(dict(
+            ref=ref, num=str(num), net=nid, pos=[round(x, 6), round(y, 6)], layers=[layer],
+            shape=s, shapes=None, hole=None, plated=False, zone_conn=-1, spoke_angle=0.0,
+            kind='smd', local_clearance=0.0, mask_margin=0.04, fp_value='',
+        ))
+
+    # Magnetics-style vertical column of long SMD pads (2.2 mm x 0.7 mm @ 1.27 mm pitch) with neighbor pads
+    add_pad('T1', 1, 1, 6.0, 10.73, 2.2, 0.7)
+    add_pad('T1', 2, 2, 6.0, 12.00, 2.2, 0.7)
+    add_pad('T1', 3, 3, 6.0, 13.27, 2.2, 0.7)
+    add_pad('T1', 4, 1, 6.0, 14.54, 2.2, 0.7)
+
+    # Fine-pitch connector row (0.40 mm pitch, 0.22 mm x 1.3 mm pads) with adjacent neighbor pads on both sides
+    for k, (x, nid) in enumerate([(34.6, 1), (35.0, 1), (35.4, 2), (35.8, 3), (36.2, 1), (36.6, 1)]):
+        add_pad('U2', k + 1, nid, x, 16.5, 0.22, 1.3)
+
+    layers = [
+        dict(name='F.Cu', id=0, type='signal', routable=True),
+        dict(name='In1.Cu', id=1, type='plane', routable=False),
+        dict(name='In2.Cu', id=2, type='plane', routable=False),
+        dict(name='B.Cu', id=31, type='signal', routable=True),
+    ]
+    nlist = [
+        dict(id=0, name='', netclass='Default', cclass=0, track_width=0.15, via_diameter=0.55, via_drill=0.25, clearance=0.15),
+        dict(id=1, name='/GND', netclass='Default', cclass=0, track_width=0.15, via_diameter=0.55, via_drill=0.25, clearance=0.15),
+        dict(id=2, name='/ETH_P', netclass='Diff100', cclass=0, track_width=0.20, via_diameter=0.55, via_drill=0.25, clearance=0.15, matched=True),
+        dict(id=3, name='/ETH_N', netclass='Diff100', cclass=0, track_width=0.20, via_diameter=0.55, via_drill=0.25, clearance=0.15, matched=True),
+    ]
+    d = dict(
+        format='gpuroute-problem', version=1, source='test_fine_pitch_dp', units='mm',
+        layers=layers, outline=[dict(outer=_rect(0, 0, w, h), holes=[])],
+        rules=dict(min_track_width=0.127, edge_clearance=0.3, hole_clearance=0.20,
+                   hole_to_hole=0.20, min_clearance=0.15, max_error=0.005, dru=None),
+        clearance=dict(signatures=[['Default', '']], matrix=[[0.15]], matrix_pad=[[0.15]], note='test'),
+        netclasses=dict(
+            Default=dict(name='Default', clearance=0.15, track_width=0.15, via_diameter=0.55, via_drill=0.25),
+            Diff100=dict(name='Diff100', clearance=0.15, track_width=0.20, diff_pair_width=0.20,
+                         diff_pair_gap=0.18, diff_pair_via_gap=0.25, via_diameter=0.55, via_drill=0.25),
+        ),
+        diff_pairs=[dict(name='ETH', p='/ETH_P', n='/ETH_N', width=0.20, gap=0.18, via_gap=0.25,
+                         max_skew_mm=0.10, max_uncoupled_mm=8.0)],
+        length_groups=[],
+        nets=nlist, pads=sorted(pads, key=lambda p: (p['ref'], p['num'], p['pos'])),
+        tracks=[], vias=[], zones=[], keepouts=[], graphics=[],
+    )
+    P = Problem(d)
+    M = Model(P, 0.05, skip_nets={'/GND'}, log=lambda *a: None)
+    R = Router(M, CpuCore(4), Params(max_iter=40, polish=1, clean=1, diff_pairs=1, length_tune=1), log=lambda *a: None)
+    ok = R.run()
+    sol = R.solution()
+    assert ok and not sol['unrouted'] and not sol['conflicts'], sol
+    assert R.stats.get('diff_pairs_routed') == 1, R.stats
+    lp = net_total_length(R, 2)
+    ln = net_total_length(R, 3)
+    assert abs(lp - ln) <= 0.11, f'ETH skew {abs(lp - ln):.4f} > 0.10 mm'
+    # Verify compact bump count (no 20-tooth sawtooth ripples!)
+    assert len(sol['tracks']) <= 40, f"excessive segments ({len(sol['tracks'])}) suggests sawtooth meandering"
+    print(f'fine-pitch connector coupled diff pair (tracks={len(sol["tracks"])}, skew={abs(lp - ln):.4f} mm): PASS')
+
+
 if __name__ == '__main__':
     test_coupled_diffpairs_and_serpentine_tuning()
+    test_fine_pitch_connector_diffpair_launch()
     test_kicad_hdi_diffpair_roundtrip()
     print('test_diffpair_tuning: ALL PASS')

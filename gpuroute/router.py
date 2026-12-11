@@ -1394,6 +1394,12 @@ class Router:
                 for net, cells in bad.items():
                     blk |= self.blockers(net, cells)
                 blk -= set(bad)
+                if not blk:
+                    # Pure mutual pinch (stuck nets collide only with each other): include nearby non-protected
+                    # nets within 1.5 mm so rip-up can open a corridor around the pinch.
+                    for cells in bad.values():
+                        blk |= self.nearby_nets(cells, 1.5)
+                    blk -= set(bad)
                 ripups += 1
                 order = [n for n in nets if n in bad] + [n for n in nets if n in blk]
                 self.log(f'rip-up {ripups}: {len(bad)} stuck nets, {len(blk)} nets in their way, re-routed stuck first')
@@ -2321,6 +2327,25 @@ class Router:
                 if hit.any():
                     out.add(other)
                     break
+        return out
+
+    def nearby_nets(self, cells, radius_mm=1.5):
+        """Non-protected, non-frozen nets whose copper stamps pass within `radius_mm` of `cells`."""
+        if not cells:
+            return set()
+        G = self.m.grid
+        pad_c = int(round(radius_mm / G.g))
+        js = [(c[2] if c[0] == 't' else c[1]) // G.nx for c in cells]
+        is_ = [(c[2] if c[0] == 't' else c[1]) % G.nx for c in cells]
+        j0, j1 = min(js) - pad_c, max(js) + pad_c
+        i0, i1 = min(is_) - pad_c, max(is_) + pad_c
+        out = set()
+        for other, sp in self.stamps.items():
+            if other in self.protected_nets or self.frozen(other) or sp is None or not len(sp):
+                continue
+            hit = (sp[:, 1] >= j0) & (sp[:, 1] <= j1) & (sp[:, 3] >= i0) & (sp[:, 2] <= i1)
+            if hit.any():
+                out.add(other)
         return out
 
     def pour_cutters(self):

@@ -152,7 +152,37 @@ def _octi_stub(a, b):
     return [a, mid, b]
 
 
+def _simplify_polyline(pts):
+    """Remove duplicate points, collinear midpoints, and 180-degree collinear backtrack hairpins."""
+    if len(pts) < 2:
+        return list(pts)
+    out = [pts[0]]
+    for q in pts[1:]:
+        if math.hypot(q[0] - out[-1][0], q[1] - out[-1][1]) <= 1e-6:
+            continue
+        while len(out) >= 2:
+            ax, ay = out[-2]
+            bx, by = out[-1]
+            cx, cy = q
+            ux, uy = bx - ax, by - ay
+            vx, vy = cx - bx, cy - by
+            lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+            if lu <= 1e-9 or lv <= 1e-9:
+                out.pop()
+                continue
+            cross = abs(ux * vy - uy * vx) / (lu * lv)
+            if cross < 1e-5:
+                # Collinear (either same direction or 180-degree backtrack): drop intermediate vertex B
+                out.pop()
+            else:
+                break
+        if not out or math.hypot(q[0] - out[-1][0], q[1] - out[-1][1]) > 1e-6:
+            out.append(q)
+    return out
+
+
 def _seg_list_from_pts(li, pts, w):
+    pts = _simplify_polyline(pts)
     out = []
     for a, b in zip(pts, pts[1:]):
         if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6:
@@ -202,30 +232,53 @@ def _check_stub_legality(router, p_net, n_net, li, pts_p, pts_n, w, gap):
     return True
 
 
-def _choose_launch(router, ep, other_mid, p_net, n_net, w, gap):
-    """Compute a clean coupled entry point (ex, ey) and legal uncoupled fan-out stubs from pads to entry."""
+def _choose_launch_candidates(router, ep, other_mid, p_net, n_net, w, gap, own_trk_pair_li=None, max_dist=4.0):
+    """Return ranked legal coupled launch candidates `(entry, dir, sgn, st_p, st_n)`.
+
+    When `own_trk_pair_li` is supplied, every candidate centreline cell must be free in the pair-dilated
+    legality map with open continuation so fine-pitch / long-pad connectors do not trap launches inside
+    adjacent pads' dilated halos.
+    """
     G = router.m.grid
     px, py = ep['p_pos']
     nx_, ny_ = ep['n_pos']
     mx, my = 0.5 * (px + nx_), 0.5 * (py + ny_)
     vx, vy = other_mid[0] - mx, other_mid[1] - my
     vlen = math.hypot(vx, vy) or 1.0
-    # Candidate outward directions snapped to cardinal / 45-deg axes, sorted by alignment toward destination
     ux_base, uy_base = vx / vlen, vy / vlen
     cands = [(1, 0), (-1, 0), (0, 1), (0, -1),
              (0.70710678, 0.70710678), (0.70710678, -0.70710678),
              (-0.70710678, 0.70710678), (-0.70710678, -0.70710678)]
-    cands.sort(key=lambda d: -(d[0] * ux_base + d[1] * uy_base))
     pad_sep = math.hypot(px - nx_, py - ny_)
     h_off = 0.5 * (w + gap)
     li = ep['li']
-    for dist in (max(0.5, 0.75 * pad_sep), max(0.8, 1.15 * pad_sep), max(1.2, 1.6 * pad_sep)):
-        for dx, dy in cands:
+
+    # Unit normal perpendicular to the P-N pad line (natural exit direction for a connector row)
+    pdx, pdy = px - nx_, py - ny_
+    plen = math.hypot(pdx, pdy) or 1.0
+    pnx, pny = -pdy / plen, pdx / plen
+
+    dists = sorted(set([
+        round(max(0.55, 0.75 * pad_sep), 2),
+        round(max(0.85, 1.15 * pad_sep), 2),
+        1.1, 1.4, 1.75, 2.15, 2.6, 3.1, 3.6,
+    ]))
+    dists = [d for d in dists if d <= max_dist] or [round(max(0.55, 0.75 * pad_sep), 2)]
+
+    results = []
+    for dx, dy in cands:
+        for dist in dists:
             ex = G.x0 + round((mx + dx * dist - G.x0) / G.g) * G.g
             ey = G.y0 + round((my + dy * dist - G.y0) / G.g) * G.g
-            # Normal perpendicular to launch direction
+            i, j = G.ij(ex, ey)
+            if not (1 <= i < G.nx - 1 and 1 <= j < G.ny - 1):
+                continue
+            if own_trk_pair_li is not None:
+                if int(own_trk_pair_li[j, i]) != -1:
+                    continue
+                if int((own_trk_pair_li[j - 1:j + 2, i - 1:i + 2] == -1).sum()) < 3:
+                    continue
             nx_d, ny_d = -dy, dx
-            # Choose sign so P stays on its natural side (zero crossing)
             dot_p = (px - mx) * nx_d + (py - my) * ny_d
             sgn = 1.0 if dot_p >= 0 else -1.0
             ep_p = (ex + sgn * h_off * nx_d, ey + sgn * h_off * ny_d)
@@ -233,9 +286,39 @@ def _choose_launch(router, ep, other_mid, p_net, n_net, w, gap):
             st_p = _octi_stub((px, py), ep_p)
             st_n = _octi_stub((nx_, ny_), ep_n)
             if _check_stub_legality(router, p_net, n_net, li, st_p, st_n, w, gap):
-                return (ex, ey), (dx, dy), sgn, st_p, st_n
-    # Fallback: pick closest unobstructed launch even without strict stub check
-    dx, dy = cands[0]
+                align = dx * ux_base + dy * uy_base
+                perp_align = abs(dx * pnx + dy * pny)
+                ahead_free = False
+                if own_trk_pair_li is not None:
+                    ai, aj = G.ij(ex + dx * 1.0, ey + dy * 1.0)
+                    ahead_free = (0 <= ai < G.nx and 0 <= aj < G.ny and int(own_trk_pair_li[aj, ai]) == -1)
+                back_pen = -3.0 if align < -0.2 else 0.0
+                score = align * 2.5 + perp_align * 1.4 - dist * 0.45 + (1.2 if ahead_free else 0.0) + back_pen
+                results.append((score, (ex, ey), (dx, dy), sgn, st_p, st_n))
+                break
+    results.sort(key=lambda x: (-round(x[0], 6), x[1], x[2]))
+    return [(r[1], r[2], r[3], r[4], r[5]) for r in results]
+
+
+def _choose_launch(router, ep, other_mid, p_net, n_net, w, gap, own_trk_pair_li=None):
+    """Compute a clean coupled entry point (ex, ey) and legal uncoupled fan-out stubs from pads to entry."""
+    cands = _choose_launch_candidates(router, ep, other_mid, p_net, n_net, w, gap, own_trk_pair_li=own_trk_pair_li)
+    if cands:
+        return cands[0]
+    G = router.m.grid
+    px, py = ep['p_pos']
+    nx_, ny_ = ep['n_pos']
+    mx, my = 0.5 * (px + nx_), 0.5 * (py + ny_)
+    vx, vy = other_mid[0] - mx, other_mid[1] - my
+    vlen = math.hypot(vx, vy) or 1.0
+    ux_base, uy_base = vx / vlen, vy / vlen
+    dirs = [(1, 0), (-1, 0), (0, 1), (0, -1),
+            (0.70710678, 0.70710678), (0.70710678, -0.70710678),
+            (-0.70710678, 0.70710678), (-0.70710678, -0.70710678)]
+    dirs.sort(key=lambda d: -(d[0] * ux_base + d[1] * uy_base))
+    dx, dy = dirs[0]
+    pad_sep = math.hypot(px - nx_, py - ny_)
+    h_off = 0.5 * (w + gap)
     dist = max(0.6, 0.8 * pad_sep)
     ex = G.x0 + round((mx + dx * dist - G.x0) / G.g) * G.g
     ey = G.y0 + round((my + dy * dist - G.y0) / G.g) * G.g
@@ -244,6 +327,128 @@ def _choose_launch(router, ep, other_mid, p_net, n_net, w, gap):
     ep_p = (ex + sgn * h_off * nx_d, ey + sgn * h_off * ny_d)
     ep_n = (ex - sgn * h_off * nx_d, ey - sgn * h_off * ny_d)
     return (ex, ey), (dx, dy), sgn, _octi_stub((px, py), ep_p), _octi_stub((nx_, ny_), ep_n)
+
+
+def _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
+                      own_trk_pair, zero_cnt, own_via_pair, vt_hv, vtc, st0_p, st0_n):
+    """Materialise a centreline path into parallel P/N segments + symmetric vias and verify non-crossing stubs."""
+    N = G.nx * G.ny
+    cpu = router._pcpu if hasattr(router, '_pcpu') else CpuCore(1)
+    s_arr = (path // N).tolist()
+    c_arr = (path % N).tolist()
+    runs, trans = [], []
+    k = 0
+    while k < len(path):
+        li = s_arr[k]
+        e = k
+        while e + 1 < len(path) and s_arr[e + 1] == li:
+            e += 1
+        ij_run = [(c % G.nx, c // G.nx) for c in c_arr[k:e + 1]]
+        if len(ij_run) >= 3:
+            fx = np.zeros(len(ij_run), np.uint8)
+            fx[0] = fx[-1] = 1
+            if len(runs) == 0:
+                fx[1] = 1   # preserve departure heading at launch
+            if e + 1 >= len(path):
+                fx[-2] = 1  # preserve arrival heading at landing
+            ij_run = cpu.smooth_run(G.nx, own_trk_pair[li], zero_cnt[li], -1, np.array(ij_run, np.int32), fx).tolist()
+        pts = [G.xy(*ij_run[0])]
+        for q in range(1, len(ij_run) - 1):
+            (ax, ay), (bx, by), (cx, cy) = ij_run[q - 1], ij_run[q], ij_run[q + 1]
+            if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) != 0:
+                pts.append(G.xy(bx, by))
+        if len(ij_run) > 1:
+            pts.append(G.xy(*ij_run[-1]))
+        runs.append((li, pts))
+        if e + 1 < len(path):
+            lb = s_arr[e + 1]
+            c_tr = c_arr[e]
+            need = (1 << li) | (1 << lb)
+            best_vt, best_c = 0, float('inf')
+            for vt in range(M.nvt):
+                if (int(M.vt_rl_mask[vt]) & need) != need:
+                    continue
+                if own_via_pair[vt].reshape(-1)[c_tr] == -1 and float(vtc[vt]) < best_c:
+                    best_c, best_vt = float(vtc[vt]), vt
+            trans.append((*G.xy(c_tr % G.nx, c_tr // G.nx), li, lb, best_vt))
+        k = e + 1
+
+    first_pts = runs[0][1]
+    if len(first_pts) >= 2:
+        l0, r0 = _miter_offset_polyline(first_pts, h_off)
+        d_same = math.hypot(st0_p[-1][0] - l0[0][0], st0_p[-1][1] - l0[0][1]) + \
+                 math.hypot(st0_n[-1][0] - r0[0][0], st0_n[-1][1] - r0[0][1])
+        d_swap = math.hypot(st0_p[-1][0] - r0[0][0], st0_p[-1][1] - r0[0][1]) + \
+                 math.hypot(st0_n[-1][0] - l0[0][0], st0_n[-1][1] - l0[0][1])
+        left_is_p = d_same <= d_swap
+    else:
+        left_is_p = True
+
+    segs_p, segs_n, vias_p, vias_n = [], [], [], []
+    run_p_pts, run_n_pts = [], []
+    for li, pts in runs:
+        if len(pts) >= 2:
+            lp, rp = _miter_offset_polyline(pts, h_off)
+            pp_pts, nn_pts = (lp, rp) if left_is_p else (rp, lp)
+        else:
+            pp_pts, nn_pts = [pts[0]], [pts[0]]
+        run_p_pts.append((li, pp_pts))
+        run_n_pts.append((li, nn_pts))
+
+    li0, p0_list = run_p_pts[0]
+    _, n0_list = run_n_pts[0]
+    st0_p_final = _octi_stub(ep0['p_pos'], p0_list[0])
+    st0_n_final = _octi_stub(ep0['n_pos'], n0_list[0])
+    if not _check_stub_legality(router, p_net, n_net, li0, st0_p_final, st0_n_final, w, gap):
+        left_is_p = not left_is_p
+        run_p_pts, run_n_pts = run_n_pts, run_p_pts
+        li0, p0_list = run_p_pts[0]
+        _, n0_list = run_n_pts[0]
+        st0_p_final = _octi_stub(ep0['p_pos'], p0_list[0])
+        st0_n_final = _octi_stub(ep0['n_pos'], n0_list[0])
+        if not _check_stub_legality(router, p_net, n_net, li0, st0_p_final, st0_n_final, w, gap):
+            return None
+
+    li_end, p_end = run_p_pts[-1]
+    _, n_end = run_n_pts[-1]
+    st1_p_final = _octi_stub(ep1['p_pos'], p_end[-1])[::-1]
+    st1_n_final = _octi_stub(ep1['n_pos'], n_end[-1])[::-1]
+    if not _check_stub_legality(router, p_net, n_net, li_end, st1_p_final, st1_n_final, w, gap):
+        return None
+
+    # Assemble each continuous same-layer run as a single simplified polyline so launch/landing stubs
+    # never leave tiny collinear fold-back hairpins at mitered corners.
+    for r_idx in range(len(runs)):
+        li, pp_pts = run_p_pts[r_idx]
+        _, nn_pts = run_n_pts[r_idx]
+        p_chain = list(st0_p_final) + list(pp_pts) if r_idx == 0 else list(pp_pts)
+        n_chain = list(st0_n_final) + list(nn_pts) if r_idx == 0 else list(nn_pts)
+        if r_idx == len(runs) - 1:
+            p_chain = p_chain + list(st1_p_final)
+            n_chain = n_chain + list(st1_n_final)
+        if r_idx < len(trans):
+            vx, vy, la, lb, vt = trans[r_idx]
+            hv = vt_hv[vt]
+            dp_x, dp_y = pp_pts[-1][0] - nn_pts[-1][0], pp_pts[-1][1] - nn_pts[-1][1]
+            dlen = math.hypot(dp_x, dp_y)
+            nx_v, ny_v = (dp_x / dlen, dp_y / dlen) if dlen >= 1e-6 else (0.0, 1.0)
+            vp = (round(vx + hv * nx_v, 6), round(vy + hv * ny_v, 6))
+            vn = (round(vx - hv * nx_v, 6), round(vy - hv * ny_v, 6))
+            vias_p.append((vp[0], vp[1], vt))
+            vias_n.append((vn[0], vn[1], vt))
+            p_chain = p_chain + _octi_stub(pp_pts[-1], vp)
+            n_chain = n_chain + _octi_stub(nn_pts[-1], vn)
+            segs_p += _seg_list_from_pts(li, p_chain, w)
+            segs_n += _seg_list_from_pts(li, n_chain, w)
+            nxt_li, nxt_p = run_p_pts[r_idx + 1]
+            _, nxt_n = run_n_pts[r_idx + 1]
+            # Prepend transition fan-out to next run so it simplifies cleanly too
+            run_p_pts[r_idx + 1] = (nxt_li, _octi_stub(vp, nxt_p[0]) + list(nxt_p))
+            run_n_pts[r_idx + 1] = (nxt_li, _octi_stub(vn, nxt_n[0]) + list(nxt_n))
+        else:
+            segs_p += _seg_list_from_pts(li, p_chain, w)
+            segs_n += _seg_list_from_pts(li, n_chain, w)
+    return segs_p, segs_n, vias_p, vias_n
 
 
 def route_diff_pair(router, dp):
@@ -270,18 +475,12 @@ def route_diff_pair(router, dp):
     h_off = 0.5 * (w + gap)
     h2h = P.rules['hole_to_hole']
 
-    m0 = (0.5 * (ep0['p_pos'][0] + ep0['n_pos'][0]), 0.5 * (ep0['p_pos'][1] + ep0['n_pos'][1]))
-    m1 = (0.5 * (ep1['p_pos'][0] + ep1['n_pos'][0]), 0.5 * (ep1['p_pos'][1] + ep1['n_pos'][1]))
-    e0, dir0, _, st0_p, st0_n = _choose_launch(router, ep0, m1, p_net, n_net, w, gap)
-    e1, dir1, _, st1_p, st1_n = _choose_launch(router, ep1, m0, p_net, n_net, w, gap)
-
-    # Build pair-inflated legality maps on the full board (or generous ROI) excluding p_net & n_net
+    # Build pair-inflated legality maps first so launch selection targets real open channels
     rc_p = M.net_rcs[p_net][0]
     w_rc = M.rcs[rc_p][1]
     extra_trk = h_off + max(0.0, 0.5 * (w - w_rc)) + 0.5 * G.g
     pad_trk_cells = int(math.ceil(extra_trk / G.g))
 
-    # Inflated track owner map [nr, ny, nx]: -1 free, -2 blocked
     own_trk_pair = np.full((M.nr, G.ny, G.nx), -1, dtype=np.int32)
     for li in range(M.nr):
         o = M.own_trk[rc_p, li]
@@ -289,7 +488,6 @@ def route_diff_pair(router, dp):
         dil = _dilate_mask(blocked, pad_trk_cells)
         own_trk_pair[li][dil] = -2
 
-    # Inflated per-via-type owner map [nvt, ny, nx] (accounts for symmetric pair via spacing hv)
     own_via_pair = np.full((M.nvt, G.ny, G.nx), -1, dtype=np.int32)
     vt_hv = []
     for vt in range(M.nvt):
@@ -301,21 +499,34 @@ def route_diff_pair(router, dp):
         dil = _dilate_mask(blocked, int(math.ceil((hv + 0.5 * G.g) / G.g)))
         own_via_pair[vt][dil] = -2
 
-    # Ensure launch/landing cells themselves are legal on their starting/ending layers
-    i_s, j_s = G.ij(*e0)
-    i_t, j_t = G.ij(*e1)
-    if not (0 <= i_s < G.nx and 0 <= j_s < G.ny and 0 <= i_t < G.nx and 0 <= j_t < G.ny):
-        return None
-    own_trk_pair[ep0['li'], j_s, i_s] = -1
-    own_trk_pair[ep1['li'], j_t, i_t] = -1
+    m0 = (0.5 * (ep0['p_pos'][0] + ep0['n_pos'][0]), 0.5 * (ep0['p_pos'][1] + ep0['n_pos'][1]))
+    m1 = (0.5 * (ep1['p_pos'][0] + ep1['n_pos'][0]), 0.5 * (ep1['p_pos'][1] + ep1['n_pos'][1]))
+    max_unc = float(dp.get('max_uncoupled_mm', 8.0))
+    max_dist = min(4.0, max(1.6, 0.45 * max_unc))
+    cands0 = _choose_launch_candidates(router, ep0, m1, p_net, n_net, w, gap,
+                                       own_trk_pair_li=own_trk_pair[ep0['li']], max_dist=max_dist)
+    cands1 = _choose_launch_candidates(router, ep1, m0, p_net, n_net, w, gap,
+                                       own_trk_pair_li=own_trk_pair[ep1['li']], max_dist=max_dist)
+    if not cands0 or not cands1:
+        return dict(ok=False, name=dp.get('name', dp['p']), reason='no legal coupled launch')
 
-    # Search coupled centreline with direction-aware 45-degree bend costs (1 width variant per layer)
+    # Search coupled centreline with soft escape-channel margin around other nets' static pads/obstacles
     ns_p = M.nr + 1
     zero_cnt = [np.zeros((G.ny, G.nx), np.int32) for _ in range(M.nr)]
-    zero_hist = [np.zeros((G.ny, G.nx), np.float32) for _ in range(M.nr)]
+    halo_cells = int(math.ceil(0.8 / G.g))
+    soft_hist = []
+    for li in range(M.nr):
+        o = M.own_trk[rc_p, li]
+        obs = (o != -1) & (o != p_net) & (o != n_net)
+        near1 = _dilate_mask(obs, pad_trk_cells + max(2, halo_cells // 2))
+        near2 = _dilate_mask(obs, pad_trk_cells + halo_cells)
+        h_arr = np.zeros((G.ny, G.nx), np.float32)
+        h_arr[near2] = 0.35
+        h_arr[near1] = 1.25
+        soft_hist.append(h_arr)
     own_l = [own_trk_pair[li] for li in range(M.nr)] + [None]
     cnt_l = zero_cnt + [None]
-    hist_l = zero_hist + [None]
+    hist_l = soft_hist + [None]
     ov_l = [own_via_pair[vt] for vt in range(M.nvt)]
     cv_l = [np.zeros((G.ny, G.nx), np.int32) for _ in range(M.nvt)]
     hv_l = [np.zeros((G.ny, G.nx), np.float32) for _ in range(M.nvt)]
@@ -326,7 +537,7 @@ def route_diff_pair(router, dp):
     dirf_p = np.ones((ns_p, 3), np.float32)
     for li in range(M.nr):
         dirf_p[li] = dirf_base[li * M.NV]
-    vtc = router.vt_costs(max(router.p.via_cost * 2.0, 3.0))
+    vtc = router.vt_costs(max(router.p.via_cost * 3.0, 6.0))
     S_pair = dict(
         nx=G.nx, ny=G.ny, ns=ns_p, nvt=M.nvt,
         own_p=ptr_array(own_l, i32p), cnt_p=ptr_array(cnt_l, i32p), hist_p=ptr_array(hist_l, f32p),
@@ -338,170 +549,68 @@ def route_diff_pair(router, dp):
     )
 
     N = G.nx * G.ny
-    src = np.array([ep0['li'] * N + j_s * G.nx + i_s], np.int64)
-    tgt = np.array([ep1['li'] * N + j_t * G.nx + i_t], np.int64)
-    tbox = np.array([i_t, j_t, i_t, j_t], np.int32)
     cpu = router._pcpu if hasattr(router, '_pcpu') else CpuCore(1)
-    # Try tight ROI first, then full board
-    pad_roi = int(math.ceil(4.0 / G.g))
-    rois = [
-        (max(0, min(i_s, i_t) - pad_roi), max(0, min(j_s, j_t) - pad_roi),
-         min(G.nx, max(i_s, i_t) + pad_roi + 1), min(G.ny, max(j_s, j_t) + pad_roi + 1)),
-        (0, 0, G.nx, G.ny),
-    ]
-    # Enforce clean axis-aligned departure/arrival headings at e0 and e1 so coupled legs stay at full w+gap spacing
     from .router import STEP_K
+
     def _dir_mask(dx, dy):
         k = STEP_K.get((int(round(dx)), int(round(dy))))
         return np.array([1 << k], np.uint8) if k is not None else None
-    smask = _dir_mask(dir0[0], dir0[1])
-    tmask = _dir_mask(-dir1[0], -dir1[1])
-    path = np.zeros(0, np.int64)
-    for roi in rois:
-        path, _, _ = cpu.search_dir(
-            S_pair, -1, roi, src, tgt, max(router.p.via_cost * 2.0, 3.0), router.p.wchange, G.g,
-            max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
-            None, None, tbox, smask, tmask, 0.0, via_head=1, vt_cost=vtc,
-        )
-        if len(path) >= 2:
-            break
-    if len(path) < 2:
-        for roi in rois:
-            path, _, _ = cpu.search_dir(
-                S_pair, -1, roi, src, tgt, max(router.p.via_cost * 2.0, 3.0), router.p.wchange, G.g,
-                max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
-                None, None, tbox, None, None, 0.0, via_head=1, vt_cost=vtc,
-            )
-            if len(path) >= 2:
+
+    # Prefer planar polarity-consistent launch pairs (sgn0 * sgn1 < 0) first to avoid stub crossings
+    pair_order = []
+    for i0, c0 in enumerate(cands0[:4]):
+        for i1, c1 in enumerate(cands1[:4]):
+            pol_bonus = 0 if (c0[2] * c1[2] < 0) else 1
+            pair_order.append((pol_bonus, i0 + i1, i0, i1, c0, c1))
+    pair_order.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+
+    best_mat = None
+    best_cost = float('inf')
+    tried_valid = 0
+    for _, _, _, _, (e0, dir0, _, st0_p, st0_n), (e1, dir1, _, st1_p, st1_n) in pair_order:
+        i_s, j_s = G.ij(*e0)
+        i_t, j_t = G.ij(*e1)
+        src = np.array([ep0['li'] * N + j_s * G.nx + i_s], np.int64)
+        tgt = np.array([ep1['li'] * N + j_t * G.nx + i_t], np.int64)
+        tbox = np.array([i_t, j_t, i_t, j_t], np.int32)
+        pad_roi = int(math.ceil(8.0 / G.g))
+        rois = [
+            (max(0, min(i_s, i_t) - pad_roi), max(0, min(j_s, j_t) - pad_roi),
+             min(G.nx, max(i_s, i_t) + pad_roi + 1), min(G.ny, max(j_s, j_t) + pad_roi + 1)),
+            (0, 0, G.nx, G.ny),
+        ]
+        smask = _dir_mask(dir0[0], dir0[1])
+        tmask = _dir_mask(-dir1[0], -dir1[1])
+        found_this = False
+        for masks in ((smask, tmask), (None, None)):
+            for roi in rois:
+                path, _, _ = cpu.search_dir(
+                    S_pair, -1, roi, src, tgt, max(router.p.via_cost * 3.0, 6.0), router.p.wchange, G.g,
+                    max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
+                    None, None, tbox, masks[0], masks[1], 0.0, via_head=1, vt_cost=vtc,
+                )
+                if len(path) >= 2:
+                    mat = _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
+                                            own_trk_pair, zero_cnt, own_via_pair, vt_hv, vtc, st0_p, st0_n)
+                    if mat is not None:
+                        sp, _, vp, _ = mat
+                        plen = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in sp)
+                        cost = plen + len(vp) * 12.0
+                        if cost < best_cost:
+                            best_cost = cost
+                            best_mat = mat
+                        found_this = True
+                        tried_valid += 1
+                        break
+            if found_this:
                 break
-    if len(path) < 2:
+        if best_mat is not None and (len(best_mat[2]) == 0 or tried_valid >= 2):
+            break
+
+    if best_mat is None:
         return dict(ok=False, name=dp.get('name', dp['p']), reason='no coupled centreline path')
 
-    # Split centreline into same-layer smoothed runs and layer transitions
-    s_arr = (path // N).tolist()
-    c_arr = (path % N).tolist()
-    runs = []       # list of (li, [(x, y), ...])
-    trans = []      # list of (x, y, li_a, li_b, vt_idx)
-    k = 0
-    while k < len(path):
-        li = s_arr[k]
-        e = k
-        while e + 1 < len(path) and s_arr[e + 1] == li:
-            e += 1
-        ij_run = [(c % G.nx, c // G.nx) for c in c_arr[k:e + 1]]
-        if len(ij_run) >= 3:
-            fx = np.zeros(len(ij_run), np.uint8)
-            fx[0] = fx[-1] = 1
-            if len(runs) == 0 and len(ij_run) >= 3:
-                fx[1] = 1   # preserve departure heading at launch
-            if e + 1 >= len(path) and len(ij_run) >= 3:
-                fx[-2] = 1  # preserve arrival heading at landing
-            ij_run = cpu.smooth_run(G.nx, own_trk_pair[li], zero_cnt[li], -1, np.array(ij_run, np.int32), fx).tolist()
-        # Collinear merge
-        pts = [G.xy(*ij_run[0])]
-        for q in range(1, len(ij_run) - 1):
-            (ax, ay), (bx, by), (cx, cy) = ij_run[q - 1], ij_run[q], ij_run[q + 1]
-            if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) != 0:
-                pts.append(G.xy(bx, by))
-        if len(ij_run) > 1:
-            pts.append(G.xy(*ij_run[-1]))
-        runs.append((li, pts))
-        if e + 1 < len(path):
-            lb = s_arr[e + 1]
-            c_tr = c_arr[e]
-            # Pick lowest-cost legal via type on own_via_pair
-            need = (1 << li) | (1 << lb)
-            best_vt, best_c = 0, float('inf')
-            for vt in range(M.nvt):
-                if (int(M.vt_rl_mask[vt]) & need) != need:
-                    continue
-                if own_via_pair[vt].reshape(-1)[c_tr] == -1 and float(vtc[vt]) < best_c:
-                    best_c, best_vt = float(vtc[vt]), vt
-            trans.append((*G.xy(c_tr % G.nx, c_tr // G.nx), li, lb, best_vt))
-        k = e + 1
-
-    # Choose global orientation sign (+1 = left is P, -1 = right is P) so launch connects without crossing
-    first_pts = runs[0][1]
-    if len(first_pts) >= 2:
-        l0, r0 = _miter_offset_polyline(first_pts, h_off)
-        d_same = math.hypot(st0_p[-1][0] - l0[0][0], st0_p[-1][1] - l0[0][1]) + \
-                 math.hypot(st0_n[-1][0] - r0[0][0], st0_n[-1][1] - r0[0][1])
-        d_swap = math.hypot(st0_p[-1][0] - r0[0][0], st0_p[-1][1] - r0[0][1]) + \
-                 math.hypot(st0_n[-1][0] - l0[0][0], st0_n[-1][1] - l0[0][1])
-        left_is_p = d_same <= d_swap
-    else:
-        left_is_p = True
-
-    # Materialise exact parallel P and N segments + symmetric vias across all runs
-    segs_p, segs_n = [], []
-    vias_p, vias_n = [], []
-
-    run_p_pts, run_n_pts = [], []
-    for li, pts in runs:
-        if len(pts) >= 2:
-            lp, rp = _miter_offset_polyline(pts, h_off)
-            pp_pts, nn_pts = (lp, rp) if left_is_p else (rp, lp)
-        else:
-            # Single-point run (via right at endpoint)
-            pp_pts = [pts[0]]
-            nn_pts = [pts[0]]
-        run_p_pts.append((li, pp_pts))
-        run_n_pts.append((li, nn_pts))
-
-    # Connect source pads -> first coupled run start
-    li0, p0_list = run_p_pts[0]
-    _, n0_list = run_n_pts[0]
-    st0_p_final = _octi_stub(ep0['p_pos'], p0_list[0])
-    st0_n_final = _octi_stub(ep0['n_pos'], n0_list[0])
-    if _segs_intersect(st0_p_final[0], st0_p_final[-1], st0_n_final[0], st0_n_final[-1]):
-        # Flip polarity cleanly if needed
-        left_is_p = not left_is_p
-        run_p_pts, run_n_pts = run_n_pts, run_p_pts
-        li0, p0_list = run_p_pts[0]
-        _, n0_list = run_n_pts[0]
-        st0_p_final = _octi_stub(ep0['p_pos'], p0_list[0])
-        st0_n_final = _octi_stub(ep0['n_pos'], n0_list[0])
-
-    segs_p += _seg_list_from_pts(li0, st0_p_final, w)
-    segs_n += _seg_list_from_pts(li0, st0_n_final, w)
-
-    # Emit each run + symmetric via pair transitions between runs
-    for r_idx in range(len(runs)):
-        li, pp_pts = run_p_pts[r_idx]
-        _, nn_pts = run_n_pts[r_idx]
-        segs_p += _seg_list_from_pts(li, pp_pts, w)
-        segs_n += _seg_list_from_pts(li, nn_pts, w)
-        if r_idx < len(trans):
-            vx, vy, la, lb, vt = trans[r_idx]
-            hv = vt_hv[vt]
-            # Direction across transition (perpendicular to P-N separation vector)
-            dp_x = pp_pts[-1][0] - nn_pts[-1][0]
-            dp_y = pp_pts[-1][1] - nn_pts[-1][1]
-            dlen = math.hypot(dp_x, dp_y)
-            if dlen < 1e-6:
-                nx_v, ny_v = 0.0, 1.0
-            else:
-                nx_v, ny_v = dp_x / dlen, dp_y / dlen
-            vp = (round(vx + hv * nx_v, 6), round(vy + hv * ny_v, 6))
-            vn = (round(vx - hv * nx_v, 6), round(vy - hv * ny_v, 6))
-            vias_p.append((vp[0], vp[1], vt))
-            vias_n.append((vn[0], vn[1], vt))
-            # Fan out from run end on la -> symmetric vias -> next run start on lb
-            segs_p += _seg_list_from_pts(la, _octi_stub(pp_pts[-1], vp), w)
-            segs_n += _seg_list_from_pts(la, _octi_stub(nn_pts[-1], vn), w)
-            nxt_li, nxt_p = run_p_pts[r_idx + 1]
-            _, nxt_n = run_n_pts[r_idx + 1]
-            segs_p += _seg_list_from_pts(nxt_li, _octi_stub(vp, nxt_p[0]), w)
-            segs_n += _seg_list_from_pts(nxt_li, _octi_stub(vn, nxt_n[0]), w)
-
-    # Connect last coupled run end -> target pads (straight-first from coupled end, diagonal out to wide pads)
-    li_end, p_end = run_p_pts[-1]
-    _, n_end = run_n_pts[-1]
-    st1_p_final = _octi_stub(ep1['p_pos'], p_end[-1])[::-1]
-    st1_n_final = _octi_stub(ep1['n_pos'], n_end[-1])[::-1]
-    segs_p += _seg_list_from_pts(li_end, st1_p_final, w)
-    segs_n += _seg_list_from_pts(li_end, st1_n_final, w)
-
+    segs_p, segs_n, vias_p, vias_n = best_mat
     # Register & stamp P and N as protected routes
     router.extra_segs[p_net] = segs_p
     router.extra_vias[p_net] = vias_p
@@ -524,12 +633,29 @@ def route_diff_pair(router, dp):
 
 
 def route_all_diff_pairs(router):
-    """Route all unrouted differential pairs in `router.m.prob.diff_pairs` before single-ended negotiation."""
-    dps = router.m.prob.diff_pairs
+    """Route all unrouted differential pairs in `router.m.prob.diff_pairs` before single-ended negotiation.
+
+    Orders outer-edge pairs first so pairs adjacent to narrow board margins claim direct same-layer channels
+    without forcing long layer-change detours across inner parts.
+    """
+    M, P = router.m, router.m.prob
+    dps = list(P.diff_pairs)
     if not dps:
         return []
+    bx0, by0, bx1, by1 = P.outline_bbox()
+    ordered = []
+    for idx, dp in enumerate(dps):
+        pi, ni = P.net_by_name.get(dp['p']), P.net_by_name.get(dp['n'])
+        eps = _pair_pad_endpoints(M, pi['id'], ni['id']) if (pi and ni) else []
+        if len(eps) == 2:
+            edge_d = sum(min(ep['p_pos'][1] - by0, by1 - ep['p_pos'][1]) for ep in eps)
+        else:
+            edge_d = 999.0
+        ordered.append((round(edge_d, 1), idx, dp))
+    ordered.sort(key=lambda x: (x[0], x[1]))
+
     results = []
-    for dp in dps:
+    for _, _, dp in ordered:
         res = route_diff_pair(router, dp)
         if res is not None:
             results.append(res)

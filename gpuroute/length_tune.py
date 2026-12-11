@@ -191,7 +191,7 @@ def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=
 
 
 def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.0,
-                     partner_segs=None, partner_gap=0.0, prefer_ends=False):
+                     partner_segs=None, partner_gap=0.0, prefer_ends=False, partner_net=None):
     """Add up to `delta_needed` mm to `net` using 45-degree serpentine meanders. Returns actual mm added."""
     if delta_needed <= 1e-3:
         return 0.0
@@ -201,8 +201,11 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
     if not segs:
         return 0.0
 
-    # Temporarily unstamp net so candidate legality checks see only OTHER nets
+    # Temporarily unstamp net (and diff-pair partner, which is checked with exact geometry via partner_segs)
+    # so coarse grid-inflated partner stamps never falsely block outward phase-matching bumps.
     router.stamp(net, -1)
+    if partner_net is not None:
+        router.stamp(partner_net, -1)
     added_total = 0.0
     cl = max(P.clearance(net, net), P.rules.get('min_clearance', 0.15))
 
@@ -245,24 +248,28 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
                 other_own.append(s_)
 
         max_bumps = max(1, int(math.floor((usable + gap_b) / (w_bump + gap_b))))
+        if partner_segs is not None:
+            max_bumps = min(6, max_bumps)
+        min_amp = max(0.24, 1.1 * w) if rem > 0.22 else 0.14
         best_cand = None  # (abs_err, added, cand_segs)
 
-        # Try symmetric alternating (+1/-1), all +1, and all -1 side patterns, increasing bump count as needed
-        patterns = ('alt+', 'alt-', '+', '-')
+        # Differential-pair phase bumps stay strictly single-sided outward ('+', '-') so they never weave
+        # toward the partner leg; single-ended bus meanders prefer single-sided trombones before alternating.
+        patterns = ('+', '-') if partner_segs is not None else ('+', '-', 'alt+', 'alt-')
         for nb in range(1, max_bumps + 1):
             span_used = nb * w_bump + (nb - 1) * gap_b
             if span_used > usable + 1e-9:
                 break
             s_start = m_end + 0.5 * (usable - span_used)
             amp_exact = _amp_for_delta(rem / nb, c_max, w_bump)
-            amp_cap = min(max_amp, max(0.08, amp_exact))
+            amp_cap = min(max_amp, max(min_amp, amp_exact))
             amps_to_try = [amp_cap]
-            if amp_cap > 0.20:
-                amps_to_try += [amp_cap * f for f in (0.75, 0.55, 0.40, 0.28, 0.18)]
+            if amp_cap > min_amp * 1.4:
+                amps_to_try += [max(min_amp, amp_cap * f) for f in (0.75, 0.55, 0.40)]
             found_for_nb = False
             for pat in patterns:
                 for amp in amps_to_try:
-                    if amp < 0.06:
+                    if amp < min_amp - 1e-6:
                         continue
                     pts = [(x1, y1)]
                     tot_add = 0.0
@@ -313,7 +320,11 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
         old_segs = router.extra_segs[net]
         router.extra_segs[net] = new_all
         router.stamp(net, +1)
-        if router.conflicts_near(net) or not router.pour_ok():
+        # Check conflicts against all non-partner nets (partner clearance is verified exactly via partner_segs)
+        has_conflict = bool(router.conflicts_near(net))
+        if partner_net is not None:
+            router.stamp(partner_net, +1)
+        if has_conflict or not router.pour_ok():
             router.stamp(net, -1)
             router.extra_segs[net] = old_segs
             router.stamp(net, +1)
@@ -322,6 +333,8 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
         return added_total
 
     router.stamp(net, +1)
+    if partner_net is not None:
+        router.stamp(partner_net, +1)
     return 0.0
 
 
@@ -347,7 +360,7 @@ def tune_diff_pair_skew(router, dp):
     partner_segs, _ = router.net_geometry_hdi(long_net)
     added = _tune_single_net(
         router, short_net, skew0, meander_gap_mult=2.5, max_amp=1.5,
-        partner_segs=partner_segs, partner_gap=gap, prefer_ends=True,
+        partner_segs=partner_segs, partner_gap=gap, prefer_ends=True, partner_net=long_net,
     )
     lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
     skew1 = abs(lp1 - ln1)
@@ -393,12 +406,12 @@ def tune_length_group(router, lg):
         need = target - net_total_length(router, n)
         if need <= max_skew * 0.4:
             continue
-        p_segs, p_gap = None, 0.0
+        p_segs, p_gap, p_id = None, 0.0, None
         if n in dp_partner:
-            pid, p_gap = dp_partner[n]
-            p_segs, _ = router.net_geometry_hdi(pid)
+            p_id, p_gap = dp_partner[n]
+            p_segs, _ = router.net_geometry_hdi(p_id)
         added = _tune_single_net(router, n, need, meander_gap_mult=gap_mult, max_amp=3.5,
-                                 partner_segs=p_segs, partner_gap=p_gap)
+                                 partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
         if added > 1e-3:
             tuned_count += 1
 
