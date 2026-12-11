@@ -3,6 +3,18 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.3] - 2026-12-11
+
+### Added
+- **Maximum board temperature cap (`--max-board-c` / `physics.defaults.max_board_c`)**: Adds an explicit maximum board temperature constraint enforced by `gpuroute.signoff` alongside exact steady-state isothermal equilibrium floor reporting.
+- **Closed-loop 3D thermal via stitching (`physroute.add_thermal_vias` / `Params.thermal_vias`)**: Solves the 3D thermal field after routing, populates legally-checked Type VII thermal via arrays strictly inside declared exposed pads (`ep`), ties thermal vias and GND stitching rings around parts exceeding `max_board_c`, and re-solves to verify peak reduction.
+
+### Fixed
+- **Coupled differential-pair pad exits & launch selection (`gpuroute/diffpair.py`)**: Builds pair-dilated legality maps before launch selection so fine-pitch and long-pad connectors escape adjacent pad halos; selects diagonal-first vs. axis-first octilinear stubs to match trunk headings with tighter midpoint coupling; eliminates 180° miter fold-back hairpins and `135°` via-stub kinks; hard-rejects acute/backward (`> 95°`) turns; adds soft pad-proximity keep-clear cost; and orders outer-edge pairs first.
+- **Outward differential-pair phase-bump tuning (`gpuroute/length_tune.py`)**: Uses strictly single-sided outward 45° bumps with a clean minimum amplitude (`>= max(0.24 mm, 1.1W)`) for differential pairs (eliminating micro-sawtooth ripples) and unstamps the partner leg during exact-geometry candidate checks.
+- **Escalating mutual-pinch rip-up (`gpuroute/router.py`)**: Excludes `protected_nets` from rip-up blocker sets and widens the rip-up neighborhood (`1.5 → 2.5 mm`) on mutual pinches or repeated stalls.
+- **Thermal source pad selection (`gpuroute/signoff.py`)**: Skips floating NC (`net=0`) pads when distributing heat across non-exposed-pad components.
+
 ## [0.3.2] - 2026-12-11
 
 ### Added
