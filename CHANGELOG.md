@@ -3,6 +3,17 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.2] - 2026-12-11
+
+### Added
+- **Per-layer routing cost bias (`--layer-cost` / `Params.layer_cost`)**: Supports explicit per-layer multipliers (e.g. `1.0,1.25`) or `auto` to keep opposite-layer underpasses short and local to crossings on single-sided SMD boards while preserving A* admissibility and CPU/GPU parity.
+- **Plane-net fanout via cost (`Params.plane_via_cost`)**: Separates plane-drop via cost from signal layer-change via cost across CPU and GPU search/polish kernels so dense `GND`/power SMD arrays drop straight to solid internal planes instead of daisy-chaining across signal buses.
+- **Placer structured 1-D array preservation & CLI controls (`gpuroute.placer`)**: Added `--max-move` CLI override, comma-separated reference list support alongside regexes in `--movable`, and coherent 1-D passive array detection/gutter nudging (`_detect_arrays`, `_nudge_arrays`).
+
+### Fixed
+- **Placer zero-overlap legalization**: Replaced single-grid inflated occupancy (which double-counted margins and could leave unplaced passives overlapping moved QFN pads) with dual occupancy (`occ_real` + `occ_guard`) and a progressive fallback ladder guaranteeing zero courtyard overlaps.
+- **Via-reduction detour cap (`optimize.reduce_vias`)**: Bounded single-net and pairwise detour budgets (`max_detour_per_via=3.5`, `max_total_detour=10.0`, 18% relative cap) to prevent board-wrapping detours on multi-via nets.
+
 ## [0.3.1] - 2026-12-06
 
 ### Fixed
