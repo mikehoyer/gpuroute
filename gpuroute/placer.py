@@ -283,6 +283,10 @@ class Placer:
     def movable(self, regex=None):
         PL = self.PL
         if regex:
+            # Accept either a comma-separated reference list (e.g. "R1,R2,C1") or a regex (e.g. "(R|C)\\d+").
+            if ',' in regex and not any(ch in regex for ch in '()[]*+?|^$\\'):
+                refs = {s.strip() for s in regex.split(',') if s.strip()}
+                return sorted(r for r, P in PL.parts.items() if r in refs and P.pads and P.cls != 'mechanical')
             rx = re.compile(regex)
             return sorted(r for r, P in PL.parts.items() if rx.fullmatch(r) and P.pads and P.cls != 'mechanical')
         if self.side.get('movable'):
@@ -435,10 +439,219 @@ class Placer:
         Y = spsolve(A, by)
         return {r: (float(X[k]), float(Y[k])) for r, k in idx.items()}
 
+    # ------------------------------------------------------------ structured 1-D arrays
+    def _detect_arrays(self, mov, dec):
+        """Detect structured 1-D arrays of >= 4 collinear, identically-packaged small passives
+        (excluding decoupling caps assigned to IC pins) so bus/channel rows are nudged coherently
+        without scrambling planar pin order or rotating parts."""
+        PL = self.PL
+        mov_set = set(mov)
+        groups = defaultdict(list)
+        for r in mov:
+            if r in dec:
+                continue
+            P = PL.parts[r]
+            if P.cls not in ('chip_small', 'discrete_small') or len(P.pads) != 2:
+                continue
+            rot_key = round(float(P.fp.get('rot', 0.0)) % 180.0, 1)
+            # Also distinguish vertical vs horizontal pad orientation when rot==0
+            dx = abs(P.pads[0]['pos'][0] - P.pads[1]['pos'][0])
+            dy = abs(P.pads[0]['pos'][1] - P.pads[1]['pos'][1])
+            ori = 'v' if dy >= dx else 'h'
+            groups[(P.fp['lib'], P.side, rot_key, ori)].append(r)
+
+        arrays = []
+        used = set()
+        for _, refs in sorted(groups.items()):
+            if len(refs) < 4:
+                continue
+            for axis in ('h', 'v'):
+                # Cluster along the transverse coordinate (y for horizontal row, x for vertical col)
+                t_idx = 1 if axis == 'h' else 0
+                a_idx = 0 if axis == 'h' else 1
+                avail = [r for r in refs if r not in used]
+                if len(avail) < 4:
+                    continue
+                avail.sort(key=lambda r: (PL.parts[r].fp['pos'][t_idx], PL.parts[r].fp['pos'][a_idx], r))
+                clusters = []
+                cur = [avail[0]]
+                for r in avail[1:]:
+                    if abs(PL.parts[r].fp['pos'][t_idx] - PL.parts[cur[0]].fp['pos'][t_idx]) <= 0.25:
+                        cur.append(r)
+                    else:
+                        clusters.append(cur)
+                        cur = [r]
+                clusters.append(cur)
+                for cl in clusters:
+                    if len(cl) < 4:
+                        continue
+                    cl.sort(key=lambda r: (PL.parts[r].fp['pos'][a_idx], r))
+                    coords = [PL.parts[r].fp['pos'][a_idx] for r in cl]
+                    gaps = [coords[i + 1] - coords[i] for i in range(len(coords) - 1)]
+                    med = float(np.median(gaps))
+                    if not (0.5 <= med <= 5.0):
+                        continue
+                    good = sum(1 for g_ in gaps if 0.65 * med <= g_ <= 1.55 * med)
+                    if good >= 0.75 * len(gaps):
+                        arrays.append(dict(axis=axis, refs=cl, pitch=med, side=PL.parts[cl[0]].side))
+                        used.update(cl)
+        return arrays
+
+    @staticmethod
+    def _stamp_court(occ, x0, y0, nx, ny, g, pts, cx, cy, margin=0.0):
+        hx0, hx1 = pts[:, 0].min() - margin, pts[:, 0].max() + margin
+        hy0, hy1 = pts[:, 1].min() - margin, pts[:, 1].max() + margin
+        i0 = max(0, min(nx, int(math.floor((cx + hx0 - x0) / g))))
+        i1 = max(i0, min(nx, int(math.ceil((cx + hx1 - x0) / g)) + 1))
+        j0 = max(0, min(ny, int(math.floor((cy + hy0 - y0) / g))))
+        j1 = max(j0, min(ny, int(math.ceil((cy + hy1 - y0) / g)) + 1))
+        if i1 > i0 and j1 > j0:
+            occ[j0:j1, i0:i1] = True
+
+    @staticmethod
+    def _court_free(occ, x0, y0, nx, ny, g, pts, cx, cy, margin=0.0):
+        hx0, hx1 = pts[:, 0].min() - margin, pts[:, 0].max() + margin
+        hy0, hy1 = pts[:, 1].min() - margin, pts[:, 1].max() + margin
+        i0 = int(math.floor((cx + hx0 - x0) / g))
+        i1 = int(math.ceil((cx + hx1 - x0) / g)) + 1
+        j0 = int(math.floor((cy + hy0 - y0) / g))
+        j1 = int(math.ceil((cy + hy1 - y0) / g)) + 1
+        if i0 < 0 or j0 < 0 or i1 > nx or j1 > ny:
+            return False
+        return not bool(occ[j0:j1, i0:i1].any())
+
+    def _nudge_arrays(self, arrays, O, marg):
+        """Coherently nudge structured 1-D passive arrays (preserving monotonic channel order and
+        orientation). When an array sits directly above/below a parallel row whose facing pads drop
+        to a plane net, tests aligning the array into the inter-column gutter to open straight
+        signal lanes and unobstructed plane-via pads."""
+        x0, y0, nx, ny, g = O['x0'], O['y0'], O['nx'], O['ny'], O['g']
+        PL = self.PL
+        fps = {f['ref']: f for f in self.d['footprints']}
+        max_move = self.R.v('place.placer.max_move')
+        plane_nets = {z['net'] for z in self.d.get('zones', ()) if z.get('net', 0) > 0}
+        # Map net -> fixed/external pad coordinates for quick array HPWL delta
+        arr_all = {r for a in arrays for r in a['refs']}
+        net_ext = defaultdict(list)
+        for p in self.d['pads']:
+            if p['net'] > 0 and p['net'] not in plane_nets and p['ref'] not in arr_all:
+                net_ext[p['net']].append(tuple(p['pos']))
+
+        moves = {}
+        # Process arrays with plane-via rows first (stay anchored) or top-to-bottom deterministically
+        def _has_plane_pad(a):
+            return any(p['net'] in plane_nets for r in a['refs'] for p in PL.parts[r].pads)
+
+        ordered = sorted(arrays, key=lambda a: (not _has_plane_pad(a), a['refs'][0]))
+        placed_rows = []
+        for a in ordered:
+            sd = a['side']
+            refs = a['refs']
+            axis = a['axis']
+            pitch = a['pitch']
+            c_pts = []
+            orig_pos = []
+            for r in refs:
+                P = PL.parts[r]
+                cx, cy = fps[r]['pos']
+                c = np.vstack(P.court)
+                c_pts.append(c - np.array([cx, cy]))
+                orig_pos.append((cx, cy))
+
+            # Candidate per-part positions: start with identity (no move)
+            candidates = [(0.0, orig_pos)]
+            # If this horizontal row has NO plane pads and sits right above a placed horizontal plane-pad row
+            # of the same count, generate gutter-aligned candidates (shift x_k to x_partner_k +/- 0.30*pitch)
+            if axis == 'h' and not _has_plane_pad(a):
+                y_mean = float(np.mean([p[1] for p in orig_pos]))
+                for pr in placed_rows:
+                    if pr['axis'] != 'h' or len(pr['pos']) != len(refs) or not pr['has_plane']:
+                        continue
+                    dy_row = pr['y'] - y_mean
+                    if 1.0 <= abs(dy_row) <= 4.0:
+                        sign_away = -1.0 if dy_row > 0 else 1.0
+                        # Open enough vertical clearance (>= 2.55 mm center-to-center) for a dedicated
+                        # plane-drop via above the lower row's facing pad, plus gutter alignment.
+                        need_open = max(0.0, 2.65 - abs(dy_row))
+                        dy_opts = sorted({0.0, round(0.5 * need_open, 2), round(need_open, 2),
+                                          round(min(1.5, need_open + 0.35), 2)})
+                        for gfrac in (-0.30, 0.30, -0.26, 0.26):
+                            for dy_mag in dy_opts:
+                                dy_shift = dy_mag * sign_away
+                                cand_pos = [
+                                    (round(pr['pos'][k][0] + gfrac * pr['pitch'], 4),
+                                     round(orig_pos[k][1] + dy_shift, 4))
+                                    for k in range(len(refs))
+                                ]
+                                if all(math.hypot(cand_pos[k][0] - orig_pos[k][0],
+                                                  cand_pos[k][1] - orig_pos[k][1]) <= max_move
+                                       for k in range(len(refs))):
+                                    # Prefer candidates that open a full plane-via landing corridor
+                                    via_bonus = -3.0 if (abs(dy_row) + dy_mag) >= 2.55 else -1.5 * dy_mag
+                                    candidates.append((-2.0 + via_bonus, cand_pos))
+
+            # Evaluate candidates: check zero overlap against occ_real (and pairwise within array)
+            best_score = None
+            best_pos = orig_pos
+            for bonus, cand_pos in candidates:
+                legal = True
+                # Verify against existing fixed/placed occupancy
+                for k, (px, py) in enumerate(cand_pos):
+                    if not self._court_free(O['occ_real'][sd], x0, y0, nx, ny, g, c_pts[k], px, py, 0.0):
+                        legal = False
+                        break
+                if not legal:
+                    continue
+                # Verify pairwise non-overlap among array members
+                for k in range(len(cand_pos) - 1):
+                    x1_max = cand_pos[k][0] + c_pts[k][:, 0].max()
+                    x2_min = cand_pos[k + 1][0] + c_pts[k + 1][:, 0].min()
+                    if axis == 'h' and x1_max > x2_min:
+                        legal = False
+                        break
+                    y1_max = cand_pos[k][1] + c_pts[k][:, 1].max()
+                    y2_min = cand_pos[k + 1][1] + c_pts[k + 1][:, 1].min()
+                    if axis == 'v' and y1_max > y2_min:
+                        legal = False
+                        break
+                if not legal:
+                    continue
+                # Score = displacement + net pull to external pins + gutter alignment bonus
+                cost = bonus
+                for k, r in enumerate(refs):
+                    dx = cand_pos[k][0] - orig_pos[k][0]
+                    dy = cand_pos[k][1] - orig_pos[k][1]
+                    cost += 0.05 * math.hypot(dx, dy)
+                    for p in PL.parts[r].pads:
+                        if p['net'] in net_ext:
+                            px_new = p['pos'][0] + dx
+                            py_new = p['pos'][1] + dy
+                            for ex, ey in net_ext[p['net']]:
+                                cost += 0.02 * (abs(px_new - ex) + abs(py_new - ey))
+                if best_score is None or cost < best_score - 1e-6:
+                    best_score = cost
+                    best_pos = cand_pos
+
+            # Commit chosen array positions into occupancy maps
+            for k, r in enumerate(refs):
+                px, py = best_pos[k]
+                self._stamp_court(O['occ_real'][sd], x0, y0, nx, ny, g, c_pts[k], px, py, 0.0)
+                self._stamp_court(O['occ_guard'][sd], x0, y0, nx, ny, g, c_pts[k], px, py, self.dfa_margin(PL.parts[r]))
+                if math.hypot(px - orig_pos[k][0], py - orig_pos[k][1]) > 1e-4:
+                    moves[r] = dict(pos=(round(px, 4), round(py, 4)), drot=0.0, side=sd, margin=0.0)
+            placed_rows.append(dict(
+                axis=axis, pos=best_pos, pitch=pitch,
+                y=float(np.mean([p[1] for p in best_pos])),
+                has_plane=_has_plane_pad(a),
+            ))
+        return moves
+
     # ------------------------------------------------------------ legalisation
     def occupancy(self, mov, g):
         """Per side: blocked cells (fixed parts' courtyards, edge band, keep-outs that forbid pads), and region labels
-        of the free space with keep-outs as walls."""
+        of the free space with keep-outs as walls. Returns both `occ_real` (exact courtyards) and `occ_guard`
+        (exact fixed courtyards + margin-inflated placed movables so adjacent movables meet max(m_A, m_B)
+        without double-counting)."""
         from scipy import ndimage
         xs = [p[0] for r in self.d['outline'] for p in r['outer']]
         ys = [p[1] for r in self.d['outline'] for p in r['outer']]
@@ -461,7 +674,8 @@ class Placer:
             for reg in k['outline']:
                 dd, ins, db = geom.poly_region_dist(X, Y, reg)
                 walls |= ins
-        occ = {}
+        occ_real = {}
+        occ_guard = {}
         lab = {}
         for sd in ('F', 'B'):
             o = base | walls
@@ -494,13 +708,15 @@ class Placer:
                 j0, j1 = max(0, int((by0 - y0) / g)), min(ny, int(math.ceil((by1 - y0) / g)) + 1)
                 if i1 > i0 and j1 > j0:
                     o[j0:j1, i0:i1] |= geom.prim_dist(X[j0:j1, i0:i1], Y[j0:j1, i0:i1], pts, r) <= grow
-            occ[sd] = o
+            occ_real[sd] = o.copy()
+            occ_guard[sd] = o.copy()
             lab[sd] = ndimage.label(~(base | walls))[0]
-        return dict(x0=x0, y0=y0, nx=nx, ny=ny, g=g, occ=occ, lab=lab)
+        return dict(x0=x0, y0=y0, nx=nx, ny=ny, g=g, occ=occ_real, occ_real=occ_real, occ_guard=occ_guard, lab=lab)
 
-    def legalise(self, mov, target, margins, assign_sides=False):
+    def legalise(self, mov, target, margins, assign_sides=False, O=None):
         g = self.R.v('place.placer.grid')
-        O = self.occupancy(mov, g)
+        if O is None:
+            O = self.occupancy(mov, g)
         x0, y0, nx, ny = O['x0'], O['y0'], O['nx'], O['ny']
         fps = {f['ref']: f for f in self.d['footprints']}
         moves = {}
@@ -518,54 +734,106 @@ class Placer:
                 # rule-based side assignment (PL-SIDE-*): current side first when it is allowed
                 allowed, _ = self.PL.allowed_sides(P)
                 sides = ([P.side] if P.side in allowed else []) + [s_ for s_ in allowed if s_ != P.side]
-            best = None
+            m_full = float(margins.get(r, 0.0))
+            dfa_m = float(self.dfa_margin(P))
+            # Progressive fallback ladder: guarantees zero courtyard overlap even under dense packing
+            ladder = [
+                (m_full, True, True),
+                (dfa_m, True, True),
+                (dfa_m, False, True),
+                (0.0, False, True),
+                (dfa_m, False, False),
+                (0.0, False, False),
+            ]
+            # Deduplicate consecutive identical trials
+            seen_l = set()
+            trials = []
+            for tr in ladder:
+                key = (round(tr[0], 4), tr[1], tr[2])
+                if key not in seen_l:
+                    seen_l.add(key)
+                    trials.append(tr)
+
+            # Precompute SATs per side for occ_real and occ_guard
+            sats = {}
             for sd in sides:
-                lab = O['lab'][sd][min(ny - 1, max(0, cj)), min(nx - 1, max(0, ci))]
-                o = O['occ'][sd].astype(np.int32)
-                sat = np.zeros((ny + 1, nx + 1), np.int32)
-                sat[1:, 1:] = o.cumsum(0).cumsum(1)
-                for drot in (0.0, 90.0):
-                    c = np.vstack(P.court)
-                    cx, cy = fp['pos']
-                    pts = np.array([rot_pt(q[0] - cx, q[1] - cy, drot) for q in c])
-                    m = margins.get(r, 0.0)
-                    hx0, hx1 = pts[:, 0].min() - m, pts[:, 0].max() + m
-                    hy0, hy1 = pts[:, 1].min() - m, pts[:, 1].max() + m
-                    wi = int(math.ceil((hx1 - hx0) / g)) + 1
-                    hj = int(math.ceil((hy1 - hy0) / g)) + 1
-                    if wi > nx or hj > ny:
-                        continue
-                    win = sat[hj:, wi:] - sat[:-hj, wi:] - sat[hj:, :-wi] + sat[:-hj, :-wi]
-                    jj, ii = np.nonzero(win == 0)
-                    if not len(jj):
-                        continue
-                    # window (ii, jj) covers cells ii..ii+wi-1: part position = window corner - (hx0, hy0)
-                    px = x0 + ii * g - hx0
-                    py = y0 + jj * g - hy0
-                    pi = np.clip(np.rint((px - x0) / g).astype(int), 0, nx - 1)
-                    pj = np.clip(np.rint((py - y0) / g).astype(int), 0, ny - 1)
-                    same = O['lab'][sd][pj, pi] == lab
-                    if lab > 0 and same.any():
-                        px, py, ii, jj = px[same], py[same], ii[same], jj[same]
-                    near = (px - fp['pos'][0]) ** 2 + (py - fp['pos'][1]) ** 2 <= max_move ** 2
-                    if r in dec:
-                        # High-frequency decoupling caps assigned by decap_owners() may travel across the board to
-                        # reach their IC power pin (PL-DECAP-1).
-                        near |= (px - tx) ** 2 + (py - ty) ** 2 <= max_move ** 2
-                    if not near.any():
-                        continue
-                    px, py, ii, jj = px[near], py[near], ii[near], jj[near]
-                    d2 = (px - tx) ** 2 + (py - ty) ** 2 + (0.5 if sd != P.side else 0.0) + (0.01 if drot else 0.0)
-                    k = int(np.argmin(d2))
-                    cand = (float(d2[k]), sd, drot, float(px[k]), float(py[k]), int(ii[k]), int(jj[k]), wi, hj)
-                    if best is None or cand[0] < best[0]:
-                        best = cand
+                sr = np.zeros((ny + 1, nx + 1), np.int32)
+                sr[1:, 1:] = O['occ_real'][sd].astype(np.int32).cumsum(0).cumsum(1)
+                sg = np.zeros((ny + 1, nx + 1), np.int32)
+                sg[1:, 1:] = O['occ_guard'][sd].astype(np.int32).cumsum(0).cumsum(1)
+                sats[sd] = (sr, sg)
+
+            c_raw = np.vstack(P.court)
+            cx0, cy0 = fp['pos']
+            rot_pts = {drot: np.array([rot_pt(q[0] - cx0, q[1] - cy0, drot) for q in c_raw]) for drot in (0.0, 90.0)}
+
+            best = None
+            used_m = 0.0
+            for m_try, use_guard, enforce_max_move in trials:
+                for sd in sides:
+                    lab = O['lab'][sd][min(ny - 1, max(0, cj)), min(nx - 1, max(0, ci))]
+                    sr, sg = sats[sd]
+                    for drot in (0.0, 90.0):
+                        pts = rot_pts[drot]
+                        # Real courtyard window (checked against occ_guard when use_guard else occ_real)
+                        rx0, rx1 = pts[:, 0].min(), pts[:, 0].max()
+                        ry0, ry1 = pts[:, 1].min(), pts[:, 1].max()
+                        # Grown courtyard window (checked against occ_real so gap >= m_try from fixed & placed)
+                        hx0, hx1 = rx0 - m_try, rx1 + m_try
+                        hy0, hy1 = ry0 - m_try, ry1 + m_try
+                        wi = int(math.ceil((hx1 - hx0) / g)) + 1
+                        hj = int(math.ceil((hy1 - hy0) / g)) + 1
+                        if wi > nx or hj > ny:
+                            continue
+                        win_real = sr[hj:, wi:] - sr[:-hj, wi:] - sr[hj:, :-wi] + sr[:-hj, :-wi]
+                        jj, ii = np.nonzero(win_real == 0)
+                        if not len(jj):
+                            continue
+                        px = x0 + ii * g - hx0
+                        py = y0 + jj * g - hy0
+                        if use_guard:
+                            # Also ensure the part's real courtyard clears all previously placed guard margins
+                            r_wi = int(math.ceil((rx1 - rx0) / g)) + 1
+                            r_hj = int(math.ceil((ry1 - ry0) / g)) + 1
+                            ri = np.clip(np.floor((px + rx0 - x0) / g).astype(int), 0, nx - r_wi)
+                            rj = np.clip(np.floor((py + ry0 - y0) / g).astype(int), 0, ny - r_hj)
+                            win_g = (sg[rj + r_hj, ri + r_wi] - sg[rj, ri + r_wi]
+                                     - sg[rj + r_hj, ri] + sg[rj, ri])
+                            ok_g = win_g == 0
+                            if not ok_g.any():
+                                continue
+                            px, py = px[ok_g], py[ok_g]
+                        pi = np.clip(np.rint((px - x0) / g).astype(int), 0, nx - 1)
+                        pj = np.clip(np.rint((py - y0) / g).astype(int), 0, ny - 1)
+                        same = O['lab'][sd][pj, pi] == lab
+                        if lab > 0 and same.any():
+                            px, py = px[same], py[same]
+                        if enforce_max_move:
+                            near = (px - cx0) ** 2 + (py - cy0) ** 2 <= max_move ** 2
+                            if r in dec:
+                                # High-frequency decoupling caps assigned by decap_owners() may travel across the board
+                                # to reach their IC power pin (PL-DECAP-1).
+                                near |= (px - tx) ** 2 + (py - ty) ** 2 <= max_move ** 2
+                            if not near.any():
+                                continue
+                            px, py = px[near], py[near]
+                        d2 = (px - tx) ** 2 + (py - ty) ** 2 + (0.5 if sd != P.side else 0.0) + (0.01 if drot else 0.0)
+                        k = int(np.argmin(d2))
+                        cand = (float(d2[k]), sd, drot, float(px[k]), float(py[k]))
+                        if best is None or cand[0] < best[0]:
+                            best = cand
+                            used_m = m_try
+                if best is not None:
+                    break
             if best is None:
                 self.log(f'placer: no legal spot for {r}; left in place')
+                self._stamp_court(O['occ_real'][P.side], x0, y0, nx, ny, g, rot_pts[0.0], cx0, cy0, 0.0)
+                self._stamp_court(O['occ_guard'][P.side], x0, y0, nx, ny, g, rot_pts[0.0], cx0, cy0, dfa_m)
                 continue
-            _, sd, drot, px, py, ii, jj, wi, hj = best
-            O['occ'][sd][jj:jj + hj, ii:ii + wi] = True
-            moves[r] = dict(pos=(round(px, 4), round(py, 4)), drot=drot, side=sd, margin=round(margins.get(r, 0.0), 3))
+            _, sd, drot, px, py = best
+            self._stamp_court(O['occ_real'][sd], x0, y0, nx, ny, g, rot_pts[drot], px, py, 0.0)
+            self._stamp_court(O['occ_guard'][sd], x0, y0, nx, ny, g, rot_pts[drot], px, py, used_m)
+            moves[r] = dict(pos=(round(px, 4), round(py, 4)), drot=drot, side=sd, margin=round(used_m, 3))
         return moves
 
     def margins(self, mov, dm):
@@ -597,44 +865,74 @@ class Placer:
         return max(0.0, tab[size] - max(0.0, exc))
 
     def run(self, regex=None, assign_sides=False):
+        import copy
         mov = self.movable(regex)
         self.log(f'placer: {len(mov)} movable parts, backend {self.backend}')
         before = self.demand()
-        tgt = self.global_place(mov)
-        # demand at the global positions (parts moved without legality) sizes the channels
-        import copy
-        trial = copy.deepcopy(self.d)
-        fps = {f['ref']: f for f in trial['footprints']}
-        for r, (x, y) in tgt.items():
-            move_part(trial, r, (x, y))
-        pin = [tuple(p['pos']) for p in trial['pads']]
-        mid = self.D.run(pin, self.backend)
-        marg = self.margins(mov, mid)
-        moves = self.legalise(mov, tgt, marg, assign_sides)
-        for r, m in sorted(moves.items()):
-            P = self.PL.parts[r]
-            if m['side'] != P.side:
-                self.flip(r, m['side'])
-            move_part(self.d, r, m['pos'], m['drot'])
+        dec = self.decap_owners(mov)
+        arrays = self._detect_arrays(mov, dec)
+        arr_refs = {r for a in arrays for r in a['refs']}
+        loose = [r for r in mov if r not in arr_refs]
+        if arrays:
+            self.log(f'placer: preserving {len(arrays)} structured 1-D array(s) ({len(arr_refs)} parts), '
+                     f'{len(loose)} loose movable part(s)')
+
+        def _solve_once(loose_list):
+            g = self.R.v('place.placer.grid')
+            all_m = set(loose_list) | arr_refs
+            O = self.occupancy(all_m, g)
+            arr_moves = self._nudge_arrays(arrays, O, {}) if arrays else {}
+            tgt = self.global_place(loose_list)
+            trial = copy.deepcopy(self.d)
+            for r, m_ in arr_moves.items():
+                move_part(trial, r, m_['pos'], m_['drot'])
+            for r, (x, y) in tgt.items():
+                move_part(trial, r, (x, y))
+            pin = [tuple(p['pos']) for p in trial['pads']]
+            mid = self.D.run(pin, self.backend)
+            marg = self.margins(loose_list, mid)
+            loose_moves = self.legalise(loose_list, tgt, marg, assign_sides, O=O)
+            combined = dict(arr_moves)
+            combined.update(loose_moves)
+            cand_d = copy.deepcopy(self.d)
+            for r, m_ in sorted(combined.items()):
+                P = self.PL.parts[r]
+                if m_['side'] != P.side:
+                    self._flip_in(cand_d, r, m_['side'])
+                move_part(cand_d, r, m_['pos'], m_['drot'])
+            cand_dm = self.D.run([tuple(p['pos']) for p in cand_d['pads']], self.backend)
+            return cand_d, cand_dm, combined
+
+        cand_d, after, moves = _solve_once(loose)
+        # Guard: if moving large multi-pin ICs worsened BOTH HPWL and overflow, also try keeping them fixed
+        large_ics = [r for r in loose if len(self.PL.parts[r].pads) >= 8]
+        if large_ics and after['hpwl'] > before['hpwl'] * 1.05 and after['overflow'] >= before['overflow']:
+            loose_no_ic = [r for r in loose if r not in set(large_ics)]
+            c2_d, c2_dm, c2_moves = _solve_once(loose_no_ic)
+            if c2_dm['hpwl'] + 2.0 * c2_dm['overflow'] < after['hpwl'] + 2.0 * after['overflow']:
+                self.log(f'placer: keeping {len(large_ics)} large IC(s) anchored improved HPWL '
+                         f'{after["hpwl"]:.1f} -> {c2_dm["hpwl"]:.1f} mm')
+                cand_d, after, moves = c2_d, c2_dm, c2_moves
+
+        self.d = cand_d
         self.PL = Placement(self.d, self.R, self.side, log=lambda s: None)
-        after = self.demand()
         self.d['placement'] = dict(movable=mov, moves={r: dict(m, pos=list(m['pos'])) for r, m in sorted(moves.items())},
                                    backend=self.backend,
                                    before=dict((k, before[k]) for k in ('hpwl', 'overflow', 'max_cong', 'p95_cong', 'bins_over')),
                                    after=dict((k, after[k]) for k in ('hpwl', 'overflow', 'max_cong', 'p95_cong', 'bins_over')))
         return before, after, moves
 
-    def flip(self, ref, side):
-        """Move a part to the other side: mirror its pads about its own vertical axis and change their layer."""
-        matches = [f for f in self.d['footprints'] if f['ref'] == ref]
+    def _flip_in(self, d, ref, side):
+        """Mirror a part onto `side` inside problem dict `d`."""
+        matches = [f for f in d['footprints'] if f['ref'] == ref]
         if not matches:
             raise KeyError(f'unknown footprint {ref!r}')
         fp = matches[0]
         cx = fp['pos'][0]
-        a, b = self.d['layers'][0]['name'], self.d['layers'][-1]['name']
+        a, b = d['layers'][0]['name'], d['layers'][-1]['name']
         swap_l = lambda L: b if L == a else (a if L == b else L)  # noqa: E731
         mir = lambda q: [round(2 * cx - q[0], 6), q[1]]  # noqa: E731
-        for p in self.d['pads']:
+        for p in d['pads']:
             if p['ref'] != ref:
                 continue
             p['pos'] = mir(p['pos'])
@@ -653,6 +951,10 @@ class Placer:
             bx0, by0, bx1, by1 = fp['bbox']
             fp['bbox'] = [round(2 * cx - bx1, 6), by0, round(2 * cx - bx0, 6), by1]
         fp['side'] = side
+
+    def flip(self, ref, side):
+        """Move a part to the other side: mirror its pads about its own vertical axis and change their layer."""
+        self._flip_in(self.d, ref, side)
 
 
 def render_maps(dm_before, dm_after, D, path, title=''):
@@ -680,11 +982,13 @@ def main():
     ap.add_argument('problem', help='input problem.json path (exported with --footprints)')
     ap.add_argument('out', help='output problem.json path with updated component positions')
     ap.add_argument('--sidecar', help='placement sidecar JSON path (keepouts, fixed/movable parts, height limits)')
-    ap.add_argument('--movable', help='comma-separated list of movable reference designators')
+    ap.add_argument('--movable', help='comma-separated reference list (e.g. R1,R2,C1) or regex (e.g. "(R|C)\\d+")')
     ap.add_argument('--backend', default='auto', choices=('auto', 'cpu', 'cuda', 'hip'),
                     help='congestion solver backend (default: auto)')
     ap.add_argument('--assign-sides', action='store_true',
                     help='allow automatic top/bottom side assignment for movable parts')
+    ap.add_argument('--max-move', type=float, default=None,
+                    help='override max displacement radius in mm (default from placement rules)')
     ap.add_argument('--png', help='directory to save before/after routing congestion heatmaps')
     a = ap.parse_args()
     with open(a.problem) as f:
@@ -694,7 +998,9 @@ def main():
             side = json.load(f)
     else:
         side = None
-    pl = Placer(d, side, backend=a.backend, log=lambda s: print(s, file=sys.stderr))
+    R = rules_mod.load('placement', dict(rules=[dict(id='PL-PLACER-9', key='place.placer.max_move', value=a.max_move)])) \
+        if a.max_move is not None else None
+    pl = Placer(d, side, R=R, backend=a.backend, log=lambda s: print(s, file=sys.stderr))
     before, after, moves = pl.run(a.movable, a.assign_sides)
     with open(a.out, 'w') as f:
         json.dump(pl.d, f, separators=(',', ':'))

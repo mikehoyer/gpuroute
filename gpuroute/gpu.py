@@ -301,7 +301,6 @@ class GpuCore:
         ns = M.ns
         factor = router.factor()
         dirf = router.dirf()
-        vtc = router.vt_costs(p.via_cost)
         arr = (JobC * len(gpu))()
         srcs, sjob, tgts, inits, vbs, oss = [], [], [], [], [], []
         st_off = tile_off = vb_off = os_off = 0
@@ -319,6 +318,7 @@ class GpuCore:
         for k, j in enumerate(gpu):
             i0, j0, i1, j1 = j.roi
             J = arr[k]
+            vtc = router.vt_costs(router.job_via_cost(j.net))
             w, h = self._fill_job_common(J, router, j, TILE, factor, dirf, vtc)
             maxwh = max(maxwh, w + h)
             if j.vblock is not None:
@@ -420,7 +420,6 @@ def run_jobs_dir(core, router, jobs):
     N, nx = core.N, M.grid.nx
     ns = M.ns
     factor, dirf = router.factor(), router.dirf()
-    vtc = router.vt_costs(router.pol_via_cost())
     arr = (JobC * len(jobs))()
     srcs, srcm, srcmask, sjob, tgtm, tgtmask, inits, vbs = [], [], [], [], [], [], [], []
     st_off = m_off = tile_off = vb_off = 0
@@ -428,6 +427,7 @@ def run_jobs_dir(core, router, jobs):
     for k, j in enumerate(jobs):
         i0, j0, i1, j1 = j.roi
         J = arr[k]
+        vtc = router.vt_costs(router.pol_via_cost(j.net))
         w, h = core._fill_job_common(J, router, j, TDIR, factor, dirf, vtc)
         maxwh = max(maxwh, w + h)
         if j.vblock is not None:

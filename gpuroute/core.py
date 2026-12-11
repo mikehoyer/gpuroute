@@ -419,12 +419,13 @@ class CpuCore:
 
     def run_jobs(self, router, jobs):
         p = router.p
-        vtc = router.vt_costs(p.via_cost)
 
         def one(j):
+            vc = router.job_via_cost(j.net)
+            vtc = router.vt_costs(vc)
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
-            j.path, j.cost, exp = self.search(router.S(j.net), j.net, j.roi, j.src, j.tgt, j.pres, p.via_cost,
+            j.path, j.cost, exp = self.search(router.S(j.net), j.net, j.roi, j.src, j.tgt, j.pres, vc,
                                               p.wchange, router.m.grid.g, ps, vb, target_box(router, j), j.osub,
                                               vt_cost=vtc)
             return exp

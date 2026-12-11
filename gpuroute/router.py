@@ -49,6 +49,7 @@ class Params:
     pres_max = 2000.0     # cap: beyond this the GPU's packed cost field overflows (grc_search_batch -1)
     hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
+    plane_via_cost = -1.0  # mm equivalent for plane-net fanout vias (-1 = use via_cost / polish_via_cost)
     neck_down = 0        # 0: off by default (nominal width only, except pads physically unattachable at nominal width);
                          # 1: allow neck-down globally; -1: strictly disable neck-down everywhere
     wchange = 1.0        # cost of a width change (neck-down) at a cell (when neck_down=1 or unattachable pad)
@@ -67,6 +68,9 @@ class Params:
     pref = '-'
     wrong_way = 1.0      # step factor against a layer's preferred direction
     diag_cost = 1.0      # step factor for 45-degree steps (all layers)
+    # optional per-routable-layer step cost multipliers >= 1.0 (e.g. '1.0,1.25' or 'auto' to keep B.Cu
+    # underpasses short and local to crossings; empty = 1.0 on all layers)
+    layer_cost = ''
     # polish: after smoothing, every net is re-routed alone (CPU, hard occupancy) with a direction-aware search:
     # bend costs, orthogonal pad / via exits, no acute turns, T-junctions only perpendicular off straight track runs
     polish = 0
@@ -394,6 +398,25 @@ class Router:
         """[ns, 3] float32 step factors (along x, along y, diagonal) per state layer, all >= 1."""
         M, p = self.m, self.p
         prefs = [q.strip() for q in str(p.pref).split(',')] if p.pref else []
+        lc_spec = str(p.layer_cost).strip() if p.layer_cost else ''
+        lcosts = []
+        if lc_spec.lower() == 'auto':
+            # On 2-signal-layer single-sided SMD boards, gently bias the non-component outer layer (1.20)
+            # so opposite-layer underpasses stay short and local to actual crossings.
+            if M.nr == 2:
+                smd_by_l = [0, 0]
+                rl_map = {L: i for i, L in enumerate(M.rl)}
+                for pad in M.prob.d.get('pads', ()):
+                    if pad.get('kind') == 'smd' and pad.get('net', 0) > 0:
+                        for L in pad.get('layers', ()):
+                            if L in rl_map:
+                                smd_by_l[rl_map[L]] += 1
+                if smd_by_l[0] >= 4 * max(1, smd_by_l[1]):
+                    lcosts = [1.0, 1.20]
+                elif smd_by_l[1] >= 4 * max(1, smd_by_l[0]):
+                    lcosts = [1.20, 1.0]
+        elif lc_spec:
+            lcosts = [float(q.strip()) for q in lc_spec.split(',') if q.strip()]
         out = np.ones((M.ns, 3), np.float32)
         for s_ in range(M.nr * M.NV):
             li = s_ // M.NV
@@ -403,6 +426,8 @@ class Router:
                 out[s_, 1] = p.wrong_way
             elif pr == 'v':
                 out[s_, 0] = p.wrong_way
+            if li < len(lcosts):
+                out[s_, :] *= lcosts[li]
         assert (out >= 1.0).all(), 'direction factors must be >= 1 (A* bound)'
         return out
 
@@ -2769,9 +2794,18 @@ class Router:
             return True
         return bool(self.p.keep_matched and self.m.prob.nets[net].get('matched'))
 
-    def pol_via_cost(self):
+    def job_via_cost(self, net):
+        """Base via cost for `net` during negotiation/cleanup (uses plane_via_cost for plane nets when >= 0)."""
+        if self.p.plane_via_cost >= 0.0 and net in self.m.plane_site:
+            return self.p.plane_via_cost
+        return self.p.via_cost
+
+    def pol_via_cost(self, net=None):
         """Via cost of the polish search and its acceptance metric (polish_via_cost; -1 = max(via_cost, 3.0)):
-        discourages unnecessary vias next to same-net PTH pads or short layer hops."""
+        discourages unnecessary vias next to same-net PTH pads or short layer hops, while honoring
+        plane_via_cost for plane-net fanout vias so power/GND pads drop straight to solid planes."""
+        if net is not None and self.p.plane_via_cost >= 0.0 and net in self.m.plane_site:
+            return self.p.plane_via_cost
         if self.p.polish_via_cost >= 0:
             return self.p.polish_via_cost
         return max(self.p.via_cost, 3.0)
@@ -2871,7 +2905,7 @@ class Router:
                         tot += self.pol_wchange()
                     head = None
                 else:
-                    tot += self.pol_via_cost()
+                    tot += self.pol_via_cost(net)
                     if near is not None and not near.reshape(-1)[cb]:
                         tot += 0.5 * self.far_units()
                     if not (p.via_head and sa < plane and sb < plane):
@@ -3158,9 +3192,10 @@ class PolishCore:
                     print(j.net, int(j.plane), (i1 - i0) * (j1 - j0), len(j.src), len(j.tgt), 0,
                           round((time.perf_counter() - t0) * 1e3 / len(jobs), 1), len(j.path), file=plog, flush=True)
             return
-        via_c, wch_c = router.pol_via_cost(), router.pol_wchange()
-        vtc = router.vt_costs(via_c)
+        wch_c = router.pol_wchange()
         def _one(j):
+            via_c = router.pol_via_cost(j.net)
+            vtc = router.vt_costs(via_c)
             ps = router.m.plane_site.get(j.net) if j.plane else None
             vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
             t0 = time.perf_counter()

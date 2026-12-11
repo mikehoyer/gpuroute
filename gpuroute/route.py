@@ -214,6 +214,8 @@ def main():
                     help='if conflicts remain after max_iter (or stop), drop minimal conflicting nets for 0-conflict output')
     ap.add_argument('--fillets', type=float, default=0.0,
                     help='tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC segments)')
+    ap.add_argument('--layer-cost', default='',
+                    help='per-routable-layer step cost multipliers >= 1.0 (e.g. "1.0,1.25" or "auto")')
     ap.add_argument('--progress-json', action='store_true',
                     help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
@@ -235,6 +237,8 @@ def main():
         kw['best_effort'] = 1
     if a.fillets > 0:
         kw['fillet_mm'] = a.fillets
+    if a.layer_cost:
+        kw['layer_cost'] = a.layer_cost
     if a.optimize_only and 'polish' not in kw:
         kw.setdefault('polish', 1)
         kw.setdefault('clean', 1)

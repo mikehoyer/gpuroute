@@ -1284,7 +1284,7 @@ def _min_vias_needed(router, net):
     return 0 if common else 1
 
 
-def reduce_vias(router, nets, max_detour_per_via=6.0, max_partners=6):
+def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_detour=10.0):
     """Deterministic post-polish multi-net via-elimination pass.
 
     For each non-plane, non-frozen net with excess vias:
@@ -1292,7 +1292,7 @@ def reduce_vias(router, nets, max_detour_per_via=6.0, max_partners=6):
       2. If excess vias remain, try pairwise cooperative layer-swap / re-routing with overlapping neighbor nets
          (unstamping both nets and routing the via-bearing net first, then its neighbor).
     Accepts only strictly lower total via count with 0 conflicts, complete connectivity, intact pours, and bounded
-    wirelength growth. Returns (vias_removed, pairs_improved).
+    wirelength growth (preventing board-wrapping detours). Returns (vias_removed, pairs_improved).
     """
     from .core import CpuCore
     from .router import PolishCore
@@ -1336,8 +1336,10 @@ def reduce_vias(router, nets, max_detour_per_via=6.0, max_partners=6):
             router._polish_old[a] = np.concatenate(cells_a) if cells_a else np.zeros(0, np.int64)
             router.route_batch([a], 0.0)
             va1, la1 = _net_vias_and_len(router, a)
+            dv1 = va - va1
+            detour_cap = min(max_detour_per_via * dv1, max_total_detour, max(6.0, 0.18 * la)) if dv1 > 0 else 0.0
             if (not router.conflicts_near(a) and router.unrouted.get(a) == old_ua and router.pour_ok()
-                    and va1 < va and (la1 - la) <= max_detour_per_via * (va - va1)):
+                    and dv1 > 0 and (la1 - la) <= detour_cap):
                 vias_removed += (va - va1)
                 va, la = va1, la1
                 if va <= _min_vias_needed(router, a):
@@ -1391,9 +1393,10 @@ def reduce_vias(router, nets, max_detour_per_via=6.0, max_partners=6):
                 vb2, lb2 = _net_vias_and_len(router, b)
                 dv = (va + vb) - (va2 + vb2)
                 dl = (la2 + lb2) - (la + lb)
+                pair_cap = min(max_detour_per_via * dv, max_total_detour, max(6.0, 0.18 * (la + lb))) if dv > 0 else 0.0
                 ok = (
                     dv > 0
-                    and dl <= max_detour_per_via * dv
+                    and dl <= pair_cap
                     and router.unrouted.get(a) == old_ua
                     and router.unrouted.get(b) == old_ub
                     and not router.conflicts_near(a)
@@ -1570,3 +1573,4 @@ def fillet_solution(router, sol, fillet_mm):
     kept = [t for t in tracks if math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-5]
     sol['tracks'] = kept + new_arcs
     return filleted
+

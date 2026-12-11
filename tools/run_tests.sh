@@ -34,6 +34,7 @@ run cli_workflows python3 tests/test_cli_workflows.py
 run kicad_plugin python3 tests/test_kicad_plugin.py
 run dsn_ses python3 tests/test_dsn_ses.py
 run via_reduction_and_arcs python3 tests/test_via_reduction_and_arcs.py
+run placer_arrays_and_octi python3 tests/test_placer_arrays_and_octi.py
 run kicad_parsers python3 tests/test_kicad_parsers.py
 run pcb_regressions python3 tests/test_pcb_regressions.py
 run hdi_multilayer python3 tests/test_hdi_multilayer.py
