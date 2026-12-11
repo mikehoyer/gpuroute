@@ -43,7 +43,7 @@ def _compile_cpu_lib(src, dst):
 
     if sys.platform == 'win32' and os.path.basename(cxx).lower().startswith('cl'):
         obj = dst + '.obj'
-        cmd = [cxx, '/nologo', '/O2', '/fp:precise', '/std:c++17', '/EHsc', '/LD',
+        cmd = [cxx, '/nologo', '/O2', '/MT', '/fp:precise', '/std:c++17', '/EHsc', '/LD',
                '/D_CRT_SECURE_NO_WARNINGS', f'/Fo:{obj}', src, f'/Fe:{dst}']
         subprocess.run(cmd, check=True)
         for junk in (obj, dst[:-4] + '.exp', dst[:-4] + '.lib'):
@@ -53,8 +53,8 @@ def _compile_cpu_lib(src, dst):
         cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-dynamiclib', '-fPIC', '-o', dst, src]
         subprocess.run(cmd, check=True)
     elif sys.platform == 'win32':
-        cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-shared', '-static-libgcc',
-               '-static-libstdc++', '-o', dst, src]
+        cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-shared', '-static',
+               '-static-libgcc', '-static-libstdc++', '-o', dst, src]
         subprocess.run(cmd, check=True)
     else:
         # Portable x86_64/aarch64 binary (no -march=native) so the wheel runs across CPUs

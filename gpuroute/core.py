@@ -106,13 +106,13 @@ def build_cpu():
     tmp = f'{so}.tmp.{os.getpid()}{ext}'
     try:
         if sys.platform == 'win32' and os.path.basename(cxx).lower().startswith('cl'):
-            cmd = [cxx, '/nologo', '/O2', '/fp:precise', '/std:c++17', '/EHsc', '/LD',
+            cmd = [cxx, '/nologo', '/O2', '/MT', '/fp:precise', '/std:c++17', '/EHsc', '/LD',
                    '/D_CRT_SECURE_NO_WARNINGS', src, f'/Fe:{tmp}']
         elif sys.platform == 'darwin':
             cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-dynamiclib', '-fPIC', '-o', tmp, src]
         elif sys.platform == 'win32':
-            cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-shared', '-static-libgcc',
-                   '-static-libstdc++', '-o', tmp, src]
+            cmd = [cxx, '-O3', '-ffp-contract=off', '-std=c++17', '-shared', '-static',
+                   '-static-libgcc', '-static-libstdc++', '-o', tmp, src]
         else:
             cmd = [cxx, '-O3', '-march=native', '-ffp-contract=off', '-std=c++17', '-shared', '-fPIC',
                    '-o', tmp, src]
