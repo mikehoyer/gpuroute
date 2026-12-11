@@ -1321,6 +1321,7 @@ class Router:
         self.history = []
         bad = {}
         stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
+        last_rip_key, same_rip = None, 0
         for it in range(p.max_iter if nets else 0):
             if stop_check is not None and stop_check():
                 self.stopped = True
@@ -1393,13 +1394,16 @@ class Router:
                 blk = set()
                 for net, cells in bad.items():
                     blk |= self.blockers(net, cells)
-                blk -= set(bad)
-                if not blk:
-                    # Pure mutual pinch (stuck nets collide only with each other): include nearby non-protected
-                    # nets within 1.5 mm so rip-up can open a corridor around the pinch.
+                blk -= set(bad) | self.protected_nets
+                same_rip = same_rip + 1 if key == last_rip_key else 1
+                last_rip_key = key
+                if not blk or same_rip >= 2:
+                    # Pure mutual pinch, protected-only blocker, or repeated stall: include nearby non-protected
+                    # nets within 1.5 mm (2.5 mm on further retries) so rip-up can open a corridor around the pinch.
+                    rad = 1.5 if same_rip <= 3 else 2.5
                     for cells in bad.values():
-                        blk |= self.nearby_nets(cells, 1.5)
-                    blk -= set(bad)
+                        blk |= self.nearby_nets(cells, rad)
+                    blk -= set(bad) | self.protected_nets
                 ripups += 1
                 order = [n for n in nets if n in bad] + [n for n in nets if n in blk]
                 self.log(f'rip-up {ripups}: {len(bad)} stuck nets, {len(blk)} nets in their way, re-routed stuck first')

@@ -427,8 +427,12 @@ def test_fine_pitch_connector_diffpair_launch():
     lp = net_total_length(R, 2)
     ln = net_total_length(R, 3)
     assert abs(lp - ln) <= 0.11, f'ETH skew {abs(lp - ln):.4f} > 0.10 mm'
-    # Verify compact bump count (no 20-tooth sawtooth ripples!)
+    # Verify compact bump count (no 20-tooth sawtooth ripples!) and zero acute/backward bends
     assert len(sol['tracks']) <= 40, f"excessive segments ({len(sol['tracks'])}) suggests sawtooth meandering"
+    from gpuroute.diffpair import _max_turn_deg
+    for nid in (2, 3):
+        pts = [(s[1], s[2]) for s in R.extra_segs[nid]] + [(R.extra_segs[nid][-1][3], R.extra_segs[nid][-1][4])]
+        assert _max_turn_deg(pts) <= 95.0, f'acute bend on net {nid}: {_max_turn_deg(pts):.1f} deg'
     print(f'fine-pitch connector coupled diff pair (tracks={len(sol["tracks"])}, skew={abs(lp - ln):.4f} mm): PASS')
 
 
