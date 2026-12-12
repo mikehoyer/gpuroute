@@ -2858,7 +2858,8 @@ class Router:
         return sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, w) in segs if w < nom_w - 1e-6)
 
     def can_route_full_width(self, net):
-        """True if every attachable island of `net` has at least one legal full-width (v == 0) attach cell."""
+        """True if every attachable island of `net` has at least one legal full-width (v == 0) attach cell
+        and no pad of `net` is clearance-pinched at full width against an adjacent different-net pad."""
         M, N = self.m, self.N
         if M.NV <= 1:
             return True
@@ -2870,6 +2871,43 @@ class Router:
             s = arr // N
             if not ((s >= plane) | ((s % M.NV) == 0)).any():
                 return False
+        nom_w = M.rcs[M.net_rcs[net][0]][1]
+        neck_w = M.rcs[M.net_rcs[net][1]][1]
+        if nom_w <= neck_w + 1e-6:
+            return True
+        # Check whether any fine-pitch footprint pad on a routable layer is too tight for nominal width + clearance
+        # against a neighboring different-net pad on the same footprint (e.g. 50 Ohm RF or Power on a 0.4 mm QFN).
+        P = M.prob
+        rl_set = set(M.rl)
+        if not hasattr(self, '_fp_pads_by_ref'):
+            by_ref = {}
+            for p in P.d['pads']:
+                by_ref.setdefault(p['ref'], []).append(p)
+            self._fp_pads_by_ref = by_ref
+        sig_n = P.nets[net]['cclass']
+        grid_pad = 1.5 * M.grid.g
+        for p in P.d['pads']:
+            if p['net'] != net:
+                continue
+            pl = [L for L in p['layers'] if L in rl_set]
+            if not pl:
+                continue
+            px, py = p['pos']
+            for q in self._fp_pads_by_ref.get(p['ref'], ()):
+                qn = q['net']
+                if qn == net or qn <= 0:
+                    continue
+                if not any(L in q['layers'] for L in pl):
+                    continue
+                pitch = math.hypot(px - q['pos'][0], py - q['pos'][1])
+                if pitch <= 1e-6:
+                    continue
+                sig_q = P.nets[qn]['cclass']
+                cl = max(float(P.cmat[sig_n, sig_q]), float(P.cmat_pad[sig_n, sig_q]),
+                         p['local_clearance'], q['local_clearance'])
+                w_q = float(P.nets[qn]['track_width'])
+                if pitch < 0.5 * (nom_w + w_q) + cl + grid_pad:
+                    return False
         return True
 
     def polish_metric(self, net):

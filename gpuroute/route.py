@@ -61,9 +61,13 @@ def split_unlocked(prob_d):
 
 
 def detect_pour_nets(prob_d):
-    """Return sorted list of net names that own non-teardrop copper zones on routable signal layers."""
+    """Return sorted list of net names that own non-teardrop copper zones on routable signal layers,
+    excluding nets that already have a dedicated non-routable plane layer (so 4+ layer boards still
+    stitch pads cleanly to their solid plane instead of relying on fractured signal-layer pours)."""
     routable = {l['name'] for l in prob_d.get('layers', ()) if l.get('routable')}
+    plane_layers = {l['name'] for l in prob_d.get('layers', ()) if not l.get('routable')}
     id_to_name = {n['id']: n['name'] for n in prob_d.get('nets', ()) if n.get('id', 0) > 0 and n.get('name')}
+    has_plane = set()
     found = set()
     for z in prob_d.get('zones', ()):
         if z.get('teardrop'):
@@ -71,9 +75,12 @@ def detect_pour_nets(prob_d):
         nid = z.get('net', 0)
         if nid not in id_to_name:
             continue
-        if any(L in routable for L in z.get('layers', ())):
-            found.add(id_to_name[nid])
-    return sorted(found)
+        zlays = z.get('layers', ())
+        if any(L in plane_layers for L in zlays):
+            has_plane.add(nid)
+        if any(L in routable for L in zlays):
+            found.add(nid)
+    return sorted(id_to_name[nid] for nid in (found - has_plane))
 
 
 def _nets_touching_region(prob_d, region):

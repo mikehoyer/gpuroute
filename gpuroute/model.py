@@ -322,10 +322,16 @@ class Model:
         if self.native:
             self._static_native(reach)
         # copper on every layer (tracks on routable layers; each via type checked only on layers in its span)
-        for ph, L in enumerate([] if self.native else P.layer_names):
+        net_tie_graphics = []
+        for ph, L in enumerate(P.layer_names):
             li = self.rl.index(L) if L in self.rl else None
             pbit = 1 << ph
             for c in P.copper(L):
+                if c['kind'] == 'graphic' and c.get('allow_nets'):
+                    net_tie_graphics.append((ph, L, li, pbit, c))
+                    continue
+                if self.native:
+                    continue
                 sl, X, Y = window(c['pts'], c['r'])
                 d = geom.prim_dist(X, Y, c['pts'], c['r'])
                 csig = P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0
@@ -343,6 +349,60 @@ class Model:
                         merge_owner(self.own_via_vt[rc, vt][sl], blk, c['net'])
                         if c['kind'] == 'pad' and c.get('smd') and not self.via_types[vt]['allow_in_pad']:
                             merge_owner(self.own_via_vt[rc, vt][sl], d < rv + MARGIN, -1)
+        # Net-tie footprint copper graphics (e.g. PCB antennas, solder jumpers): block all foreign nets with full
+        # clearance, while allowing each tied pad's own net to attach cleanly inside its unique pad clearance halo.
+        for ph, L, li, pbit, c in net_tie_graphics:
+            sl, X, Y = window(c['pts'], c['r'])
+            d = geom.prim_dist(X, Y, c['pts'], c['r'])
+            allow_set = set(c['allow_nets'])
+            ref = c.get('ref')
+            # Distance from each cell in the window to each tied pad of this footprint on layer L
+            pad_dists = []
+            for p in P.d['pads']:
+                if p['net'] in allow_set and L in p['layers'] and (ref is None or p['ref'] == ref):
+                    sh = p['shape'] or p['shapes'][L]
+                    pad_dists.append((p['net'], geom.prim_dist(X, Y, sh['pts'], sh['r'])))
+            csig = P.nets[c['net']]['cclass'] if c['net'] in P.nets else 0
+            for rc in range(nrc):
+                cl = max(float(cm_pad[sig[rc], csig]), c['lc'])
+                if li is not None:
+                    rad_t = self.rc_track_r(rc) + cl + MARGIN
+                    blk_t = d < rad_t
+                    if blk_t.any():
+                        owner_t = np.zeros(d.shape, np.int32)
+                        for pn, dp in pad_dists:
+                            near = blk_t & (dp < rad_t)
+                            # Unique net -> pn; two different tied nets overlapping -> -1 (blocked for all)
+                            owner_t = np.where(near & (owner_t == 0), pn,
+                                               np.where(near & (owner_t != pn), -1, owner_t))
+                        # Unassigned cells on the graphic body stay 0 (netless obstacle -> blocked for all nets)
+                        for nid in sorted(allow_set):
+                            m_n = blk_t & (owner_t == nid)
+                            if m_n.any():
+                                merge_owner(self.own_trk[rc, li][sl], m_n, nid)
+                        m_blk = blk_t & (owner_t <= 0)
+                        if m_blk.any():
+                            merge_owner(self.own_trk[rc, li][sl], m_blk, -1)
+                for vt in range(nvt):
+                    if not (self.via_types[vt]['phys_mask'] & pbit):
+                        continue
+                    rv = self.rc_vt_via_r(rc, vt)
+                    dr = self.rc_vt_drill_r(rc, vt)
+                    rad_v = max(rv + cl, dr + R['hole_clearance']) + MARGIN
+                    blk_v = d < rad_v
+                    if blk_v.any():
+                        owner_v = np.zeros(d.shape, np.int32)
+                        for pn, dp in pad_dists:
+                            near = blk_v & (dp < rad_v)
+                            owner_v = np.where(near & (owner_v == 0), pn,
+                                               np.where(near & (owner_v != pn), -1, owner_v))
+                        for nid in sorted(allow_set):
+                            m_n = blk_v & (owner_v == nid)
+                            if m_n.any():
+                                merge_owner(self.own_via_vt[rc, vt][sl], m_n, nid)
+                        m_blk = blk_v & (owner_v <= 0)
+                        if m_blk.any():
+                            merge_owner(self.own_via_vt[rc, vt][sl], m_blk, -1)
         # holes: hole-to-hole for overlapping drill spans; NPTH clearance for all tracks and vias
         for h in ([] if self.native else P.holes()):
             sl, X, Y = window(h['pts'], h['r'])
@@ -447,6 +507,8 @@ class Model:
         for ph, L in enumerate(P.layer_names):
             li = self.rl.index(L) if L in self.rl else -1
             for c in P.copper(L):
+                if c['kind'] == 'graphic' and c.get('allow_nets'):
+                    continue
                 q = np.asarray(c['pts'], np.float64).reshape(-1, 2)
                 li_.append(li)
                 ph_.append(ph)

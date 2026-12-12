@@ -135,7 +135,11 @@ class Problem:
                 out.append(dict(kind='via', net=v['net'], pts=[v['pos']], r=v['diameter'] / 2, src=k, lc=0.0))
         for k, g in enumerate(self.d.get('graphics', [])):
             if g['layer'] == layer:
-                out.append(dict(kind='graphic', net=g['net'], pts=g['polygon']['outer'], r=g['r'], src=k, lc=0.0))
+                rec = dict(kind='graphic', net=g['net'], pts=g['polygon']['outer'], r=g['r'], src=k, lc=0.0)
+                if g.get('allow_nets'):
+                    rec['allow_nets'] = list(g['allow_nets'])
+                    rec['ref'] = g.get('ref')
+                out.append(rec)
         return out
 
     def holes(self):

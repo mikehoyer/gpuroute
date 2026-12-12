@@ -1284,15 +1284,17 @@ def _min_vias_needed(router, net):
     return 0 if common else 1
 
 
-def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_detour=10.0):
+def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_detour=10.0, max_searches=60, max_islands=4):
     """Deterministic post-polish multi-net via-elimination pass.
 
-    For each non-plane, non-frozen net with excess vias:
-      1. Try an aggressive single-net re-route with elevated via cost and wider ROI.
+    For each non-plane, non-frozen signal net (<= `max_islands` islands) with excess vias:
+      1. Try an aggressive single-net re-route with elevated via cost and moderate ROI.
       2. If excess vias remain, try pairwise cooperative layer-swap / re-routing with overlapping neighbor nets
          (unstamping both nets and routing the via-bearing net first, then its neighbor).
     Accepts only strictly lower total via count with 0 conflicts, complete connectivity, intact pours, and bounded
-    wirelength growth (preventing board-wrapping detours). Returns (vias_removed, pairs_improved).
+    wirelength growth (preventing board-wrapping detours). Uses a deterministic search budget (`max_searches`,
+    counting actual A* searches) so runtime stays bounded without breaking byte-identical determinism.
+    Returns (vias_removed, pairs_improved).
     """
     from .core import CpuCore
     from .router import PolishCore
@@ -1301,9 +1303,10 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
     if M.nr < 2:
         return 0, 0
     if not hasattr(router, '_pcpu'):
-        router._pcpu = CpuCore(1)
+        router._pcpu = CpuCore(getattr(router.core, 'threads', 1))
 
-    elig = [n for n in nets if not router.frozen(n) and n not in M.planes and router.routes.get(n)]
+    elig = [n for n in nets if not router.frozen(n) and n not in M.planes and router.routes.get(n)
+            and len(M.attach.get(n, ())) <= max_islands]
     if not elig:
         return 0, 0
 
@@ -1313,10 +1316,15 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
     router.core = PolishCore(base_core, router._pcpu)
     router.polishing = True
     router.p.polish_via_cost = max(25.0, 3.0 * router.pol_via_cost())
-    router.p.polish_margin = max(old_margin, 8.0)
+    router.p.polish_margin = max(old_margin, 2.5)
 
     vias_removed = 0
     pairs_improved = 0
+    s0 = router.stats.get('searches', 0)
+
+    def _used():
+        return router.stats.get('searches', 0) - s0
+
     try:
         # Sort candidates deterministically: most excess vias first
         cands = []
@@ -1327,6 +1335,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
         cands.sort(key=lambda x: (-x[0], x[1]))
 
         for _, a in cands:
+            if getattr(router, 'stopped', False) or _used() >= max_searches:
+                break
             va, la = _net_vias_and_len(router, a)
             if va <= _min_vias_needed(router, a):
                 continue
@@ -1351,6 +1361,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
                 router.stamp(a, +1)
 
             # Step 2: Pairwise cooperative re-route with overlapping neighbor nets
+            if getattr(router, 'stopped', False) or _used() + 2 > max_searches:
+                continue
             ba = router._stamp_bbox.get(a)
             if ba is None:
                 continue
@@ -1370,6 +1382,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
             partners.sort(key=lambda x: (-x[0], x[1]))
 
             for _, b in partners[:max_partners]:
+                if getattr(router, 'stopped', False) or _used() + 2 > max_searches:
+                    break
                 va, la = _net_vias_and_len(router, a)
                 if va <= _min_vias_needed(router, a):
                     break
@@ -1387,9 +1401,19 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=6, max_total_
                 router.routes[a] = []
                 router.routes[b] = []
                 router.route_batch([a], 0.0)
+                va2, la2 = _net_vias_and_len(router, a)
+                # Fast-reject before routing partner `b` if `a` itself didn't lose any vias
+                if va2 >= va:
+                    router.stamp(a, -1)
+                    router.routes[a] = old_ra
+                    router.routes[b] = old_rb
+                    router._set_unrouted(a, old_ua or [])
+                    router._set_unrouted(b, old_ub or [])
+                    router.stamp(a, +1)
+                    router.stamp(b, +1)
+                    continue
                 router.route_batch([b], 0.0)
 
-                va2, la2 = _net_vias_and_len(router, a)
                 vb2, lb2 = _net_vias_and_len(router, b)
                 dv = (va + vb) - (va2 + vb2)
                 dl = (la2 + lb2) - (la + lb)

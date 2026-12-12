@@ -461,47 +461,95 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
             lay['type'] = 'signal'
             lay['routable'] = True
 
-    # ---------------- other copper (graphics, text) as fixed netless obstacles ----------------
+    # ---------------- other copper (graphics, text, PCB antenna / net-tie polygons) ----------------
     graphics = []
-    items = list(board.GetDrawings())
+    items = [(g, None) for g in board.GetDrawings()]
     for fp in board.GetFootprints():
-        items += [g for g in fp.GraphicalItems()]
-    for g in items:
-        if hasattr(g, 'IsVisible') and not g.IsVisible():
+        items += [(g, fp) for g in fp.GraphicalItems()]
+    for g, fp in items:
+        gcls = g.GetClass()
+        # KiCad 7 SWIG returns IsVisible() == False on footprint MGRAPHIC shapes even for real F.Cu antenna polygons
+        if gcls != 'MGRAPHIC' and hasattr(g, 'IsVisible') and not g.IsVisible():
             continue
+        if gcls not in ('PCB_SHAPE', 'FP_SHAPE', 'MGRAPHIC', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX', 'PCB_FIELD'):
+            continue
+        # Net-tie footprints (e.g. PCB inverted-F antennas, solder jumpers) intentionally bridge pads via copper
+        # graphics: tag those graphics with their tied pad nets so the router blocks foreign nets without trapping pads.
+        allow_nets = None
+        fp_ref = None
+        if fp is not None and hasattr(fp, 'IsNetTie') and fp.IsNetTie():
+            nt_nets = set()
+            for p in fp.Pads():
+                nc = int(p.GetNetCode())
+                if nc > 0:
+                    try:
+                        if list(fp.GetNetTiePads(p)):
+                            nt_nets.add(nc)
+                    except Exception:
+                        nt_nets.add(nc)
+            if nt_nets:
+                allow_nets = sorted(nt_nets)
+                fp_ref = fp.GetReference()
         for l in cu:
-            if g.IsOnLayer(l) and g.GetClass() in ('PCB_SHAPE', 'FP_SHAPE', 'PCB_TEXT', 'FP_TEXT', 'PCB_TEXTBOX',
-                                                   'PCB_FIELD'):
-                buf = pcbnew.SHAPE_POLY_SET()
-                ok = False
-                if hasattr(pcbnew, 'ERROR_INSIDE'):
-                    try:
-                        g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE)
-                        ok = True
-                    except TypeError:
-                        pass
-                if not ok:
-                    try:
-                        g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM))
-                        ok = True
-                    except TypeError:
-                        pass
-                net = int(g.GetNetCode()) if hasattr(g, 'GetNetCode') else 0
-                if ok:
-                    for pz in poly_set(buf):
-                        graphics.append(dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err))
-                elif hasattr(g, 'GetBoundingBox'):
-                    # KiCad 7 SWIG omits the ERROR_LOC enum required by PCB_TEXT/FP_TEXT.TransformShapeToPolygon;
-                    # fall back to the copper text's exact bounding box as a conservative obstacle polygon.
-                    bb = g.GetBoundingBox()
-                    x0, y0 = round(mm(bb.GetLeft()), 6), round(mm(bb.GetTop()), 6)
-                    x1, y1 = round(mm(bb.GetRight()), 6), round(mm(bb.GetBottom()), 6)
-                    if x1 > x0 and y1 > y0:
-                        graphics.append(dict(
-                            net=net, layer=lname[int(l)],
-                            polygon=dict(outer=[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], holes=[]),
-                            r=max_err,
-                        ))
+            if not g.IsOnLayer(l):
+                continue
+            buf = pcbnew.SHAPE_POLY_SET()
+            ok = False
+            if hasattr(pcbnew, 'ERROR_INSIDE'):
+                try:
+                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM), pcbnew.ERROR_INSIDE)
+                    ok = True
+                except TypeError:
+                    pass
+            if not ok:
+                try:
+                    g.TransformShapeToPolygon(buf, l, 0, int(max_err / NM))
+                    ok = True
+                except TypeError:
+                    pass
+            net = int(g.GetNetCode()) if hasattr(g, 'GetNetCode') else 0
+            polys = poly_set(buf) if ok else []
+            if not polys and hasattr(g, 'GetPolyShape'):
+                # KiCad 7 SWIG omits the ERROR_LOC enum required by PCB_SHAPE.TransformShapeToPolygon; extract the
+                # exact polygon vertices from GetPolyShape() and transform footprint-local coordinates to board space.
+                ps = g.GetPolyShape()
+                if ps and ps.OutlineCount() > 0:
+                    if fp is not None:
+                        fpos = fp.GetPosition()
+                        fang = fp.GetOrientationDegrees()
+                        fflip = fp.IsFlipped()
+                        fx, fy = mm(fpos.x), mm(fpos.y)
+                        def _xf(pt):
+                            lx, ly = mm(pt.x), mm(pt.y)
+                            if fflip:
+                                ly = -ly
+                            rx, ry = rot(lx, ly, fang)
+                            return [round(fx + rx, 6), round(fy + ry, 6)]
+                    else:
+                        def _xf(pt):
+                            return xy(pt)
+                    for i in range(ps.OutlineCount()):
+                        o = ps.Outline(i)
+                        if o.PointCount() < 3:
+                            continue
+                        outer = canon_ring([_xf(o.CPoint(k)) for k in range(o.PointCount())])
+                        holes = [canon_ring([_xf(ps.Hole(i, h).CPoint(k)) for k in range(ps.Hole(i, h).PointCount())])
+                                 for h in range(ps.HoleCount(i))]
+                        polys.append(dict(outer=outer, holes=sorted(holes)))
+                    polys.sort(key=lambda r: (r['outer'], r['holes']))
+            if not polys and hasattr(g, 'GetBoundingBox'):
+                # Fallback for copper text or non-polygon primitives when TransformShapeToPolygon is unavailable.
+                bb = g.GetBoundingBox()
+                x0, y0 = round(mm(bb.GetLeft()), 6), round(mm(bb.GetTop()), 6)
+                x1, y1 = round(mm(bb.GetRight()), 6), round(mm(bb.GetBottom()), 6)
+                if x1 > x0 and y1 > y0:
+                    polys = [dict(outer=[[x0, y0], [x1, y0], [x1, y1], [x0, y1]], holes=[])]
+            for pz in polys:
+                rec = dict(net=net, layer=lname[int(l)], polygon=pz, r=max_err)
+                if allow_nets:
+                    rec['allow_nets'] = allow_nets
+                    rec['ref'] = fp_ref
+                graphics.append(rec)
 
     # canonical order (the board lists follow the items' random UUIDs, so the raw order changes on every board
     # regeneration even when the content does not; the router's net/island/job order follows these lists)
