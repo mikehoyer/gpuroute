@@ -258,6 +258,7 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         rules_pro = pro.get('board', {}).get('design_settings', {}).get('rules', {})
     else:
         print(f'note: no project file ({pro_path}), using board design settings defaults', file=sys.stderr)
+        pro = None
         classes, patterns, assignments, rules_pro = {}, [], {}, {}
     if 'Default' not in classes:
         classes['Default'] = dict(name='Default', clearance=mm(ds.GetBiggestClearanceValue()),

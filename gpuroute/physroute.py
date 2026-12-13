@@ -143,12 +143,35 @@ def build_profiles(router, log=print):
                 unshielded[li] = targets
             masks = [Rr.blank(win) for _ in range(M.nr)]
             rad = float(D.get('xtal_keep_mm', 1.0)) + w / 2
+            # 1) Mask every fixed copper primitive of crystal nets (pads + any pre-routed tracks)
+            xtal_pads = defaultdict(list)       # (li, net) -> [(x, y)]
+            xtal_fp_pts = defaultdict(list)     # (li, ref) -> [(x, y)]
             for li, L in enumerate(M.rl):
                 for c in P.copper(L):
-                    if c['net'] not in xtal_nets:
-                        continue
+                    if c['net'] in xtal_nets:
+                        for lj in unshielded[li]:
+                            Rr.add_prim(masks[lj], win, c['pts'], c['r'] + rad)
+                        if c['kind'] == 'pad':
+                            cx = sum(p[0] for p in c['pts']) / len(c['pts'])
+                            cy = sum(p[1] for p in c['pts']) / len(c['pts'])
+                            xtal_pads[(li, c['net'])].append((cx, cy))
+                for p in P.d['pads']:
+                    if L in p['layers'] and p.get('ref', '').startswith('Y') and p['ref'][1:].isdigit():
+                        xtal_fp_pts[(li, p['ref'])].append(tuple(p['pos']))
+            # 2) Mask each Y* crystal footprint body so fast traces never thread between its pads
+            for (li, _ref), pts in xtal_fp_pts.items():
+                if len(pts) >= 2:
+                    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                    box = [[min(xs), min(ys)], [max(xs), min(ys)], [max(xs), max(ys)], [min(xs), max(ys)]]
                     for lj in unshielded[li]:
-                        Rr.add_prim(masks[lj], win, c['pts'], c['r'] + rad)
+                        Rr.add_prim(masks[lj], win, box, rad)
+            # 3) Mask short straight-line corridors between crystal-net pads (<= 10 mm) where XTAL traces will route
+            for (li, _nid), pts in xtal_pads.items():
+                for i_p in range(len(pts)):
+                    for j_p in range(i_p + 1, len(pts)):
+                        if math.hypot(pts[i_p][0] - pts[j_p][0], pts[i_p][1] - pts[j_p][1]) <= 10.0:
+                            for lj in unshielded[li]:
+                                Rr.add_prim(masks[lj], win, [list(pts[i_p]), list(pts[j_p])], rad)
             cost = np.float32(D.get('xtal_cost', 4.0))
             for li in range(M.nr):
                 f[li] = masks[li] * cost
