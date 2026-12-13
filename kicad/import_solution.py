@@ -161,7 +161,10 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         z = pcbnew.ZONE(board)
         z.SetLayer(lid[lname])
         z.SetNet(n)
-        z.SetPriority(int(pp.get('priority', 2)))
+        if hasattr(z, 'SetAssignedPriority'):
+            z.SetAssignedPriority(int(pp.get('priority', 2)))
+        elif hasattr(z, 'SetPriority'):
+            z.SetPriority(int(pp.get('priority', 2)))
         z.SetLocalClearance(FM(float(pp.get('clearance', 0.15))))
         z.SetMinThickness(FM(float(pp.get('min_width', 0.12))))
         if hasattr(z, 'SetPadConnection'):
