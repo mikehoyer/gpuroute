@@ -121,26 +121,27 @@ def build_profiles(router, log=print):
     xtal_nets = {n for n in P.nets if n > 0 and ph.role(P.nets[n]['name']) == 'crystal'}
     has_pair_tracks = any(t['net'] in pair_nets for t in P.d['tracks'])
 
+    # Precompute unshielded layer groups (routable layers with no intervening plane layer) for crystal quiet zones.
+    plane_set = set(plane_layers)
+    l_order = ph.layer_order
+    unshielded = {}
+    for li, L in enumerate(M.rl):
+        targets = [li]
+        if L in l_order:
+            idx_l = l_order.index(L)
+            for lj, L2 in enumerate(M.rl):
+                if lj == li or L2 not in l_order:
+                    continue
+                idx_2 = l_order.index(L2)
+                lo, hi = min(idx_l, idx_2), max(idx_l, idx_2)
+                if not any(l_order[k] in plane_set for k in range(lo + 1, hi)):
+                    targets.append(lj)
+        unshielded[li] = targets
+
     def xtal_field(w):
         key = ('xtal', round(w, 6))
         if key not in fields:
             f = np.zeros((M.nr, G.ny, G.nx), np.float32)
-            # Determine which routable layers share an unshielded region with each layer (no plane between them).
-            plane_set = set(plane_layers)
-            order = ph.layer_order
-            unshielded = {}
-            for li, L in enumerate(M.rl):
-                targets = [li]
-                if L in order:
-                    idx_l = order.index(L)
-                    for lj, L2 in enumerate(M.rl):
-                        if lj == li or L2 not in order:
-                            continue
-                        idx_2 = order.index(L2)
-                        lo, hi = min(idx_l, idx_2), max(idx_l, idx_2)
-                        if not any(order[k] in plane_set for k in range(lo + 1, hi)):
-                            targets.append(lj)
-                unshielded[li] = targets
             masks = [Rr.blank(win) for _ in range(M.nr)]
             rad = float(D.get('xtal_keep_mm', 1.0)) + w / 2
             # 1) Mask every fixed copper primitive of crystal nets (pads + any pre-routed tracks)
@@ -264,13 +265,92 @@ def build_profiles(router, log=print):
     if not combos:
         return None
     extra = np.zeros((len(combos), M.nr, G.ny, G.nx), np.float32)
+    xtal_profiles = {}
+    sw_profiles = {}
     for combo, idx in combos.items():
         for key in combo:
             extra[idx - 1] += fields[key]
+            if isinstance(key, tuple) and key[0] == 'xtal':
+                xtal_profiles[idx] = (key[1], float(D.get('xtal_cost', 4.0)), fields[key] > 0)
+            elif isinstance(key, tuple) and key[0] == 'sw':
+                sw_profiles[idx] = (key[1], float(D.get('sw_cost', 6.0)), fields[key] > 0)
     log(f'physics: {len(combos)} cost profiles for {len(net_prof)} nets (reference {stats["ref"]}, switch keep '
         f'{stats["sw"]}, pair keep {stats["pair"]}, xtal keep {stats["xtal"]}, neck limit {stats["neck"]}, '
         f'hot-part copper {stats["hot"]}: {sorted(hot)})')
-    return dict(extra=extra, net_prof=net_prof, names=[list(map(str, c)) for c in combos])
+    out = dict(extra=extra, net_prof=net_prof, names=[list(map(str, c)) for c in combos])
+    if xtal_profiles or sw_profiles:
+        out.update(
+            extra_base=extra.copy(),
+            xtal_nets=sorted(xtal_nets),
+            sw_nets=sorted(sw_nets),
+            xtal_profiles=xtal_profiles,
+            sw_profiles=sw_profiles,
+            xtal_keep_mm=float(D.get('xtal_keep_mm', 1.0)),
+            sw_keep_w=float(D.get('sw_keep_w', 3.0)),
+            unshielded=unshielded,
+        )
+    return out
+
+
+def stamp_routed_keepaway(router):
+    """Update dynamic xtal & switch-node keep-away cost profiles with actual routed track segments (all layers),
+    then sync to router._hist_buf and GPU. Idempotent (recomputes from extra_base)."""
+    phys = router.phys
+    if not phys or not (phys.get('xtal_profiles') or phys.get('sw_profiles')):
+        return False
+    M = router.m
+    G = M.grid
+    Rr = Raster(G.x0, G.y0, G.nx, G.ny, G.g, ss=1)
+    win = Rr.full()
+    extra = phys['extra']
+    extra[:] = phys['extra_base']
+    changed = False
+
+    # 1) Dynamic crystal routed tracks (on their layer + any unshielded layer)
+    xtal_profs = phys.get('xtal_profiles') or {}
+    if xtal_profs:
+        xsegs = []
+        for n in phys.get('xtal_nets', ()):
+            if n in router.routes and router.routes[n]:
+                xsegs += router.net_geometry(n)[0]
+        if xsegs:
+            unsh = phys['unshielded']
+            keep_mm = phys['xtal_keep_mm']
+            for idx, (w_net, cost, static_m) in xtal_profs.items():
+                masks = [Rr.blank(win) for _ in range(M.nr)]
+                for (li, x1, y1, x2, y2, w_s) in xsegs:
+                    rad = w_s / 2.0 + keep_mm + w_net / 2.0
+                    for lj in unsh.get(li, (li,)):
+                        Rr.add_prim(masks[lj], win, [[x1, y1], [x2, y2]], rad)
+                for li in range(M.nr):
+                    add = masks[li] & (~static_m[li])
+                    if add.any():
+                        extra[idx - 1, li] += add * np.float32(cost)
+                        changed = True
+
+    # 2) Dynamic switch-node routed tracks (same layer)
+    sw_profs = phys.get('sw_profiles') or {}
+    if sw_profs:
+        ssegs = []
+        for n in phys.get('sw_nets', ()):
+            if n in router.routes and router.routes[n]:
+                ssegs += router.net_geometry(n)[0]
+        if ssegs:
+            sw_k = phys['sw_keep_w']
+            for idx, (w_net, cost, static_m) in sw_profs.items():
+                masks = [Rr.blank(win) for _ in range(M.nr)]
+                for (li, x1, y1, x2, y2, w_s) in ssegs:
+                    rad = w_s / 2.0 + sw_k * max(w_s, 0.5) + w_net / 2.0
+                    Rr.add_prim(masks[li], win, [[x1, y1], [x2, y2]], rad)
+                for li in range(M.nr):
+                    add = masks[li] & (~static_m[li])
+                    if add.any():
+                        extra[idx - 1, li] += add * np.float32(cost)
+                        changed = True
+
+    if changed:
+        router.hist_changed()
+    return changed
 
 
 # ====================================================================== exact legality

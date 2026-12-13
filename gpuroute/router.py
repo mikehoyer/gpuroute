@@ -1609,6 +1609,9 @@ class Router:
                      f'{len(self._pour_base[1])} thermal pads, {sum(1 for x in self._pour_base[1] if x < 2)} with < 2 '
                      f'free spokes')
         if not bad and p.cleanup and not self.stopped:
+            if self.phys and (self.phys.get('xtal_profiles') or self.phys.get('sw_profiles')):
+                from .physroute import stamp_routed_keepaway
+                stamp_routed_keepaway(self)
             if progress_cb is not None:
                 progress_cb(dict(stage='cleanup', total_nets=len(nets)))
             t0 = time.perf_counter()
@@ -1637,6 +1640,9 @@ class Router:
                 if stop_check is not None and stop_check():
                     self.stopped = True
                     break
+                if self.phys and (self.phys.get('xtal_profiles') or self.phys.get('sw_profiles')):
+                    from .physroute import stamp_routed_keepaway
+                    stamp_routed_keepaway(self)
                 if progress_cb is not None:
                     progress_cb(dict(stage='polish', pass_num=ps_ + 1, polish_passes=p.polish_passes, total_nets=len(nets)))
                 n0, n1, nb = self.polish(nets)

@@ -85,6 +85,7 @@ def test_inference():
         dict(id=11, name='/SIG_Y1', netclass='Default'),
         dict(id=12, name='unconnected-(J1-D+-Pad2)', netclass='Default'),
         dict(id=13, name='/+120V', netclass='Default'),
+        dict(id=14, name='/BST', netclass='Default'),
     ]
     pads = [make_pad('Y1', '1', 11, 5.0, 5.0)]
     d = base_board(nets=nets, pads=pads)
@@ -96,6 +97,7 @@ def test_inference():
     ok(inf['/CAN_H']['kind'] == 'diff' and inf['/CAN_H']['zdiff'] == 120.0 and inf['/CAN_H']['pair'] == '/CAN_L',
        f"CAN_H/L inferred as 120 ohm diff pair: {inf['/CAN_H']}")
     ok(inf['/SW']['kind'] == 'switch', f"SW inferred as switch: {inf['/SW']}")
+    ok(inf['/BST']['kind'] == 'switch', f"BST inferred as switch: {inf['/BST']}")
     ok(inf['/VFB']['role'] == 'feedback', f"VFB inferred with role=feedback: {inf['/VFB']}")
     ok(inf['/XTAL_IN']['role'] == 'crystal', f"XTAL_IN inferred with role=crystal: {inf['/XTAL_IN']}")
     ok(inf['/SIG_Y1']['role'] == 'crystal', f"Y1-connected net inferred with role=crystal: {inf['/SIG_Y1']}")

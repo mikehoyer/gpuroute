@@ -140,7 +140,7 @@ def _infer_diff_from_name(name, base, names):
     return None
 
 
-_RE_SWITCH = re.compile(r'^(SW\d*|LX\d*|VSW\d*|PHASE\d*|SW_[A-Z0-9]+|LX_[A-Z0-9]+)$')
+_RE_SWITCH = re.compile(r'^(SW\d*|LX\d*|VSW\d*|PHASE\d*|BST\d*|VBST\d*|BOOT_SW\d*|SW_[A-Z0-9]+|LX_[A-Z0-9]+|BST_[A-Z0-9]+)$')
 _RE_FEEDBACK = re.compile(r'^(V?FB\d*|VSENSE\d*|V?FB_[A-Z0-9]+|[A-Z0-9_]+_V?FB)$')
 _RE_CRYSTAL = re.compile(r'^(XTAL\w*|XIN\d*|XOUT\d*|OSC_?(IN|OUT|32|HSE|LSE)\w*|HSE_(IN|OUT)|LSE_(IN|OUT))$')
 _RE_XTAL_REF = re.compile(r'^Y\d+$')
