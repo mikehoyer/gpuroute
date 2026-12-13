@@ -3,6 +3,14 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **2-D EM stripline field solver (`gpuroute/fieldsolve.py`)**: Added `stripline_impedance()` and `stripline_width_for()` for single-ended and edge-coupled symmetric/asymmetric striplines, `pitch=` locked-centerline bisection for both `width_for()` and `stripline_width_for()`, and `prop_delay_ps_per_mm()`.
+- **3-D electrical flight-time (`ps`) delay matching & coupled differential trombones (`gpuroute/length_tune.py`)**: Added `net_delay_ps()`, `mode='delay_ps'` / `max_skew_ps` in `tune_length_group()` (compensating microstrip-vs-stripline propagation velocity and via Z-barrel delay), `tune_coupled_pair()` lockstep 45° miter-offset differential trombones, uniform low-amplitude multi-wave accordion selection (`max_amp_mm`), and short-segment outward phase-matching fallback in `tune_diff_pair_skew()`.
+- **HDI fanout-via coupled differential launch (`gpuroute/diffpair.py`)**: Inner-ring BGA differential pairs launch coupled directly from pre-existing HDI fanout escape vias on their preferred stripline layer (`dp['layer']`).
+- **Post-route Signal Integrity audit (`gpuroute/si_check.py` / `gpuroute-sicheck`)**: Audits microstrip and stripline impedance, 3-D `ps` bus/pair skew, via-stub quarter-wave resonance, `3H` crosstalk spacing, return GND via proximity, and Nyquist insertion loss.
+
 ## [0.3.3] - 2026-12-11
 
 ### Added

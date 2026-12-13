@@ -172,18 +172,109 @@ def impedance(H, t, w, er, tm=0.015, er_m=3.8, s=None, g=None, hmin=0.0025, hmax
     return dict(_impedance_cached(H, t, w, er, tm, er_m, s, g, hmin, hmax, side, top, gnd_w))
 
 
-def width_for(z_target, H, t, er, tm=0.015, er_m=3.8, s=None, g=None, diff=False, lo=0.05, hi=2.0, tol=0.0025):
-    """Width (mm, within ``tol``) giving z_target (z0, or zdiff when diff): bisection, Z falls with width."""
+def width_for(z_target, H, t, er, tm=0.015, er_m=3.8, s=None, g=None, diff=False, lo=0.05, hi=2.0, tol=0.0025,
+              pitch=None):
+    """Width (mm, within ``tol``) giving z_target (z0, or zdiff when diff): bisection, Z falls with width.
+
+    When ``pitch`` is provided with ``diff=True``, holds center-to-center pitch constant (``s = pitch - w``)
+    while solving for ``w`` (useful when tuning widths on an already-routed differential pitch).
+    """
     key = 'zdiff' if diff else 'z0'
-    z_lo = impedance(H, t, lo, er, tm, er_m, s, g)[key]
-    z_hi = impedance(H, t, hi, er, tm, er_m, s, g)[key]
+
+    def _eval(w_val):
+        s_eff = (pitch - w_val) if (diff and pitch is not None) else s
+        return impedance(H, t, w_val, er, tm, er_m, s_eff, g)[key]
+
+    hi_eff = min(hi, pitch - 0.02) if (diff and pitch is not None) else hi
+    z_lo = _eval(lo)
+    z_hi = _eval(hi_eff)
     if not (z_hi <= z_target <= z_lo):
-        raise ValueError(f'target {key}={z_target} ohm outside bracket [{z_hi:.2f}, {z_lo:.2f}] for width [{lo}, {hi}] mm')
-    a, b = lo, hi
+        raise ValueError(f'target {key}={z_target} ohm outside bracket [{z_hi:.2f}, {z_lo:.2f}] for width [{lo}, {hi_eff}] mm')
+    a, b = lo, hi_eff
     while b - a > tol:
         m = round(0.5 * (a + b), 5)
-        if impedance(H, t, m, er, tm, er_m, s, g)[key] > z_target:
+        if _eval(m) > z_target:
             a = m
         else:
             b = m
     return round(0.5 * (a + b), 4)
+
+
+@lru_cache(maxsize=1024)
+def _stripline_impedance_cached(H1, H2, t, w, er, s, hmin, hmax, side):
+    """2-D finite-volume field solve for a symmetric or asymmetric stripline between two reference planes."""
+    pair = s is not None
+    span = (2 * w + s) if pair else w
+    side = side if side is not None else max(8 * (H1 + H2), 1.0)
+    lines = [(-span / 2, -span / 2 + w)] + ([(span / 2 - w, span / 2)] if pair else [])
+    half = span / 2 + side
+    xf = [e for ab in lines for e in ab]
+    xs = _lines(xf + [0.0], -half, half, hmin, hmax)
+    ys = _lines([0.0, H1, H1 + t, H1 + t + H2], 0.0, H1 + t + H2, hmin, hmax)
+    nx, ny = len(xs), len(ys)
+    eps = np.full((nx - 1, ny - 1), float(er))
+    X, Y = np.meshgrid(xs, ys, indexing='ij')
+    tol = min(1e-6, 0.1 * hmin)
+    band = (Y >= H1 - tol) & (Y <= H1 + t + tol)
+    cond = np.zeros((nx, ny), np.int8)
+    for k, (a, b) in enumerate(lines):
+        cond[band & (X >= a - tol) & (X <= b + tol)] = k + 1
+    wall = np.zeros((nx, ny), bool)
+    wall[0, :] = wall[-1, :] = True
+    wall[:, 0] = wall[:, -1] = True
+    fixed = (cond != 0) | wall
+    modes = [('single', {1: 1.0})] if not pair else [('odd', {1: 1.0, 2: -1.0}), ('even', {1: 1.0, 2: 1.0})]
+    vfixes = []
+    for _, pots in modes:
+        vf = np.zeros((nx, ny))
+        for k, vv in pots.items():
+            vf[cond == k] = vv
+        vfixes.append(vf)
+    ed = _solve_many(xs, ys, eps, fixed, vfixes)
+    ea = _solve_many(xs, ys, np.ones_like(eps), fixed, vfixes)
+    div = 2 if pair else 1
+    out = {}
+    for (name, _), d_e, a_e in zip(modes, ed, ea):
+        Cd, Ca = EPS0 * d_e / div, EPS0 * a_e / div
+        out[name] = (1.0 / (C0 * math.sqrt(Cd * Ca)), Cd / Ca)
+    if not pair:
+        return (('z0', out['single'][0]), ('eps_eff', out['single'][1]))
+    return (('zdiff', 2 * out['odd'][0]), ('zcommon', out['even'][0] / 2),
+            ('eps_eff_odd', out['odd'][1]), ('eps_eff_even', out['even'][1]))
+
+
+def stripline_impedance(H1, H2, t, w, er, s=None, hmin=0.0025, hmax=0.05, side=None):
+    """Z of a single-ended (s=None) or edge-coupled differential (s=gap) stripline between two reference planes
+    at distances H1 (below) and H2 (above). Returns dict(z0, eps_eff) or dict(zdiff, zcommon, eps_eff_odd, eps_eff_even)."""
+    return dict(_stripline_impedance_cached(H1, H2, t, w, er, s, hmin, hmax, side))
+
+
+def stripline_width_for(z_target, H1, H2, t, er, s=None, diff=False, lo=0.03, hi=2.0, tol=0.0025, pitch=None):
+    """Width (mm, within ``tol``) giving z_target for a stripline (z0, or zdiff when diff): bisection.
+
+    When ``pitch`` is provided with ``diff=True``, holds center-to-center pitch constant (``s = pitch - w``).
+    """
+    key = 'zdiff' if diff else 'z0'
+
+    def _eval(w_val):
+        s_eff = (pitch - w_val) if (diff and pitch is not None) else s
+        return stripline_impedance(H1, H2, t, w_val, er, s_eff)[key]
+
+    hi_eff = min(hi, pitch - 0.02) if (diff and pitch is not None) else hi
+    z_lo = _eval(lo)
+    z_hi = _eval(hi_eff)
+    if not (z_hi <= z_target <= z_lo):
+        raise ValueError(f'target {key}={z_target} ohm outside bracket [{z_hi:.2f}, {z_lo:.2f}] for width [{lo}, {hi_eff}] mm')
+    a, b = lo, hi_eff
+    while b - a > tol:
+        m = round(0.5 * (a + b), 5)
+        if _eval(m) > z_target:
+            a = m
+        else:
+            b = m
+    return round(0.5 * (a + b), 4)
+
+
+def prop_delay_ps_per_mm(eps_eff):
+    """Propagation delay in ps/mm for effective relative permittivity ``eps_eff``."""
+    return math.sqrt(float(eps_eff)) / C0 * 1e9

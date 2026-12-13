@@ -48,6 +48,7 @@ run model_native python3 tests/test_model_native.py
 run optimize python3 tests/test_optimize.py
 run repath python3 tests/test_repath.py
 run fieldsolve python3 tests/test_fieldsolve.py
+run si_and_stripline python3 tests/test_si_and_stripline.py
 run sheet python3 tests/test_sheet.py --backend "$BACKEND"
 run physics python3 tests/test_physics.py --backend "$BACKEND"
 

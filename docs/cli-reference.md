@@ -143,6 +143,16 @@ gpuroute-signoff problem.json [solution.json] [--backend auto|cpu|cuda|hip] [--o
 
 ---
 
+### `gpuroute-sicheck` (`python3 -m gpuroute.si_check`)
+
+Post-route Signal Integrity audit on `(problem.json, solution.json)` using the 2-D finite-volume field solver (`gpuroute.fieldsolve`) for microstrip and stripline impedance, 3-D electrical flight-time (`ps`) bus/pair skew, via-stub quarter-wave resonance, `3H` crosstalk spacing, return GND via proximity, and Nyquist insertion loss.
+
+```bash
+gpuroute-sicheck problem.json solution.json [--f-nyquist 16.0] [--loss-budget 9.5] [--z-tol 10.0] [--json si.json] [--strict]
+```
+
+---
+
 ### `gpuroute-render` (`python3 -m gpuroute.render`)
 
 Render a `problem.json` (and optional `solution.json`) directly to PNG with no KiCad dependency.

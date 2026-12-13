@@ -18,12 +18,61 @@ from .model import MARGIN, poly_poly_dist
 _SQRT2 = math.sqrt(2.0)
 _K_DIAG = 8.0 - 4.0 * _SQRT2          # 2.3431457505...
 _K_TRAP = 2.0 * _SQRT2 - 2.0          # 0.8284271247...
+_C0 = 299792458.0
 
 
 def _board_thickness(prob):
-    ph = prob.d.get('physics') or {}
-    st = ph.get('stackup') or {}
+    st = prob.d.get('stackup') or (prob.d.get('physics') or {}).get('stackup') or {}
     return float(st.get('board_t', 1.6))
+
+
+def _default_layer_ps_per_mm(prob, layer_ps_per_mm=None):
+    """Return dict mapping layer_name -> propagation delay (ps/mm).
+
+    Uses explicit `layer_ps_per_mm` if provided, else derives outer microstrip vs inner stripline
+    velocities from `prob.d['stackup']` or `prob.d['physics']['stackup']` (er / er_outer).
+    """
+    if layer_ps_per_mm:
+        return dict(layer_ps_per_mm)
+    st = prob.d.get('stackup') or (prob.d.get('physics') or {}).get('stackup') or {}
+    er_in = float(st.get('er', st.get('epsilon_r', 3.6)))
+    # Approximate microstrip effective permittivity when not explicitly supplied
+    er_out = float(st.get('er_outer', 0.65 * er_in + 0.35))
+    t_in = math.sqrt(er_in) / _C0 * 1e9
+    t_out = math.sqrt(er_out) / _C0 * 1e9
+    out = {}
+    lnames = list(prob.layer_names)
+    for i, nm in enumerate(lnames):
+        out[nm] = t_out if (i == 0 or i == len(lnames) - 1) else t_in
+    return out
+
+
+def net_delay_ps(router, net, layer_ps_per_mm=None):
+    """Total 3D electrical flight time (ps) of `net` across fixed + routed segments and via Z-barrels."""
+    M, P = router.m, router.m.prob
+    l_ps = _default_layer_ps_per_mm(P, layer_ps_per_mm)
+    # Use inner stripline velocity for Z-axis via barrels
+    t_via = max(l_ps.values()) if l_ps else (math.sqrt(3.6) / _C0 * 1e9)
+    segs, vias = router.net_geometry_hdi(net)
+    tot = 0.0
+    for (li, x1, y1, x2, y2, _) in segs:
+        ln = M.rl[li]
+        tot += math.hypot(x2 - x1, y2 - y1) * l_ps.get(ln, t_via)
+    for t in P.d.get('tracks', ()):
+        if t['net'] == net:
+            ln = t.get('layer', '')
+            tot += math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) * l_ps.get(ln, t_via)
+    bt = _board_thickness(P)
+    nl_tot = max(2, len(P.layer_names))
+    for (_, _, vt) in vias:
+        vtd = M.via_types[vt]
+        span_n = max(1, vtd['l_hi'] - vtd['l_lo'])
+        tot += (bt * span_n / (nl_tot - 1)) * t_via
+    for v in P.d.get('vias', ()):
+        if v['net'] == net:
+            lo, hi = P.span_bounds(v.get('span'), v.get('layers'))
+            tot += (bt * max(1, hi - lo) / (nl_tot - 1)) * t_via
+    return tot
 
 
 def net_total_length(router, net):
@@ -347,10 +396,16 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
         # Try centered anchor first; only slide along the segment if centered placement cannot meet rem.
         anchor_fracs = (0.5, 0.15, 0.85, 0.32, 0.68, 0.0, 1.0)
         any_legal_for_seg = False
-        for nb in range(1, max_bumps + 1):
+        # Prefer uniform, low-amplitude multi-wave accordions (~0.6-1.2 mm amp per wave) before tall lone spikes
+        if partner_segs is None and max_bumps >= 2 and rem > 1.2:
+            nb_pref = max(2, min(max_bumps, int(math.ceil(rem / 1.4))))
+            nb_order = list(range(nb_pref, max_bumps + 1)) + list(range(nb_pref - 1, 0, -1))
+        else:
+            nb_order = list(range(1, max_bumps + 1))
+        for nb in nb_order:
             span_used = nb * w_bump + (nb - 1) * gap_b
             if span_used > usable + 1e-9:
-                break
+                continue
             slack = max(0.0, usable - span_used)
             fracs = (0.5,) if slack < 0.25 else anchor_fracs
             amp_exact = _amp_for_delta(rem / nb, c_max, w_bump)
@@ -395,8 +450,8 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
                     break
             if best_cand is not None and best_cand[0] <= 0.02:
                 break
-            # If even `nb` bumps could not fit legally at any anchor/pattern/amplitude, larger `nb` won't either.
-            if not any_legal_nb:
+            # Only prune larger `nb` when scanning strictly ascending (1..max_bumps).
+            if not any_legal_nb and partner_segs is not None:
                 break
 
         # Multi-zone greedy packer when uniform block placement is split by mid-segment obstacles
@@ -440,6 +495,301 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
     return 0.0
 
 
+def _offset_polyline(pts, offset_n):
+    """Exact miter-offset of a 45-degree polyline by `offset_n` along its left normal (preserves pair gap)."""
+    if len(pts) < 2:
+        return list(pts)
+    lines = []
+    for a, b in zip(pts, pts[1:]):
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        L = math.hypot(dx, dy)
+        if L < 1e-9:
+            continue
+        ux, uy = dx / L, dy / L
+        nx_, ny_ = -uy, ux
+        lines.append((a[0] + offset_n * nx_, a[1] + offset_n * ny_, ux, uy,
+                      b[0] + offset_n * nx_, b[1] + offset_n * ny_))
+    if not lines:
+        return list(pts)
+    out = [(round(lines[0][0], 6), round(lines[0][1], 6))]
+    for (x1, y1, u1x, u1y, e1x, e1y), (x2, y2, u2x, u2y, _, _) in zip(lines, lines[1:]):
+        det = u1x * u2y - u1y * u2x
+        if abs(det) < 1e-7:
+            out.append((round(e1x, 6), round(e1y, 6)))
+        else:
+            t = ((x2 - x1) * u2y - (y2 - y1) * u2x) / det
+            out.append((round(x1 + t * u1x, 6), round(y1 + t * u1y, 6)))
+    out.append((round(lines[-1][4], 6), round(lines[-1][5], 6)))
+    return out
+
+
+def _dedup_pts(pts):
+    out = [pts[0]]
+    for q in pts[1:]:
+        if math.hypot(q[0] - out[-1][0], q[1] - out[-1][1]) > 1e-4:
+            out.append(q)
+    return out
+
+
+def _find_coupled_trunks(segs_p, segs_n, max_off=0.55, min_len=2.0):
+    """Find parallel coupled segments on the same layer between `segs_p` and `segs_n`."""
+    trunks = []
+    for ip, tp in enumerate(segs_p):
+        li_p, ax, ay, bx, by, wp = tp
+        lp = math.hypot(bx - ax, by - ay)
+        if lp < min_len:
+            continue
+        upx, upy = (bx - ax) / lp, (by - ay) / lp
+        npx, npy = -upy, upx
+        for in_, tn in enumerate(segs_n):
+            li_n, nax, nay, nbx, nby, wn = tn
+            if li_n != li_p:
+                continue
+            ln = math.hypot(nbx - nax, nby - nay)
+            if ln < min_len:
+                continue
+            unx, uny = (nbx - nax) / ln, (nby - nay) / ln
+            dot = upx * unx + upy * uny
+            if abs(dot) < 0.995:
+                continue
+            na, nb = ((nax, nay), (nbx, nby)) if dot > 0 else ((nbx, nby), (nax, nay))
+            off_n = (na[0] - ax) * npx + (na[1] - ay) * npy
+            if not (0.12 <= abs(off_n) <= max_off):
+                continue
+            sn0 = (na[0] - ax) * upx + (na[1] - ay) * upy
+            sn1 = (nb[0] - ax) * upx + (nb[1] - ay) * upy
+            if sn1 < sn0:
+                na, nb = nb, na
+                sn0, sn1 = sn1, sn0
+            s_lo, s_hi = max(0.0, sn0), min(lp, sn1)
+            if s_hi - s_lo < min_len:
+                continue
+            trunks.append(dict(
+                ip=ip, in_=in_, li=li_p, tp=tp, tn=tn,
+                up=(upx, upy), np=(npx, npy), off_n=off_n,
+                na=na, nb=nb, lp=lp, ln=ln, s_lo=s_lo, s_hi=s_hi, ov_len=s_hi - s_lo,
+            ))
+    trunks.sort(key=lambda d: -d['ov_len'])
+    return trunks
+
+
+def tune_coupled_pair(router, p_net, n_net, delta_needed_mm, max_amp=1.8, max_rounds=6):
+    """Add symmetric, tightly coupled 45-degree differential trombones to `(p_net, n_net)`.
+
+    Both legs bend in lockstep via exact miter-offset (`_offset_polyline`) so edge-to-edge pair gap is
+    preserved around every 45-degree corner and alternating waves add 0.000 mm intra-pair skew.
+    Returns average mm added across the pair.
+    """
+    if delta_needed_mm <= 0.04:
+        return 0.0
+    P = router.m.prob
+    _ensure_extra(router, p_net)
+    _ensure_extra(router, n_net)
+    cl = max(P.clearance(p_net, p_net), P.rules.get('min_clearance', 0.12))
+    added_tot = 0.0
+
+    for _round in range(max_rounds):
+        rem = delta_needed_mm - added_tot
+        if rem <= 0.04:
+            break
+        segs_p = list(router.extra_segs[p_net])
+        segs_n = list(router.extra_segs[n_net])
+        trunks = _find_coupled_trunks(segs_p, segs_n)
+        if not trunks:
+            break
+        router.stamp(p_net, -1)
+        router.stamp(n_net, -1)
+        placed = False
+        for tr in trunks:
+            li = tr['li']
+            _, pax, pay, pbx, pby, wp = tr['tp']
+            wn = tr['tn'][5]
+            w = max(wp, wn)
+            off_n = tr['off_n']
+            S = abs(off_n)
+            h = 0.5 * S
+            pair_gap = max(0.05, S - 0.5 * (wp + wn))
+            upx, upy = tr['up']
+            npx, npy = tr['np']
+            cx0 = pax + 0.5 * off_n * npx
+            cy0 = pay + 0.5 * off_n * npy
+            m_end = max(0.35, w + cl)
+            s0_lim, s1_lim = tr['s_lo'] + m_end, tr['s_hi'] - m_end
+            usable = s1_lim - s0_lim
+            min_inner = max(0.24, w + cl + 0.04)
+            c_max = min(0.14, max(0.08, 0.5 * h + 0.04))
+            w_bump = max(min_inner + 4.0 * c_max + 2.0 * h, S + 3.0 * w + 0.30)
+            gap_b = max(min_inner + 2.0 * h, S + w + cl + 0.04)
+            if usable < w_bump + 0.06:
+                continue
+            max_nb = max(1, int(math.floor((usable + gap_b) / (w_bump + gap_b))))
+            nb_pref = max(2, min(max_nb, int(round(rem / 1.4))))
+            if nb_pref % 2 == 1 and nb_pref + 1 <= max_nb:
+                nb_pref += 1
+            nb_order = sorted(range(1, min(max_nb, 20) + 1), key=lambda k: (k % 2, abs(k - nb_pref), -k))
+            other_p = [s_ for j, s_ in enumerate(segs_p) if j != tr['ip']]
+            other_n = [s_ for j, s_ in enumerate(segs_n) if j != tr['in_']]
+            best = None
+            for nb in nb_order[:10]:
+                span = nb * w_bump + (nb - 1) * gap_b
+                if span > usable + 1e-6:
+                    continue
+                slack = max(0.0, usable - span)
+                fracs = (0.5,) if slack < 0.30 else (0.5, 0.2, 0.8, 0.0, 1.0)
+                amp_est = min(max_amp, max(0.28, _amp_for_delta(rem / nb, c_max, w_bump)))
+                amps = _amp_ladder(amp_est, max(0.24, h + 0.14))
+                pats = ('alt+', 'alt-', '+', '-') if nb >= 2 else ('+', '-')
+                for pat in pats:
+                    for frac in fracs:
+                        s_start = s0_lim + frac * slack
+                        for amp in amps:
+                            c_pts = [(round(cx0 + tr['s_lo'] * upx, 6), round(cy0 + tr['s_lo'] * upy, 6))]
+                            for b_i in range(nb):
+                                sb = s_start + b_i * (w_bump + gap_b)
+                                if pat == 'alt+':
+                                    side = 1.0 if (b_i % 2 == 0) else -1.0
+                                elif pat == 'alt-':
+                                    side = -1.0 if (b_i % 2 == 0) else 1.0
+                                elif pat == '+':
+                                    side = 1.0
+                                else:
+                                    side = -1.0
+                                bpts, _ = _make_bump_pts(cx0, cy0, upx, upy, npx, npy, sb, w_bump, amp, c_max, side)
+                                if math.hypot(bpts[0][0] - c_pts[-1][0], bpts[0][1] - c_pts[-1][1]) > 1e-4:
+                                    c_pts.append(bpts[0])
+                                c_pts.extend(bpts[1:])
+                            end_c = (round(cx0 + tr['s_hi'] * upx, 6), round(cy0 + tr['s_hi'] * upy, 6))
+                            if math.hypot(end_c[0] - c_pts[-1][0], end_c[1] - c_pts[-1][1]) > 1e-4:
+                                c_pts.append(end_c)
+                            p_mid = _offset_polyline(c_pts, -0.5 * off_n)
+                            n_mid = _offset_polyline(c_pts, +0.5 * off_n)
+                            p_pts = _dedup_pts([(pax, pay)] + p_mid + [(pbx, pby)])
+                            n_pts = _dedup_pts([tr['na']] + n_mid + [tr['nb']])
+                            add_p = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p_pts, p_pts[1:])) - tr['lp']
+                            add_n = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(n_pts, n_pts[1:])) - tr['ln']
+                            if add_p < 0.03 or add_n < 0.03:
+                                continue
+                            add_avg = 0.5 * (add_p + add_n)
+                            skew_add = abs(add_p - add_n)
+                            if add_avg > rem + 0.12 or skew_add > 0.16:
+                                continue
+                            p_segs = [(li, a[0], a[1], b[0], b[1], wp) for a, b in zip(p_pts, p_pts[1:])]
+                            n_segs = [(li, a[0], a[1], b[0], b[1], wn) for a, b in zip(n_pts, n_pts[1:])]
+                            if (len(p_segs) < 3 or len(n_segs) < 3):
+                                continue
+                            if (_candidate_legal(router, p_net, li, p_segs, other_p, wp,
+                                                 partner_segs=n_segs, partner_gap=pair_gap - 0.015, skip_ends=True)
+                                    and _candidate_legal(router, n_net, li, n_segs, other_n, wn,
+                                                         partner_segs=p_segs, partner_gap=pair_gap - 0.015, skip_ends=True)):
+                                err = abs(rem - add_avg) + 0.5 * skew_add
+                                if best is None or err < best[0]:
+                                    best = (err, add_avg, p_segs, n_segs, tr['ip'], tr['in_'])
+                                if abs(rem - add_avg) <= 0.06 and skew_add <= 0.03:
+                                    break
+                        if best is not None and best[0] <= 0.06:
+                            break
+                    if best is not None and best[0] <= 0.06:
+                        break
+                if best is not None and best[0] <= 0.06:
+                    break
+            if best is not None:
+                _, add_avg, p_segs, n_segs, ip, in_ = best
+                new_p = list(segs_p[:ip]) + p_segs + list(segs_p[ip + 1:])
+                new_n = list(segs_n[:in_]) + n_segs + list(segs_n[in_ + 1:])
+                router.extra_segs[p_net] = new_p
+                router.extra_segs[n_net] = new_n
+                router.stamp(p_net, +1)
+                router.stamp(n_net, +1)
+                # Verify zero non-partner conflicts and intact pours
+                router.stamp(n_net, -1)
+                c_p = bool(router.conflicts_near(p_net))
+                router.stamp(n_net, +1)
+                router.stamp(p_net, -1)
+                c_n = bool(router.conflicts_near(n_net))
+                router.stamp(p_net, +1)
+                if c_p or c_n or not router.pour_ok():
+                    router.stamp(p_net, -1)
+                    router.stamp(n_net, -1)
+                    router.extra_segs[p_net] = segs_p
+                    router.extra_segs[n_net] = segs_n
+                    router.stamp(p_net, +1)
+                    router.stamp(n_net, +1)
+                    continue
+                router.protected_nets.add(p_net)
+                router.protected_nets.add(n_net)
+                added_tot += add_avg
+                placed = True
+                break
+        if not placed:
+            router.stamp(p_net, +1)
+            router.stamp(n_net, +1)
+            break
+    return added_tot
+
+
+def _outward_short_seg_phase_bump(router, short_net, long_net, need_mm, gap):
+    """Add a single compact outward 45-degree trapezoid on a short segment (>= 0.55 mm) of `short_net`."""
+    if need_mm <= 0.02 or need_mm > 1.2:
+        return 0.0
+    _ensure_extra(router, short_net)
+    segs = list(router.extra_segs[short_net])
+    long_segs, _ = router.net_geometry_hdi(long_net)
+    if not segs:
+        return 0.0
+    h_need = need_mm / _K_TRAP
+    if h_need < 0.03 or h_need > 0.65:
+        return 0.0
+    w_bump = max(2.0 * h_need + 0.14, 0.40)
+    router.stamp(short_net, -1)
+    router.stamp(long_net, -1)
+    cands = sorted(range(len(segs)),
+                   key=lambda k: -math.hypot(segs[k][3] - segs[k][1], segs[k][4] - segs[k][2]))
+    for idx in cands:
+        li, x1, y1, x2, y2, w = segs[idx]
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L < w_bump + 0.12:
+            continue
+        ux, uy = (x2 - x1) / L, (y2 - y1) / L
+        nx_, ny_ = -uy, ux
+        mx, my = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        best_d, out_side = 1e9, 1.0
+        for (oli, ox1, oy1, ox2, oy2, _) in long_segs:
+            if oli != li:
+                continue
+            omx, omy = 0.5 * (ox1 + ox2), 0.5 * (oy1 + oy2)
+            d = math.hypot(omx - mx, omy - my)
+            if d < best_d:
+                best_d = d
+                out_side = -1.0 if ((omx - mx) * nx_ + (omy - my) * ny_) >= 0 else 1.0
+        other_own = [s_ for j, s_ in enumerate(segs) if j != idx]
+        slack = L - 0.12 - w_bump
+        for frac in (0.5, 0.2, 0.8, 0.0, 1.0):
+            s0 = 0.06 + frac * slack
+            c_segs, c_add = _build_cand_segs(li, x1, y1, x2, y2, w, ux, uy, nx_, ny_,
+                                             [(s0, h_need, out_side)], w_bump, max(0.05, 0.5 * h_need))
+            if abs(c_add - need_mm) > 0.04:
+                continue
+            if _candidate_legal(router, short_net, li, c_segs, other_own, w,
+                                partner_segs=long_segs, partner_gap=max(0.05, gap - 0.015), skip_ends=True):
+                new_all = list(segs[:idx]) + c_segs + list(segs[idx + 1:])
+                router.extra_segs[short_net] = new_all
+                router.stamp(short_net, +1)
+                has_c = bool(router.conflicts_near(short_net))
+                router.stamp(long_net, +1)
+                if has_c or not router.pour_ok():
+                    router.stamp(short_net, -1)
+                    router.extra_segs[short_net] = segs
+                    router.stamp(short_net, +1)
+                    router.stamp(short_net, -1)
+                    router.stamp(long_net, -1)
+                    continue
+                router.protected_nets.add(short_net)
+                return c_add
+    router.stamp(short_net, +1)
+    router.stamp(long_net, +1)
+    return 0.0
+
+
 def tune_diff_pair_skew(router, dp):
     """Phase-match intra-pair skew on a differential pair `dp` by adding outward bumps on the shorter leg."""
     P = router.m.prob
@@ -466,6 +816,11 @@ def tune_diff_pair_skew(router, dp):
     )
     lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
     skew1 = abs(lp1 - ln1)
+    if skew1 > max_skew:
+        sn2, ln2 = (p_net, n_net) if lp1 < ln1 else (n_net, p_net)
+        added += _outward_short_seg_phase_bump(router, sn2, ln2, skew1, gap)
+        lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
+        skew1 = abs(lp1 - ln1)
     return dict(name=dp.get('name', dp['p']), skew_before=round(skew0, 4),
                 skew_after=round(skew1, 4), added=round(added, 4), ok=(skew1 <= max_skew + 0.01))
 
@@ -593,8 +948,26 @@ def _escape_boxed_net(router, net, target, max_skew, gap_mult):
     return max(0.0, final_len - old_len)
 
 
+def _dominant_layer_ps(router, net, l_ps):
+    """Return propagation delay (ps/mm) of the longest routed segment layer of `net`."""
+    M = router.m
+    segs, _ = router.net_geometry_hdi(net)
+    if not segs:
+        return max(l_ps.values()) if l_ps else (math.sqrt(3.6) / _C0 * 1e9)
+    best_li = max(segs, key=lambda s: math.hypot(s[3] - s[1], s[4] - s[2]))[0]
+    return l_ps.get(M.rl[best_li], max(l_ps.values()))
+
+
 def tune_length_group(router, lg):
-    """Tune all nets in a `length_group` to match the group target length within `max_skew_mm`."""
+    """Tune all nets in a `length_group` to match the group target length (mm) or 3D flight time (ps).
+
+    Supports:
+      - Standard physical length mode (`max_skew_mm`, `target_mm`, `min_mm`, `max_mm`).
+      - 3D electrical delay mode (`mode='delay_ps'` or `max_skew_ps` / `target_ps` with optional
+        `layer_ps_per_mm`) compensating microstrip vs stripline propagation velocity and via Z-barrels.
+      - Lockstep coupled differential-pair trombones whenever both legs `(p, n)` of a pair in
+        `problem['diff_pairs']` appear in the group (unless `coupled=False`).
+    """
     P = router.m.prob
     net_ids = []
     for nm in lg.get('nets', []):
@@ -603,72 +976,125 @@ def tune_length_group(router, lg):
             net_ids.append(info['id'])
     if not net_ids:
         return None
-    # Build partner lookup so nets that belong to a diff pair keep partner clearance during group tuning
+
+    delay_mode = (lg.get('mode') == 'delay_ps'
+                  or lg.get('max_skew_ps') is not None
+                  or lg.get('target_ps') is not None)
+    l_ps = _default_layer_ps_per_mm(P, lg.get('layer_ps_per_mm')) if delay_mode else None
+
+    def _measure(n):
+        return net_delay_ps(router, n, l_ps) if delay_mode else net_total_length(router, n)
+
+    # Build partner lookup & identify complete diff pairs belonging to this group
     dp_partner = {}
+    group_pairs = []  # list of (p_id, n_id) both in net_ids
+    net_set = set(net_ids)
+    paired_in_group = set()
+    use_coupled = bool(lg.get('coupled', True))
     for dp in P.diff_pairs:
         pi, ni = P.net_by_name.get(dp['p']), P.net_by_name.get(dp['n'])
         if pi and ni:
             g = float(dp.get('gap', pi['clearance']))
             dp_partner[pi['id']] = (ni['id'], g)
             dp_partner[ni['id']] = (pi['id'], g)
+            if use_coupled and pi['id'] in net_set and ni['id'] in net_set:
+                group_pairs.append((pi['id'], ni['id']))
+                paired_in_group.add(pi['id'])
+                paired_in_group.add(ni['id'])
 
-    lens0 = {n: net_total_length(router, n) for n in net_ids}
-    skew0 = max(lens0.values()) - min(lens0.values())
-    target = lg.get('target_mm')
-    if target is None:
-        target = max(lens0.values())
-        if lg.get('min_mm') is not None:
-            target = max(target, float(lg['min_mm']))
+    vals0 = {n: _measure(n) for n in net_ids}
+    skew0 = max(vals0.values()) - min(vals0.values())
+    lens0_mm = {n: net_total_length(router, n) for n in net_ids}
+    skew0_mm = max(lens0_mm.values()) - min(lens0_mm.values())
+
+    if delay_mode:
+        target = lg.get('target_ps')
+        target = max(vals0.values()) if target is None else float(target)
+        max_skew = float(lg.get('max_skew_ps', 2.0))
     else:
-        target = float(target)
-    if lg.get('max_mm') is not None:
-        target = min(target, float(lg['max_mm']))
-    max_skew = float(lg.get('max_skew_mm', 0.10))
+        target = lg.get('target_mm')
+        if target is None:
+            target = max(vals0.values())
+            if lg.get('min_mm') is not None:
+                target = max(target, float(lg['min_mm']))
+        else:
+            target = float(target)
+        if lg.get('max_mm') is not None:
+            target = min(target, float(lg['max_mm']))
+        max_skew = float(lg.get('max_skew_mm', 0.10))
+
     gap_mult = float(lg.get('meander_gap_mult', 3.0))
+    max_amp = float(lg.get('max_amp_mm', 5.5))
 
     tuned_set = set()
-    # Pass 1: same-layer meanders (centered -> sliding -> multi-zone greedy -> tighter legal pitch fallback)
-    for n in sorted(net_ids, key=lambda x: lens0[x]):
-        need = target - net_total_length(router, n)
-        if need <= max_skew * 0.4:
+    # Pass 0: Tune complete differential pairs in lockstep via coupled trombones (never splits P/N!)
+    for p_id, n_id in sorted(group_pairs, key=lambda pr: 0.5 * (vals0[pr[0]] + vals0[pr[1]])):
+        cur_avg = 0.5 * (_measure(p_id) + _measure(n_id))
+        rem = target - cur_avg
+        if rem <= max_skew * 0.4:
+            continue
+        rem_mm = (rem / _dominant_layer_ps(router, p_id, l_ps)) if delay_mode else rem
+        added = tune_coupled_pair(router, p_id, n_id, rem_mm, max_amp=min(max_amp, 2.2))
+        if added > 1e-3:
+            tuned_set.add(p_id)
+            tuned_set.add(n_id)
+
+    # Pass 1: Same-layer meanders for single-ended nets (or unpaired legs)
+    se_ids = [n for n in net_ids if n not in paired_in_group]
+    for n in sorted(se_ids, key=lambda x: vals0[x]):
+        rem = target - _measure(n)
+        if rem <= max_skew * 0.4:
             continue
         p_segs, p_gap, p_id = None, 0.0, None
         if n in dp_partner:
             p_id, p_gap = dp_partner[n]
             p_segs, _ = router.net_geometry_hdi(p_id)
-        added = _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=5.5,
-                                     partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
+        if delay_mode:
+            v_ps = _dominant_layer_ps(router, n, l_ps)
+            tgt_mm = net_total_length(router, n) + rem / v_ps
+            added = _tune_with_fallbacks(router, n, tgt_mm, max_skew / v_ps, gap_mult, max_amp=max_amp,
+                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
+        else:
+            added = _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=max_amp,
+                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
         if added > 1e-3:
             tuned_set.add(n)
 
-    # Pass 2: corridor escape for completely boxed-in single-ended nets, followed by a polish pass
+    # Pass 2: Corridor escape for completely boxed-in single-ended nets, followed by a polish pass
     escaped = False
-    for n in sorted(net_ids, key=lambda x: net_total_length(router, x)):
-        if n in dp_partner:
-            continue
-        if target - net_total_length(router, n) > max_skew:
-            if _escape_boxed_net(router, n, target, max_skew, gap_mult) > 1e-3:
-                tuned_set.add(n)
-                escaped = True
-    if escaped:
-        # Moving a boxed-in net can open lateral room for its former neighbors; re-try any still-short nets
-        for n in sorted(net_ids, key=lambda x: net_total_length(router, x)):
-            need = target - net_total_length(router, n)
-            if need <= max_skew * 0.6:
-                continue
-            p_segs, p_gap, p_id = None, 0.0, None
+    if not delay_mode:
+        for n in sorted(se_ids, key=lambda x: net_total_length(router, x)):
             if n in dp_partner:
-                p_id, p_gap = dp_partner[n]
-                p_segs, _ = router.net_geometry_hdi(p_id)
-            if _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=5.5,
-                                    partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id) > 1e-3:
-                tuned_set.add(n)
+                continue
+            if target - net_total_length(router, n) > max_skew:
+                if _escape_boxed_net(router, n, target, max_skew, gap_mult) > 1e-3:
+                    tuned_set.add(n)
+                    escaped = True
+        if escaped:
+            for n in sorted(se_ids, key=lambda x: net_total_length(router, x)):
+                need = target - net_total_length(router, n)
+                if need <= max_skew * 0.6:
+                    continue
+                p_segs, p_gap, p_id = None, 0.0, None
+                if n in dp_partner:
+                    p_id, p_gap = dp_partner[n]
+                    p_segs, _ = router.net_geometry_hdi(p_id)
+                if _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=max_amp,
+                                        partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id) > 1e-3:
+                    tuned_set.add(n)
 
-    lens1 = {n: net_total_length(router, n) for n in net_ids}
-    skew1 = max(lens1.values()) - min(lens1.values())
-    return dict(name=lg.get('name', 'group'), nets=len(net_ids), tuned=len(tuned_set),
-                target=round(target, 3), skew_before=round(skew0, 4), skew_after=round(skew1, 4),
-                ok=(skew1 <= max_skew + 0.02))
+    vals1 = {n: _measure(n) for n in net_ids}
+    skew1 = max(vals1.values()) - min(vals1.values())
+    lens1_mm = {n: net_total_length(router, n) for n in net_ids}
+    skew1_mm = max(lens1_mm.values()) - min(lens1_mm.values())
+
+    res = dict(name=lg.get('name', 'group'), nets=len(net_ids), tuned=len(tuned_set),
+               target=round(target, 3), skew_before=round(skew0_mm, 4), skew_after=round(skew1_mm, 4),
+               ok=(skew1 <= max_skew + (0.2 if delay_mode else 0.02)))
+    if delay_mode:
+        res.update(mode='delay_ps', target_ps=round(target, 3),
+                   skew_ps_before=round(skew0, 3), skew_ps_after=round(skew1, 3))
+    return res
 
 
 def tune_all(router):

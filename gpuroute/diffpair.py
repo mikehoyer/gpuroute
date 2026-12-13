@@ -546,6 +546,44 @@ def _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
     return segs_p, segs_n, vias_p, vias_n, worst_turn
 
 
+def _find_fanout_via_endpoints(M, ep, p_net, n_net, pref_li=None):
+    """Return candidate inner-layer coupled endpoints backed by pre-existing fanout vias near `ep`."""
+    P = M.prob
+    vias = P.d.get('vias', ())
+    if not vias:
+        return []
+    px, py = ep['p_pos']
+    nx_, ny_ = ep['n_pos']
+    best_p, best_n = None, None
+    for v in vias:
+        vn = v.get('net')
+        if vn == p_net:
+            d = math.hypot(v['pos'][0] - px, v['pos'][1] - py)
+            if d <= 4.2 and (best_p is None or d < best_p[0]):
+                best_p = (d, v)
+        elif vn == n_net:
+            d = math.hypot(v['pos'][0] - nx_, v['pos'][1] - ny_)
+            if d <= 4.2 and (best_n is None or d < best_n[0]):
+                best_n = (d, v)
+    if best_p is None or best_n is None:
+        return []
+    vp, vn = best_p[1], best_n[1]
+    lo_p, hi_p = P.span_bounds(vp.get('span'), vp.get('layers'))
+    lo_n, hi_n = P.span_bounds(vn.get('span'), vn.get('layers'))
+    lo, hi = max(lo_p, lo_n), min(hi_p, hi_n)
+    if lo > hi:
+        return []
+    out = []
+    for li, L in enumerate(M.rl):
+        pl = int(M.rl_phys[li])
+        if lo <= pl <= hi and li != ep['li']:
+            out.append(dict(li=li, layer=L, p_pos=tuple(vp['pos']), n_pos=tuple(vn['pos']),
+                            p_pad=ep.get('p_pad'), n_pad=ep.get('n_pad'), via_launch=True))
+    if pref_li is not None:
+        out.sort(key=lambda e: (0 if e['li'] == pref_li else 1, e['li']))
+    return out
+
+
 def route_diff_pair(router, dp):
     """Route a single differential pair `dp` as a coupled trunk + symmetric vias + stubs.
 
@@ -598,10 +636,35 @@ def route_diff_pair(router, dp):
     m1 = (0.5 * (ep1['p_pos'][0] + ep1['n_pos'][0]), 0.5 * (ep1['p_pos'][1] + ep1['n_pos'][1]))
     max_unc = float(dp.get('max_uncoupled_mm', 8.0))
     max_dist = min(4.0, max(1.6, 0.45 * max_unc))
-    cands0 = _choose_launch_candidates(router, ep0, m1, p_net, n_net, w, gap,
-                                       own_trk_pair_li=own_trk_pair[ep0['li']], max_dist=max_dist)
-    cands1 = _choose_launch_candidates(router, ep1, m0, p_net, n_net, w, gap,
-                                       own_trk_pair_li=own_trk_pair[ep1['li']], max_dist=max_dist)
+    pref_layer = dp.get('layer')
+    pref_li = M.rl.index(pref_layer) if (pref_layer and pref_layer in M.rl) else None
+
+    def _resolve_launch(ep, other_m):
+        cands = []
+        # If an explicit inner stripline layer is requested and both pads already have fanout vias reaching it,
+        # try launching directly on that inner stripline layer first.
+        via_eps = _find_fanout_via_endpoints(M, ep, p_net, n_net, pref_li=pref_li)
+        if pref_li is not None and pref_li != ep['li']:
+            for ve in via_eps:
+                if ve['li'] == pref_li:
+                    vc = _choose_launch_candidates(router, ve, other_m, p_net, n_net, w, gap,
+                                                   own_trk_pair_li=own_trk_pair[ve['li']], max_dist=max_dist)
+                    if vc:
+                        return ve, vc
+        cands = _choose_launch_candidates(router, ep, other_m, p_net, n_net, w, gap,
+                                          own_trk_pair_li=own_trk_pair[ep['li']], max_dist=max_dist)
+        if cands:
+            return ep, cands
+        # Inner-ring BGA fallback: launch coupled directly from the pair's HDI fanout escape vias on inner layers!
+        for ve in via_eps:
+            vc = _choose_launch_candidates(router, ve, other_m, p_net, n_net, w, gap,
+                                           own_trk_pair_li=own_trk_pair[ve['li']], max_dist=max_dist)
+            if vc:
+                return ve, vc
+        return ep, []
+
+    ep0, cands0 = _resolve_launch(ep0, m1)
+    ep1, cands1 = _resolve_launch(ep1, m0)
     if not cands0 or not cands1:
         return dict(ok=False, name=dp.get('name', dp['p']), reason='no legal coupled launch')
 
@@ -618,6 +681,8 @@ def route_diff_pair(router, dp):
         h_arr = np.zeros((G.ny, G.nx), np.float32)
         h_arr[near2] = 0.35
         h_arr[near1] = 1.25
+        if pref_li is not None and li != pref_li:
+            h_arr += 1.2
         soft_hist.append(h_arr)
     own_l = [own_trk_pair[li] for li in range(M.nr)] + [None]
     cnt_l = zero_cnt + [None]
@@ -653,11 +718,12 @@ def route_diff_pair(router, dp):
 
     # Prefer planar polarity-consistent launch pairs (sgn0 * sgn1 < 0) first to avoid stub crossings
     pair_order = []
-    for i0, c0 in enumerate(cands0[:6]):
-        for i1, c1 in enumerate(cands1[:6]):
+    for i0, c0 in enumerate(cands0[:4]):
+        for i1, c1 in enumerate(cands1[:4]):
             pol_bonus = 0 if (c0[2] * c1[2] < 0) else 1
             pair_order.append((pol_bonus, i0 + i1, i0, i1, c0, c1))
     pair_order.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+    pair_order = pair_order[:6]
 
     best_mat = None
     best_cost = float('inf')
