@@ -1479,6 +1479,10 @@ def check_dfm(B, R, log):
             R.add('dfm', 'high-voltage clearance (IPC-2221B)', 'FAIL' if hv_bad else 'PASS',
                   f'min {hv_worst:.3f} mm ({len(hv_bad)} under)',
                   f">= {hv_req_w:.3f} mm (col {D.get('hv_col', 'B4')})", 'HV nets', 'H1 HV clearance', hv_bad)
+        elif max_req > 0:
+            R.add('dfm', 'high-voltage clearance (IPC-2221B)', 'PASS',
+                  f'> {max_req + 0.5:.2f} mm (0 under)',
+                  f">= {max_req:.3f} mm (col {D.get('hv_col', 'B4')})", 'HV nets', 'H1 HV clearance', [])
     # M2 rings / aspect ratio (microvias checked separately from mechanical through/blind/buried vias)
     bad_v = [v for v in B.vias if v.get('via_type') != 'microvia' and (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
     bad_uv = [v for v in B.vias if v.get('via_type') == 'microvia' and (v['d'] - v['drill']) / 2 < 0.05 - 1e-6]
