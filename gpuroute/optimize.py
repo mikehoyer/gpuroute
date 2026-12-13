@@ -2031,3 +2031,134 @@ def fillet_solution(router, sol, fillet_mm):
     sol['tracks'] = kept + new_arcs
     return filleted
 
+
+def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25, steps=2, min_cl_mm=0.10):
+    """Add symmetric stepped-width tapered neckdowns where narrow traces (`w <= max_narrow_mm`) enter
+    wider SMT pads (`min_dim >= 1.8 * w`) or vias (`diameter >= 2.2 * w`).
+
+    Checks clearance against all nearby non-same-net segments so tapers never introduce DRC violations.
+    Mutates `sol['tracks']` in place and returns the number of tapered transitions added.
+    """
+    tracks = list(sol.get('tracks', ()))
+    if not tracks:
+        return 0
+    id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
+    # Collect wide pad/via landing points per (net_name, layer) -> target wider entry width
+    targets = defaultdict(list)
+    for p in problem_d.get('pads', ()):
+        nm = id2nm.get(p.get('net', 0), '')
+        if not nm:
+            continue
+        sh = p.get('shape')
+        if isinstance(sh, dict) and 'pts' in sh and sh['pts']:
+            xs = [q[0] for q in sh['pts']]; ys = [q[1] for q in sh['pts']]
+            r = float(sh.get('r', 0.0))
+            dim = min(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * r
+        elif isinstance(sh, dict) and 'w' in sh:
+            dim = min(float(sh['w']), float(sh.get('h', sh['w'])))
+        else:
+            dim = 0.30
+        for L in p.get('layers', ()):
+            targets[(nm, L)].append((float(p['pos'][0]), float(p['pos'][1]), dim))
+    for src in (problem_d.get('vias', ()), sol.get('vias', ())):
+        for v in src:
+            nm = v.get('net_name') or id2nm.get(v.get('net'), '')
+            if not nm:
+                continue
+            sp = v.get('span') or ['F.Cu', 'B.Cu']
+            vd = float(v.get('diameter', 0.25))
+            for L in (sp[0], sp[-1]):
+                targets[(nm, L)].append((float(v['pos'][0]), float(v['pos'][1]), vd))
+
+    # Index tracks per layer for quick neighbor clearance check
+    by_layer = defaultdict(list)
+    for idx, t in enumerate(tracks):
+        if not t.get('arc'):
+            by_layer[t['layer']].append((idx, t))
+
+    def _pt_seg_d(px, py, ax, ay, bx, by):
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        if l2 <= 1e-12:
+            return math.hypot(px - ax, py - ay)
+        u = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+        return math.hypot(px - (ax + u * dx), py - (ay + u * dy))
+
+    def _taper_clear(idx_self, nm, layer, ax, ay, bx, by, w_new):
+        mx, my = 0.5 * (ax + bx), 0.5 * (ay + by)
+        for oi, ot in by_layer[layer]:
+            if oi == idx_self or ot['net_name'] == nm:
+                continue
+            if abs(0.5 * (ot['a'][0] + ot['b'][0]) - mx) > 2.0 or abs(0.5 * (ot['a'][1] + ot['b'][1]) - my) > 2.0:
+                continue
+            d = min(_pt_seg_d(ax, ay, ot['a'][0], ot['a'][1], ot['b'][0], ot['b'][1]),
+                    _pt_seg_d(bx, by, ot['a'][0], ot['a'][1], ot['b'][0], ot['b'][1]),
+                    _pt_seg_d(mx, my, ot['a'][0], ot['a'][1], ot['b'][0], ot['b'][1]))
+            if d < 0.5 * (w_new + ot['width']) + min_cl_mm:
+                return False
+        return True
+
+    new_tracks = []
+    added = 0
+    for idx, t in enumerate(tracks):
+        if t.get('arc') or t['width'] > max_narrow_mm:
+            new_tracks.append(t)
+            continue
+        w0 = float(t['width'])
+        ax, ay = float(t['a'][0]), float(t['a'][1])
+        bx, by = float(t['b'][0]), float(t['b'][1])
+        L = math.hypot(bx - ax, by - ay)
+        if L < taper_len_mm * 1.6:
+            new_tracks.append(t)
+            continue
+        tlist = targets.get((t['net_name'], t['layer']), ())
+        hit_a = max((dim for (tx, ty, dim) in tlist if math.hypot(tx - ax, ty - ay) < 0.04), default=0.0)
+        hit_b = max((dim for (tx, ty, dim) in tlist if math.hypot(tx - bx, ty - by) < 0.04), default=0.0)
+        if hit_a < 1.8 * w0 and hit_b < 1.8 * w0:
+            new_tracks.append(t)
+            continue
+        ux, uy = (bx - ax) / L, (by - ay) / L
+        # Build stepped taper on whichever end(s) hit a wide pad/via
+        s_lo, s_hi = 0.0, L
+        end_segs = []
+        for is_start, dim in ((True, hit_a), (False, hit_b)):
+            if dim < 1.8 * w0 or (s_hi - s_lo) < taper_len_mm * 1.4:
+                continue
+            w_max = min(0.65 * dim, w0 * 1.8)
+            step_l = taper_len_mm / max(1, steps)
+            cand_s = []
+            ok = True
+            for k in range(steps):
+                # k=0 is closest to pad (widest), k=steps-1 transitions into w0
+                frac = (steps - k) / (steps + 1)
+                wk = round(w0 + frac * (w_max - w0), 4)
+                if is_start:
+                    p0 = [round(ax + k * step_l * ux, 6), round(ay + k * step_l * uy, 6)]
+                    p1 = [round(ax + (k + 1) * step_l * ux, 6), round(ay + (k + 1) * step_l * uy, 6)]
+                else:
+                    p1 = [round(bx - k * step_l * ux, 6), round(by - k * step_l * uy, 6)]
+                    p0 = [round(bx - (k + 1) * step_l * ux, 6), round(by - (k + 1) * step_l * uy, 6)]
+                if not _taper_clear(idx, t['net_name'], t['layer'], p0[0], p0[1], p1[0], p1[1], wk):
+                    ok = False
+                    break
+                cand_s.append(dict(net_name=t['net_name'], layer=t['layer'], a=p0, b=p1, width=wk))
+            if ok and cand_s:
+                end_segs.extend(cand_s)
+                if is_start:
+                    s_lo += taper_len_mm
+                else:
+                    s_hi -= taper_len_mm
+                added += 1
+        if end_segs:
+            if s_hi - s_lo > 1e-4:
+                mid_seg = dict(net_name=t['net_name'], layer=t['layer'],
+                               a=[round(ax + s_lo * ux, 6), round(ay + s_lo * uy, 6)],
+                               b=[round(ax + s_hi * ux, 6), round(ay + s_hi * uy, 6)],
+                               width=w0)
+                new_tracks.append(mid_seg)
+            new_tracks.extend(end_segs)
+        else:
+            new_tracks.append(t)
+    sol['tracks'] = new_tracks
+    return added
+

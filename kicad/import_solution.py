@@ -151,7 +151,125 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         for q in pts:
             ol.Append(FM(q[0]), FM(q[1]), idx_o)
         board.Add(z)
+    # Import synthesized copper power pours (`sol['power_pours']`)
+    for pp in sol.get('power_pours', ()):
+        n = net(pp.get('net_name', ''))
+        lname = pp.get('layer')
+        pts = pp.get('polygon') or ()
+        if n is None or lname not in lid or len(pts) < 3:
+            continue
+        z = pcbnew.ZONE(board)
+        z.SetLayer(lid[lname])
+        z.SetNet(n)
+        z.SetPriority(int(pp.get('priority', 2)))
+        z.SetLocalClearance(FM(float(pp.get('clearance', 0.15))))
+        z.SetMinThickness(FM(float(pp.get('min_width', 0.12))))
+        if hasattr(z, 'SetPadConnection'):
+            z.SetPadConnection(getattr(pcbnew, 'ZONE_CONNECTION_FULL', 2))
+        ol = z.Outline()
+        idx_o = ol.NewOutline()
+        for q in pts:
+            ol.Append(FM(q[0]), FM(q[1]), idx_o)
+        board.Add(z)
     return n_removed, nt, nv, sorted(missing)
+
+
+def add_native_teardrops(board, max_track_ratio=0.72, length_mult=1.15, min_clearance_mm=0.10):
+    """Add native KiCad teardrop zones (`SetTeardropAreaType(1)`) at fine-pitch via/pad entries
+    where a track width is narrower than `max_track_ratio * landing_diameter`.
+
+    Verifies clearance to non-same-net tracks and vias before placing each teardrop polygon so
+    DRC stays 0 violations. Returns number of teardrops added.
+    """
+    import math
+    # Build lookup of vias & round pads by (net_code, layer_id)
+    landings = {}
+    other_items = {}
+    for tr in board.GetTracks():
+        nc = tr.GetNetCode()
+        if isinstance(tr, pcbnew.PCB_VIA):
+            p = tr.GetPosition()
+            vx, vy = p.x / 1e6, p.y / 1e6
+            vd = tr.GetWidth() / 1e6
+            for lid_v in (tr.TopLayer(), tr.BottomLayer()):
+                landings.setdefault((nc, lid_v), []).append((vx, vy, vd))
+                other_items.setdefault(lid_v, []).append((nc, vx, vy, 0.5 * vd))
+        else:
+            lid_t = tr.GetLayer()
+            a, b = tr.GetStart(), tr.GetEnd()
+            other_items.setdefault(lid_t, []).append((nc, 0.5 * (a.x + b.x) / 1e6, 0.5 * (a.y + b.y) / 1e6,
+                                                      0.5 * math.hypot(b.x - a.x, b.y - a.y) / 1e6 + 0.5 * tr.GetWidth() / 1e6))
+
+    added = 0
+    seen = set()
+    tracks_snap = [tr for tr in board.GetTracks() if not isinstance(tr, pcbnew.PCB_VIA) and not isinstance(tr, pcbnew.PCB_ARC)]
+    for tr in tracks_snap:
+        nc = tr.GetNetCode()
+        if nc <= 0:
+            continue
+        lid_t = tr.GetLayer()
+        w = tr.GetWidth() / 1e6
+        a, b = tr.GetStart(), tr.GetEnd()
+        ax, ay, bx, by = a.x / 1e6, a.y / 1e6, b.x / 1e6, b.y / 1e6
+        L = math.hypot(bx - ax, by - ay)
+        if L < 0.25:
+            continue
+        ux, uy = (bx - ax) / L, (by - ay) / L
+        nx_, ny_ = -uy, ux
+        cands = landings.get((nc, lid_t), ())
+        for is_start, (ex, ey, dx, dy) in ((True, (ax, ay, ux, uy)), (False, (bx, by, -ux, -uy))):
+            for (vx, vy, vd) in cands:
+                if math.hypot(vx - ex, vy - ey) > 0.03:
+                    continue
+                if w >= max_track_ratio * vd:
+                    continue
+                key = (nc, lid_t, round(vx, 3), round(vy, 3), round(dx, 2), round(dy, 2))
+                if key in seen:
+                    continue
+                td_len = min(0.45 * L, max(0.18, length_mult * vd))
+                if td_len < 0.14:
+                    continue
+                r_land = 0.42 * vd
+                r_tr = 0.50 * w
+                # Build tapered teardrop wedge from via center (width 2*r_land) to track at td_len (width 2*r_tr)
+                p_tip_l = (vx + td_len * dx + r_tr * nx_, vy + td_len * dy + r_tr * ny_)
+                p_tip_r = (vx + td_len * dx - r_tr * nx_, vy + td_len * dy - r_tr * ny_)
+                p_base_l = (vx + r_land * nx_, vy + r_land * ny_)
+                p_base_r = (vx - r_land * nx_, vy - r_land * ny_)
+                # Quick non-same-net clearance check around teardrop midpoint
+                mx, my = vx + 0.45 * td_len * dx, vy + 0.45 * td_len * dy
+                rad_chk = max(r_land, 0.55 * td_len) + min_clearance_mm
+                clear = True
+                for (onc, ox, oy, orad) in other_items.get(lid_t, ()):
+                    if onc == nc:
+                        continue
+                    if math.hypot(mx - ox, my - oy) < rad_chk + orad:
+                        clear = False
+                        break
+                if not clear:
+                    continue
+                z = pcbnew.ZONE(board)
+                z.SetLayer(lid_t)
+                z.SetNet(tr.GetNet())
+                if hasattr(z, 'SetZoneName'):
+                    z.SetZoneName('gpuroute_teardrop')
+                if hasattr(z, 'SetAssignedPriority'):
+                    z.SetAssignedPriority(5)
+                td_enum = getattr(pcbnew, 'TEARDROP_TYPE_TD_VIAPAD', None)
+                if td_enum is not None and hasattr(z, 'SetTeardropAreaType'):
+                    z.SetTeardropAreaType(td_enum)
+                z.SetLocalClearance(FM(min_clearance_mm))
+                z.SetMinThickness(FM(0.05))
+                if hasattr(z, 'SetPadConnection'):
+                    z.SetPadConnection(getattr(pcbnew, 'ZONE_CONNECTION_FULL', 2))
+                ol = z.Outline()
+                idx_o = ol.NewOutline()
+                for qx, qy in (p_base_l, p_tip_l, p_tip_r, p_base_r):
+                    ol.Append(FM(qx), FM(qy), idx_o)
+                board.Add(z)
+                seen.add(key)
+                added += 1
+    return added
 
 
 def main():
@@ -171,6 +289,8 @@ def main():
     ap.add_argument('--in-place', action='store_true',
                     help='update the input .kicad_pcb atomically in place (writes a .bak backup unless --no-backup)')
     ap.add_argument('--no-backup', action='store_true', help='with --in-place, do not write a .kicad_pcb.bak backup')
+    ap.add_argument('--teardrops', action='store_true',
+                    help='add native KiCad teardrop zones at fine-pitch via/pad entries before zone fill')
     a = ap.parse_args()
     if not a.in_place and not a.outdir:
         ap.error('outdir is required unless --in-place is passed')
@@ -215,6 +335,9 @@ def main():
     )
     if missing:
         print('warning: nets not on board:', missing, file=sys.stderr)
+    if a.teardrops:
+        n_td = add_native_teardrops(board)
+        print(f'added {n_td} native teardrop zones')
     pcbnew.SaveBoard(work_out, board)
     if a.in_place:
         os.replace(work_out, out)

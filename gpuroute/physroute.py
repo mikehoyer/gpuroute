@@ -1075,6 +1075,139 @@ def add_thermal_vias(prob_d, sol, max_board_c=None, backend='auto', th_pitch=0.5
                 isothermal_floor_c=round(iso_floor, 2), met_target=met, parts_over=parts_over)
 
 
+def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', current_a=15.0,
+                             t_cu_mm=0.035, pad_margin_mm=0.45, clearance_mm=0.18,
+                             target_plane=None, via_pitch_mm=1.0, via_d=0.40, via_drill=0.20,
+                             max_ir_drop_mv=10.0, max_j_a_mm2=40.0, grid_mm=0.15, backend='numpy'):
+    """Synthesize an IR-drop-verified copper pour polygon and stitched current via farm bridging
+    all pads of high-current power net `net_name` on `layer`.
+
+    Solves the 2-D copper sheet PDE (`gpuroute.sheet.solve`) across the synthesized pour polygon
+    (from source pad(s) to sink pad(s)) to verify peak IR drop (mV) and current density (A/mm^2),
+    appends the pour into `solution_d['power_pours']` and stitched vias into `solution_d['vias']`,
+    and returns a structured report dict.
+    """
+    from . import sheet as _sheet
+
+    id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
+    pads = []
+    for p in problem_d.get('pads', ()):
+        if id2nm.get(p.get('net', 0), '') != net_name:
+            continue
+        if layer not in p.get('layers', ()):
+            continue
+        sh = p.get('shape') or {}
+        px, py = float(p['pos'][0]), float(p['pos'][1])
+        if isinstance(sh, dict) and 'pts' in sh and sh['pts']:
+            r = float(sh.get('r', 0.0))
+            xs = [float(q[0]) for q in sh['pts']]; ys = [float(q[1]) for q in sh['pts']]
+            x0, y0, x1, y1 = min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r
+        elif isinstance(sh, dict) and 'w' in sh:
+            hw, hh = 0.5 * float(sh['w']), 0.5 * float(sh.get('h', sh['w']))
+            x0, y0, x1, y1 = px - hw, py - hh, px + hw, py + hh
+        else:
+            x0, y0, x1, y1 = px - 0.3, py - 0.3, px + 0.3, py + 0.3
+        pads.append(dict(ref=p.get('ref', ''), pos=(px, py), bbox=(x0, y0, x1, y1)))
+
+    if len(pads) < 2:
+        return dict(ok=False, net_name=net_name, reason='need >= 2 pads on layer')
+
+    # Bounding polygon enclosing all net pads on `layer` with `pad_margin_mm`
+    x0 = min(p['bbox'][0] for p in pads) - pad_margin_mm
+    y0 = min(p['bbox'][1] for p in pads) - pad_margin_mm
+    x1 = max(p['bbox'][2] for p in pads) + pad_margin_mm
+    y1 = max(p['bbox'][3] for p in pads) + pad_margin_mm
+    poly = [[round(x0, 4), round(y0, 4)], [round(x1, 4), round(y0, 4)],
+            [round(x1, 4), round(y1, 4)], [round(x0, 4), round(y1, 4)]]
+
+    # Evaluate exact 2-D sheet IR drop and peak current density on the pour via gpuroute.sheet!
+    # Sheet conductance g_sq = sigma_cu * t_cu (S); rho_cu(65C) ~ 1.98e-8 ohm*m
+    sigma_cu = 1.0 / 1.98e-8
+    g_sq = sigma_cu * (t_cu_mm * 1e-3)
+    nx = max(6, int(math.ceil((x1 - x0) / grid_mm)) + 1)
+    ny = max(6, int(math.ceil((y1 - y0) / grid_mm)) + 1)
+    net_g = _sheet.Network(1, ny, nx)
+    net_g.active[0, :, :] = True
+    net_g.gx[0, :, :-1] = g_sq
+    net_g.gy[0, :-1, :] = g_sq
+
+    # Pick farthest pair of pads as source (current injected) and sink (Dirichlet 0 V) for worst-case drop
+    best_pair = (0, 1, -1.0)
+    for i in range(len(pads)):
+        for j in range(i + 1, len(pads)):
+            d = math.hypot(pads[i]['pos'][0] - pads[j]['pos'][0], pads[i]['pos'][1] - pads[j]['pos'][1])
+            if d > best_pair[2]:
+                best_pair = (i, j, d)
+    src_p, snk_p = pads[best_pair[0]], pads[best_pair[1]]
+
+    def _pad_cells(pb):
+        bx0, by0, bx1, by1 = pb['bbox']
+        i0 = max(0, min(nx - 1, int(math.floor((bx0 - x0) / grid_mm))))
+        i1 = max(i0, min(nx - 1, int(math.ceil((bx1 - x0) / grid_mm))))
+        j0 = max(0, min(ny - 1, int(math.floor((by0 - y0) / grid_mm))))
+        j1 = max(j0, min(ny - 1, int(math.ceil((by1 - y0) / grid_mm))))
+        return [(j, i) for j in range(j0, j1 + 1) for i in range(i0, i1 + 1)]
+
+    snk_cells = _pad_cells(snk_p)
+    src_cells = [c for c in _pad_cells(src_p) if c not in set(snk_cells)] or _pad_cells(src_p)
+    for (j, i) in snk_cells:
+        net_g.active[0, j, i] = False  # Dirichlet V = 0 V reference
+    i_per_cell = float(current_a) / max(1, len(src_cells))
+    for (j, i) in src_cells:
+        net_g.b[0, j, i] += i_per_cell
+
+    V, _info = _sheet.solve(net_g, tol=1e-10, maxit=10000, backend=backend)
+    ir_drop_mv = float(np.max(V)) * 1e3
+    # Peak current density J = |I_edge| / (grid_mm * t_cu_mm) in A/mm^2
+    jx = np.abs(V[0, :, 1:] - V[0, :, :-1]) * g_sq / (grid_mm * t_cu_mm)
+    jy = np.abs(V[0, 1:, :] - V[0, :-1, :]) * g_sq / (grid_mm * t_cu_mm)
+    peak_j = float(max(np.max(jx) if jx.size else 0.0, np.max(jy) if jy.size else 0.0))
+
+    # Optional stitched via farm connecting pour to `target_plane`
+    stitched_vias = []
+    if target_plane is not None:
+        obs_pads = [p for p in problem_d.get('pads', ()) if id2nm.get(p.get('net', 0), '') != net_name]
+        existing_v = list(problem_d.get('vias', ())) + list(solution_d.get('vias', ()))
+        r_v = 0.5 * via_d
+        vx = x0 + 0.5 * via_pitch_mm
+        while vx <= x1 - 0.5 * via_pitch_mm:
+            vy = y0 + 0.5 * via_pitch_mm
+            while vy <= y1 - 0.5 * via_pitch_mm:
+                ok_v = True
+                for op in obs_pads:
+                    if math.hypot(vx - float(op['pos'][0]), vy - float(op['pos'][1])) < r_v + 0.55 + clearance_mm:
+                        ok_v = False
+                        break
+                if ok_v:
+                    for ev in existing_v + stitched_vias:
+                        if math.hypot(vx - float(ev['pos'][0]), vy - float(ev['pos'][1])) < via_d + clearance_mm:
+                            ok_v = False
+                            break
+                if ok_v:
+                    stitched_vias.append(dict(
+                        net_name=net_name, pos=[round(vx, 4), round(vy, 4)],
+                        diameter=via_d, drill=via_drill,
+                        span=[layer, target_plane], via_type='blind', physics=True,
+                    ))
+                vy += via_pitch_mm
+            vx += via_pitch_mm
+
+    pour_entry = dict(
+        net_name=net_name, layer=layer, polygon=poly,
+        clearance=clearance_mm, priority=2,
+        ir_drop_mv=round(ir_drop_mv, 3), peak_j_a_mm2=round(peak_j, 2),
+    )
+    solution_d.setdefault('power_pours', []).append(pour_entry)
+    solution_d.setdefault('vias', []).extend(stitched_vias)
+    return dict(
+        ok=(ir_drop_mv <= max_ir_drop_mv and peak_j <= max_j_a_mm2),
+        net_name=net_name, layer=layer, current_a=current_a,
+        ir_drop_mv=round(ir_drop_mv, 3), max_ir_drop_mv=max_ir_drop_mv,
+        peak_j_a_mm2=round(peak_j, 2), max_j_a_mm2=max_j_a_mm2,
+        vias_added=len(stitched_vias), polygon=poly,
+    )
+
+
 def main():
     """python3 -m gpuroute.physroute problem.json solution.json out.json: (re)apply the post-route passes to a
     solution (earlier physics additions are dropped first)."""

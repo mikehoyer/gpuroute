@@ -145,10 +145,10 @@ gpuroute-signoff problem.json [solution.json] [--backend auto|cpu|cuda|hip] [--o
 
 ### `gpuroute-sicheck` (`python3 -m gpuroute.si_check`)
 
-Post-route Signal Integrity audit on `(problem.json, solution.json)` using the 2-D finite-volume field solver (`gpuroute.fieldsolve`) for microstrip and stripline impedance, 3-D electrical flight-time (`ps`) bus/pair skew, via-stub quarter-wave resonance, `3H` crosstalk spacing, return GND via proximity, and Nyquist insertion loss.
+Post-route Signal Integrity audit on `(problem.json, solution.json)` using the 2-D finite-volume field solver (`gpuroute.fieldsolve`) for microstrip and stripline impedance, 2-D EM multi-conductor NEXT/FEXT crosstalk (dB), segment-by-segment TDR impedance profiles (with antipad compensation), 3-D electrical flight-time (`ps`) bus/pair skew, via-stub quarter-wave resonance, return GND via proximity, and Nyquist insertion loss.
 
 ```bash
-gpuroute-sicheck problem.json solution.json [--f-nyquist 16.0] [--loss-budget 9.5] [--z-tol 10.0] [--json si.json] [--strict]
+gpuroute-sicheck problem.json solution.json [--f-nyquist 16.0] [--loss-budget 9.5] [--z-tol 10.0] [--max-next-db -24.0] [--json si.json] [--strict]
 ```
 
 ---
@@ -170,7 +170,8 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | Script | Usage | Purpose |
 |---|---|---|
 | `kicad/export.py` | `python3 kicad/export.py board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
-| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--no-fill] [--no-drc] [--empty]` | Apply any `pin_swaps` to footprint pads, write routed tracks &amp; vias into the board, refill zones, run DRC |
+| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps`, write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, and optional teardrops into the board, refill zones, run DRC |
+| `kicad/dfm_polish.py` | `python3 kicad/dfm_polish.py in.kicad_pcb [out.kicad_pcb] [--title ...] [--note ...]` | De-conflict refdes silkscreen, add Pin-1 dots, global optical fiducials, and a `User.Drawings` stackup/impedance fabrication table |
 | `kicad/backannotate_swaps.py` | `python3 kicad/backannotate_swaps.py swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
 | `kicad/drc_diff.py` | `python3 kicad/drc_diff.py baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
 
