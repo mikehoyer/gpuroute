@@ -785,28 +785,34 @@ def route_diff_pair(router, dp):
         smask = _dir_mask(dir0[0], dir0[1])
         tmask = _dir_mask(-dir1[0], -dir1[1])
         found_this = False
-        for masks in ((smask, tmask), (None, None)):
-            for roi in rois:
-                path, _, _ = cpu.search_dir(
-                    S_pair, -1, roi, src, tgt, max(router.p.via_cost * 3.0, 6.0), router.p.wchange, G.g,
-                    max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
-                    None, None, tbox, masks[0], masks[1], 0.0, via_head=1, vt_cost=vtc,
-                )
-                if len(path) >= 2:
-                    mat = _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
-                                            own_trk_pair, zero_cnt, own_via_pair, vt_hv, vtc, st0_p, st0_n)
-                    if mat is not None:
-                        sp, _, vp, _, wturn = mat
-                        plen = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in sp)
-                        turn_pen = 40.0 if wturn > 50.0 else 0.0
-                        cost = plen + len(vp) * 12.0 + turn_pen
-                        if cost < best_cost:
-                            best_cost = cost
-                            best_mat = mat
-                        found_this = True
-                        tried_valid += 1
-                        break
-            if found_this:
+        # Always try fast local-ROI searches (masked then unmasked) before ever falling back to a full-board search.
+        search_plan = [
+            (rois[0], smask, tmask),
+            (rois[0], None, None),
+            (rois[1], None, None),
+        ]
+        for roi, ms, mt in search_plan:
+            path, _, _ = cpu.search_dir(
+                S_pair, -1, roi, src, tgt, max(router.p.via_cost * 3.0, 6.0), router.p.wchange, G.g,
+                max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
+                None, None, tbox, ms, mt, 0.0, via_head=1, vt_cost=vtc,
+            )
+            if len(path) >= 2:
+                mat = _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
+                                        own_trk_pair, zero_cnt, own_via_pair, vt_hv, vtc, st0_p, st0_n)
+                if mat is not None:
+                    sp, _, vp, _, wturn = mat
+                    plen = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in sp)
+                    turn_pen = 40.0 if wturn > 50.0 else 0.0
+                    cost = plen + len(vp) * 12.0 + turn_pen
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_mat = mat
+                    found_this = True
+                    tried_valid += 1
+                    break
+            elif roi == rois[1]:
+                # Unmasked full-board search proved these endpoints are disconnected; don't repeat full-board scans.
                 break
         if best_mat is not None and ((len(best_mat[2]) == 0 and best_mat[4] <= 50.0) or tried_valid >= 4):
             break
