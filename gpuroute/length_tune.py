@@ -555,8 +555,9 @@ def _escape_boxed_net(router, net, target, max_skew, gap_mult):
     router.hist_changed()
 
     try:
-        # Remove materialized extra_segs so route_batch rips up and re-routes cleanly on the grid
+        # Remove materialized extra_segs and protection so route_batch & conflicts() inspect the new route honestly
         router.stamp(net, -1)
+        router.protected_nets.discard(net)
         router.extra_segs.pop(net, None)
         router.extra_vias.pop(net, None)
         router.routes[net] = []
@@ -565,7 +566,7 @@ def _escape_boxed_net(router, net, target, max_skew, gap_mult):
         router.hist_trk[:] = hist_bak
         router.hist_changed()
 
-    if router.unrouted.get(net) or router.conflicts(net) or not router.pour_ok():
+    if router.unrouted.get(net) or router.conflicts(net) or router.conflicts_near(net) or not router.pour_ok():
         _restore()
         return 0.0
 
@@ -575,14 +576,15 @@ def _escape_boxed_net(router, net, target, max_skew, gap_mult):
         clean(router, [net], router.p.jog_mm, router.p.chamfer_mm, router.p.stair_mm)
 
     new_len0 = net_total_length(router, net)
-    if new_len0 > target + max(0.30, max_skew * 0.85) or router.conflicts(net) or not router.pour_ok():
+    if (new_len0 > target + max(0.30, max_skew * 0.85)
+            or router.conflicts(net) or router.conflicts_near(net) or not router.pour_ok()):
         _restore()
         return 0.0
 
     _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5)
     final_len = net_total_length(router, net)
     new_err = abs(target - final_len)
-    if (router.conflicts(net) or not router.pour_ok()
+    if (router.conflicts_near(net) or not router.pour_ok()
             or final_len > target + max(0.30, max_skew * 0.85)
             or new_err >= old_err - 0.10):
         _restore()

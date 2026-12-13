@@ -509,7 +509,7 @@ def test_tight_corridor_and_boxed_net_tuning():
     g = res['groups'][0]
     assert g['skew_after'] <= 0.22, f'tight corridor + boxed net failed to close skew: {g}'
     for nid in (2, 3, 4, 5):
-        assert not R.conflicts(nid), f'conflict introduced on net {nid}'
+        assert not R.conflicts_near(nid), f'conflict introduced on net {nid}'
     print(f"tight-corridor chamfer + boxed-in lane escape (skew {g['skew_before']:.2f} -> {g['skew_after']:.3f} mm): PASS")
 
 
