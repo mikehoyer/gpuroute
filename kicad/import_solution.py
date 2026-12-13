@@ -129,6 +129,28 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         x.SetNet(n)
         board.Add(x)
         nv += 1
+    # Import reference-plane antipad keepout zones (rule areas preventing copper pour only)
+    for ap_item in sol.get('antipads', ()):
+        lname = ap_item.get('layer')
+        pts = ap_item.get('polygon') or ()
+        if lname not in lid or len(pts) < 3:
+            continue
+        z = pcbnew.ZONE(board)
+        z.SetLayer(lid[lname])
+        z.SetIsRuleArea(True)
+        z.SetDoNotAllowCopperPour(True)
+        z.SetDoNotAllowTracks(False)
+        z.SetDoNotAllowVias(False)
+        z.SetDoNotAllowPads(False)
+        if hasattr(z, 'SetDoNotAllowFootprints'):
+            z.SetDoNotAllowFootprints(False)
+        if hasattr(z, 'SetZoneName') and ap_item.get('name'):
+            z.SetZoneName(str(ap_item['name']))
+        ol = z.Outline()
+        idx_o = ol.NewOutline()
+        for q in pts:
+            ol.Append(FM(q[0]), FM(q[1]), idx_o)
+        board.Add(z)
     return n_removed, nt, nv, sorted(missing)
 
 
