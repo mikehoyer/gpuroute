@@ -69,6 +69,20 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
                 missing.add(nm)
         return nets[nm]
 
+    # Apply any pre-route pin/bit/byte swaps to footprint pads before adding tracks/vias
+    ps = sol.get('pin_swaps')
+    swaps_list = ps.get('swaps', []) if isinstance(ps, dict) else (ps if isinstance(ps, list) else [])
+    if swaps_list:
+        by_ref_pin = {(s['ref'], str(s['pin'])): s['new_net'] for s in swaps_list}
+        for fp in board.GetFootprints():
+            ref = fp.GetReference()
+            for pad in fp.Pads():
+                key = (ref, str(pad.GetNumber()))
+                if key in by_ref_pin:
+                    n = net(by_ref_pin[key])
+                    if n is not None:
+                        pad.SetNet(n)
+
     nt = nv = 0
     for t in sol.get('tracks', ()):
         n = net(t['net_name'])

@@ -163,8 +163,10 @@ def split_timing(sol):
 
 
 def digest(sol):
-    """sha256 of the routed result (tracks, vias, unrouted islands, conflicts) in canonical JSON."""
+    """sha256 of the routed result (tracks, vias, unrouted islands, conflicts, and any pin swaps) in canonical JSON."""
     keep = {k: sol[k] for k in ('tracks', 'vias', 'unrouted', 'conflicts')}
+    if sol.get('pin_swaps'):
+        keep['pin_swaps'] = sol['pin_swaps'].get('swaps', [])
     return hashlib.sha256(json.dumps(keep, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
@@ -226,6 +228,18 @@ def main():
                     help='per-routable-layer step cost multipliers >= 1.0 (e.g. "1.0,1.25" or "auto")')
     ap.add_argument('--max-board-c', type=float, default=None,
                     help='maximum board temperature target in C (overrides physics.defaults.max_board_c)')
+    ap.add_argument('--pin-swap', default='off', choices=('off', 'auto', 'ddr', 'explicit'),
+                    help='pre-route DDR bit/byte and FPGA pin/diff-pair swapping (default: off)')
+    ap.add_argument('--pin-swap-ref', action='append', default=[],
+                    help='restrict auto DDR pin/byte swapping to these component reference(s) (repeatable)')
+    ap.add_argument('--no-byte-swap', action='store_true',
+                    help='with --pin-swap auto/ddr, allow intra-byte bit swaps only (disable byte-lane swaps)')
+    ap.add_argument('--lock-dq0', action='store_true',
+                    help='with --pin-swap auto/ddr, keep bit 0 (DQ0/DQ8/...) fixed for DDR training/MPR')
+    ap.add_argument('--keep-nibble', action='store_true',
+                    help='with --pin-swap auto/ddr, restrict bit swaps within 4-bit nibbles (DQ0..3, DQ4..7)')
+    ap.add_argument('--swaps-out', default=None,
+                    help='write pin-swap manifest JSON (for kicad/backannotate_swaps.py)')
     ap.add_argument('--progress-json', action='store_true',
                     help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
@@ -275,6 +289,16 @@ def main():
     if a.max_board_c is not None and prob_d.get('physics'):
         prob_d['physics'].setdefault('defaults', {})['max_board_c'] = a.max_board_c
     phys_on = bool(prob_d.get('physics')) and kw.get('physics', Params.physics)
+    swap_manifest = None
+    if a.pin_swap != 'off':
+        from . import pinswap
+        prob_d, swap_manifest = pinswap.optimize_swaps(
+            prob_d, mode=a.pin_swap, refs=a.pin_swap_ref or None,
+            allow_byte_swap=not a.no_byte_swap, lock_dq0=a.lock_dq0, keep_nibble=a.keep_nibble, apply=True,
+        )
+        if a.swaps_out:
+            with open(a.swaps_out, 'w') as f:
+                json.dump(swap_manifest, f, indent=2)
     if phys_on:
         from .physics import prepare
         prepare(prob_d)
@@ -308,6 +332,9 @@ def main():
     if a.save_final:
         r.save_routes(a.save_final)
     sol = r.solution()
+    if swap_manifest and swap_manifest.get('swaps'):
+        sol['pin_swaps'] = swap_manifest
+        sol['stats']['pin_swaps'] = len(swap_manifest['swaps'])
     if phys_on and ok:
         from . import physroute
         st = {}

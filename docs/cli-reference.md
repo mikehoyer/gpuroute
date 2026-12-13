@@ -33,6 +33,12 @@ gpuroute problem.json solution.json [options]
 | `--optimize-only` | `false` | Load unlocked tracks/vias and run polish/cleanup without PathFinder rip-up |
 | `--best-effort` | `false` | If conflicts remain after `max_iter` or early stop, drop the minimal conflicting nets for 0-conflict output |
 | `--fillets MM` | `0.0` | Tangent-arc corner fillet radius in mm (`0` = off; emits `PCB_ARC` segments) |
+| `--pin-swap {off,auto,ddr,explicit}` | `off` | Pre-route DDR bit/byte and FPGA pin/diff-pair swapping (untangles crossings before routing; writes `pin_swaps` into `solution.json`) |
+| `--pin-swap-ref REF` | *(auto)* | Restrict auto DDR bit/byte swapping to specific component reference(s) (repeatable) |
+| `--no-byte-swap` | `false` | With `--pin-swap auto`/`ddr`, allow intra-byte bit swaps only (keep byte lanes fixed) |
+| `--lock-dq0` | `false` | With `--pin-swap auto`/`ddr`, keep bit 0 (`DQ0`/`DQ8`/...) fixed for DDR training/MPR |
+| `--keep-nibble` | `false` | With `--pin-swap auto`/`ddr`, keep bit swaps inside 4-bit nibbles (`DQ0..3`, `DQ4..7`) |
+| `--swaps-out FILE.json` | *(none)* | Write standalone pin-swap manifest JSON (for `kicad/backannotate_swaps.py`) |
 | `--progress-json` | `false` | Emit NDJSON progress events to stdout for GUI/plugin integration |
 | `--param KEY=VAL` | *(none)* | Override a `Params` router parameter (repeatable; see table below) |
 | `--save-routes FILE.npz` | *(none)* | Save route checkpoint after octilinear smoothing |
@@ -65,7 +71,7 @@ gpuroute-fanout problem.json problem_fanned.json [--fab jlc_std|jlc_bga|jlc_vip]
 | Flag | Default | Description |
 |---|---|---|
 | `--ref REF` | *(all)* | Limit fanout to specific reference designator(s) (repeatable) |
-| `--fab PROFILE` | auto | Fab capability profile from `gpuroute/rules/fab.json` (e.g. `jlc_std`, `jlc_bga`, `jlc_vip`) |
+| `--fab PROFILE` | auto | Fab capability profile from `gpuroute/rules/fanout.json` (e.g. `jlc_std`, `jlc_bga`, `jlc_vip`, `jlc_hdi`) |
 | `--signals {plane,all,none}` | `plane` | `plane`: plane pins + inner/escaping signal pins; `all`: every pin that fits a via; `none`: plane pins only |
 | `--rules-override FILE.json` | *(none)* | JSON file overriding `gpuroute/rules/fanout.json` entries |
 | `--md FILE.md` | *(none)* | Write Markdown fanout summary report |
@@ -154,7 +160,8 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | Script | Usage | Purpose |
 |---|---|---|
 | `kicad/export.py` | `python3 kicad/export.py board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
-| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--no-fill] [--no-drc] [--empty]` | Write routed tracks &amp; vias into a copy of the board, refill zones, run DRC |
+| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--no-fill] [--no-drc] [--empty]` | Apply any `pin_swaps` to footprint pads, write routed tracks &amp; vias into the board, refill zones, run DRC |
+| `kicad/backannotate_swaps.py` | `python3 kicad/backannotate_swaps.py swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
 | `kicad/drc_diff.py` | `python3 kicad/drc_diff.py baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
 
 ---
