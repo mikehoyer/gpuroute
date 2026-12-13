@@ -142,7 +142,7 @@ __global__ void k_span_add(int32_t* a, int64_t off, int nx, const int32_t* sp, i
     int64_t k = blockIdx.x;
     if (k >= n) return;
     int64_t row = off + (int64_t)sp[3 * k] * nx;
-    for (int i = sp[3 * k + 1] + threadIdx.x; i <= sp[3 * k + 2]; i += blockDim.x) a[row + i] += d;
+    for (int i = sp[3 * k + 1] + threadIdx.x; i <= sp[3 * k + 2]; i += blockDim.x) atomicAdd(&a[row + i], d);
 }
 
 __global__ void k_span_add4(int32_t* trk, int32_t* via, int ntrk, int64_t N, int nx, const int32_t* sp, int64_t n,
@@ -151,7 +151,7 @@ __global__ void k_span_add4(int32_t* trk, int32_t* via, int ntrk, int64_t N, int
     if (k >= n) return;
     const int32_t* q = sp + 4 * k;
     int32_t* row = (q[0] < ntrk ? trk + (int64_t)q[0] * N : via + (int64_t)(q[0] - ntrk) * N) + (int64_t)q[1] * nx;
-    for (int i = q[2] + threadIdx.x; i <= q[3]; i += blockDim.x) row[i] += d;
+    for (int i = q[2] + threadIdx.x; i <= q[3]; i += blockDim.x) atomicAdd(&row[i], d);
 }
 
 __global__ void k_init_src(u64* st, const int64_t* idx, const int32_t* job, int64_t n, const uint8_t* tgt,

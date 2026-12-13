@@ -999,12 +999,23 @@ class Router:
                     if (li_s, c) not in kb_cells:
                         by_li[li_s].add(c)
             rows = []
-            for rc in M.net_rcs[net]:
+            for rc in sorted(set(M.net_rcs[net])):
                 for li_s, cset in by_li.items():
                     pmap = rc * M.nr + li_s
-                    for c in sorted(cset):
+                    by_row = defaultdict(list)
+                    for c in cset:
                         j_c, i_c = divmod(c, G.nx)
-                        rows.append((pmap, j_c, i_c, i_c))
+                        by_row[j_c].append(i_c)
+                    for j_c in sorted(by_row):
+                        xs = sorted(by_row[j_c])
+                        i0 = i1 = xs[0]
+                        for x in xs[1:]:
+                            if x == i1 + 1:
+                                i1 = x
+                            else:
+                                rows.append((pmap, j_c, i0, i1))
+                                i0 = i1 = x
+                        rows.append((pmap, j_c, i0, i1))
             return np.array(rows, np.int32) if rows else np.zeros((0, 4), np.int32)
 
         hop_delta = 1 if pol else max(1, min(25, int(round(50.0 / max(float(pres), 0.5)))))
