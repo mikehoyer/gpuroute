@@ -160,10 +160,45 @@ def place_clean_silkscreen_and_pin1(board):
     return dict(refdes_placed=ref_placed, pin1_markers=pin1_added)
 
 
+def _edge_cuts_segments_mm(board):
+    segs = []
+    for d in board.GetDrawings():
+        if d.GetLayer() != pcbnew.Edge_Cuts:
+            continue
+        sh = d.GetShape() if hasattr(d, 'GetShape') else None
+        if sh == pcbnew.SHAPE_T_SEGMENT:
+            a, b = d.GetStart(), d.GetEnd()
+            segs.append((a.x / 1e6, a.y / 1e6, b.x / 1e6, b.y / 1e6))
+        elif sh == pcbnew.SHAPE_T_RECT:
+            a, b = d.GetStart(), d.GetEnd()
+            x0, y0, x1, y1 = a.x / 1e6, a.y / 1e6, b.x / 1e6, b.y / 1e6
+            segs.extend([(x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)])
+    return segs
+
+
+def _pt_inside_outline(px, py, edge_segs, min_edge_mm=2.5):
+    if not edge_segs:
+        return True
+    # Ray-casting parity check + minimum distance to any Edge.Cuts segment
+    inside = False
+    for x1, y1, x2, y2 in edge_segs:
+        dx, dy = x2 - x1, y2 - y1
+        l2 = dx * dx + dy * dy
+        t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / l2))
+        if math.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) < min_edge_mm:
+            return False
+        if (y1 > py) != (y2 > py):
+            x_int = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < x_int:
+                inside = not inside
+    return inside
+
+
 def add_fiducials(board, global_count=3):
     """Place 3 global asymmetric fiducials (1.0 mm ENIG copper pad + 2.0 mm mask opening on F.Cu)
-    in clear corners strictly avoiding all pads, tracks, vias, holes, and board edges."""
+    in clear corners strictly inside the `Edge.Cuts` outline avoiding all pads, tracks, vias, holes, and edges."""
     bx0, by0, bx1, by1 = _board_bbox_mm(board)
+    edge_segs = _edge_cuts_segments_mm(board)
     obs_f, _, holes = _collect_obstacles(board)
     obs_all = list(obs_f) + list(holes)
     # 3 asymmetric corner anchors (top-left, top-right, bottom-right shifted asymmetrically)
@@ -175,12 +210,14 @@ def add_fiducials(board, global_count=3):
     placed = 0
     for idx, (ax, ay) in enumerate(anchors[:global_count], 1):
         found = None
-        for rad in (0.0, 1.0, 2.0, 3.0, 4.5, 6.0):
+        for rad in (0.0, 1.0, 2.0, 3.0, 4.5, 6.0, 8.0, 10.0, 12.0, 15.0):
             for k in range(16):
                 ang = k * (2.0 * math.pi / 16.0)
                 fx, fy = round(ax + rad * math.cos(ang), 3), round(ay + rad * math.sin(ang), 3)
                 box = (fx - 1.25, fy - 1.25, fx + 1.25, fy + 1.25)
                 if box[0] < bx0 + 2.5 or box[2] > bx1 - 2.5 or box[1] < by0 + 2.5 or box[3] > by1 - 2.5:
+                    continue
+                if not _pt_inside_outline(fx, fy, edge_segs, min_edge_mm=2.5):
                     continue
                 if not _overlaps(box, obs_all, pad=0.35):
                     found = (fx, fy, box)
