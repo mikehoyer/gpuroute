@@ -573,7 +573,73 @@ class Fanout:
                 return False
         return True
 
-    def commit(self, ref, num, net, L, path, pos, opt, kind):
+    def _target_span(self, net, L, kind, opt, ring_idx=None):
+        """Resolve (span, layers, via_type) for a fanout via, using blind/microvia spans when HDI is enabled."""
+        span = [self.layers[0], self.layers[-1]]
+        vlays = list(self.layers)
+        vkind = kind
+        if len(self.layers) < 4:
+            return span, vlays, vkind
+        vtypes = self.d.get('via_types') or []
+        is_hdi = bool(self.prof.get('hdi'))
+        if not vtypes and not is_hdi:
+            return span, vlays, vkind
+
+        lidx = {nm: idx for idx, nm in enumerate(self.layers)}
+        iL = lidx.get(L, 0)
+        plane_ls = [pl for z in self.d.get('zones', []) if z.get('net') == net
+                    for pl in z.get('layers', []) if pl in lidx]
+        other_sig = sorted([nm for nm in self.routable if nm != L and nm in lidx],
+                           key=lambda nm: abs(lidx[nm] - iL))
+        target_L = None
+        if net in self.planes:
+            if plane_ls:
+                target_L = min(plane_ls, key=lambda pl: abs(lidx[pl] - iL))
+        elif other_sig:
+            slot = min(max(0, ring_idx), len(other_sig) - 1) if ring_idx is not None else 0
+            target_L = other_sig[slot]
+
+        if vtypes:
+            p_vts = [vt for vt in vtypes if vt.get('kind') in ('microvia', 'blind') and L in (vt.get('span') or [])]
+            if p_vts:
+                routable_ls = set(self.routable)
+                plane_set = set(plane_ls)
+                ordered_vts = sorted(p_vts, key=lambda x: abs(lidx.get(x['span'][-1], 0) - lidx.get(x['span'][0], 0)))
+                chosen = None
+                if target_L is not None:
+                    for vt in ordered_vts:
+                        a, b = lidx.get(vt['span'][0], 0), lidx.get(vt['span'][-1], len(self.layers) - 1)
+                        lo, hi = (a, b) if a <= b else (b, a)
+                        sub = self.layers[lo:hi + 1]
+                        if target_L in sub:
+                            chosen = (vt, sub)
+                            break
+                if chosen is None and not is_hdi:
+                    for vt in ordered_vts:
+                        a, b = lidx.get(vt['span'][0], 0), lidx.get(vt['span'][-1], len(self.layers) - 1)
+                        lo, hi = (a, b) if a <= b else (b, a)
+                        sub = self.layers[lo:hi + 1]
+                        if net in self.planes:
+                            if any(pl in plane_set for pl in sub):
+                                chosen = (vt, sub)
+                                break
+                        elif (kind == 'vip' or vt.get('kind') == 'microvia') and any(rl in routable_ls and rl != L for rl in sub):
+                            chosen = (vt, sub)
+                            break
+                if chosen is not None:
+                    vt, sub = chosen
+                    return [sub[0], sub[-1]], sub, vt.get('kind', kind)
+
+        if is_hdi and target_L is not None:
+            a, b = iL, lidx[target_L]
+            lo, hi = (a, b) if a <= b else (b, a)
+            sub = self.layers[lo:hi + 1]
+            if len(sub) < len(self.layers):
+                vkind = 'microvia' if (opt.get('microvia') and len(sub) <= 3) else 'blind'
+                return [sub[0], sub[-1]], sub, vkind
+        return span, vlays, vkind
+
+    def commit(self, ref, num, net, L, path, pos, opt, kind, ring_idx=None):
         src = f'fanout:{ref}.{num}'
         for a, b in zip(path, path[1:]):
             if math.dist(a, b) < 1e-6:
@@ -589,35 +655,7 @@ class Fanout:
             for i in range(int(math.floor(x0)), int(math.floor(x1)) + 1):
                 for j in range(int(math.floor(y0)), int(math.floor(y1)) + 1):
                     self._cu[L][(i, j)].append(it)
-        span = [self.layers[0], self.layers[-1]]
-        vlays = list(self.layers)
-        vkind = kind
-        # Use blind/microvia span when problem defines HDI via_types reaching the target layer from L
-        vtypes = self.d.get('via_types') or []
-        if vtypes and len(self.layers) >= 4:
-            p_vts = [vt for vt in vtypes if vt.get('kind') in ('microvia', 'blind') and L in (vt.get('span') or [])]
-            if p_vts:
-                lidx = {nm: idx for idx, nm in enumerate(self.layers)}
-                # For plane nets, prefer the shortest blind/microvia reaching a plane layer of this net
-                plane_ls = {pl for z in self.d.get('zones', []) if z.get('net') == net for pl in z.get('layers', [])}
-                routable_ls = {ly['name'] for ly in self.d.get('layers', []) if ly.get('routable')}
-                chosen = None
-                for vt in sorted(p_vts, key=lambda x: abs(lidx.get(x['span'][-1], 0) - lidx.get(x['span'][0], 0))):
-                    a, b = lidx.get(vt['span'][0], 0), lidx.get(vt['span'][-1], len(self.layers) - 1)
-                    lo, hi = (a, b) if a <= b else (b, a)
-                    sub = self.layers[lo:hi + 1]
-                    if net in self.planes:
-                        if any(pl in plane_ls for pl in sub):
-                            chosen = (vt, sub)
-                            break
-                    elif (kind == 'vip' or vt.get('kind') == 'microvia') and any(rl in routable_ls and rl != L for rl in sub):
-                        chosen = (vt, sub)
-                        break
-                if chosen is not None:
-                    vt, sub = chosen
-                    span = [sub[0], sub[-1]]
-                    vlays = sub
-                    vkind = vt.get('kind', kind)
+        span, vlays, vkind = self._target_span(net, L, kind, opt, ring_idx=ring_idx)
         v = dict(net=net, pos=[round(pos[0], 6), round(pos[1], 6)], diameter=opt['pad'], drill=opt['drill'],
                  layers=vlays, span=span, locked=True, src=src, via_type=vkind)
         self.vias.append(v)
@@ -697,23 +735,35 @@ class Fanout:
             sx, sy = -sx, -sy
         dirs = [(sx, sy), (sx, -sy), (-sx, sy), (-sx, -sy)]
         h = part.pitch / 2
+        ring_idx = None if need_k == 'plane' else max(0, part.grid['ring'][k] - part.surface_rings)
         for floor in (False, True):
             for opt in self.options():
                 for dx, dy in dirs:
                     pos = (c[0] + dx * h, c[1] + dy * h)
                     if self.via_ok(net, pos, opt, part.ref, floor) and self.neck_ok(net, part.layer, [tuple(c), pos]):
-                        self.commit(part.ref, p['num'], net, part.layer, [tuple(c), pos], pos, opt, 'through')
+                        self.commit(part.ref, p['num'], net, part.layer, [tuple(c), pos], pos, opt, 'through',
+                                    ring_idx=ring_idx)
                         return dict(status='dogbone', option=opt['name'], floor=floor, dir=(dx, dy))
         vip = self.prof.get('vip')
         if vip and vip.get('allowed'):
             # the largest via of the profile whose pad fits inside the land, else the smallest that is legal
+            # (preferring laser microvias for shallow 1-2 dielectric blind spans, mechanical POFV for deeper spans)
             land = min(pad_extent(p)[1:3])
-            vv = sorted(vip['vias'], key=lambda o: (o['pad'] > land + 1e-6, -o['pad'] if o['pad'] <= land + 1e-6
-                                                    else o['pad'], o['drill']))
+            probe_span = self._target_span(net, part.layer, 'vip-type-vii', {'microvia': True}, ring_idx=ring_idx)[1]
+            short_span = len(probe_span) <= 3 and len(probe_span) < len(self.layers)
+            vv = sorted(vip['vias'], key=lambda o: (
+                o['pad'] > land + 1e-6,
+                not (o.get('microvia') and short_span),
+                -o['pad'] if o['pad'] <= land + 1e-6 else o['pad'],
+                o['drill'],
+            ))
             pos = tuple(c)
             for opt in vv:
+                if opt.get('microvia') and not short_span:
+                    continue
                 if self.via_ok(net, pos, opt, part.ref, vip=True):
-                    self.commit(part.ref, p['num'], net, part.layer, [pos], pos, opt, 'vip-type-vii')
+                    self.commit(part.ref, p['num'], net, part.layer, [pos], pos, opt, 'vip-type-vii',
+                                ring_idx=ring_idx)
                     return dict(status='via-in-pad', option=opt['name'], floor=False)
         return dict(status='failed')
 

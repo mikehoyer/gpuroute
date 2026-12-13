@@ -258,8 +258,61 @@ def test_24layer_stackup_and_high_pour():
     print(f'24-layer stackup (14 signal + 10 planes, ns={M.ns}, In17.Cu uint32 pour, {len(sol["tracks"])} tracks): PASS')
 
 
+def test_jlc_hdi_staggered_bga_fanout():
+    """Verify jlc_hdi profile emits ring-staggered blind/microvias on 8L 0.5 mm BGA without manual via_types."""
+    names = ['F.Cu', 'In1.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'In5.Cu', 'In6.Cu', 'B.Cu']
+    planes = {'In1.Cu', 'In3.Cu', 'In5.Cu'}
+    layers = _make_layers(names, planes)
+    net, pad, finish = _make_board(24.0, 24.0, layers, via_types=None, tw=0.10, cl=0.10, vd=0.40, vdr=0.20,
+                                   plane_zones=('In1.Cu', 'In3.Cu', 'In5.Cu'))
+    cx, cy = 12.0, 12.0
+    sigs = []
+    # 8x8 0.50 mm pitch BGA (4 rings: ring 0 surface, ring 1 -> In2.Cu, ring 2 -> In4.Cu, ring 3 -> In6.Cu)
+    for r in range(8):
+        for c in range(8):
+            x = cx + (c - 3.5) * 0.50
+            y = cy + (r - 3.5) * 0.50
+            is_gnd = ((r + c) % 2 == 0)
+            nm = '/GND' if is_gnd else f'/S{r}_{c}'
+            pad('U1', f'{chr(65 + r)}{c + 1}', nm, x, y, 0.25, 0.25, layer='F.Cu', shape='circle')
+            if nm != '/GND':
+                sigs.append((math.atan2(y - cy, x - cx), nm))
+    sigs.sort()
+    for k, (_, nm) in enumerate(sigs):
+        ang = -math.pi + 2.0 * math.pi * (k + 0.5) / len(sigs)
+        pad('RX', k + 1, nm, cx + 9.0 * math.cos(ang), cy + 9.0 * math.sin(ang), 0.45, 0.45, layer='F.Cu')
+    raw = finish()
+    raw['rules']['hole_to_hole'] = 0.20
+    raw['rules']['hole_clearance'] = 0.20
+    fo = fanout.Fanout(copy.deepcopy(raw), rules.load('fanout'), fab='jlc_hdi', signals='plane', log=lambda s: None)
+    fo.run(['U1'])
+    spans = {tuple(v['span']) for v in fo.vias}
+    assert ('F.Cu', 'In1.Cu') in spans, f'expected GND laser microvia F.Cu->In1.Cu, got {spans}'
+    assert ('F.Cu', 'In2.Cu') in spans, f'expected Ring 1 microvia F.Cu->In2.Cu, got {spans}'
+    assert ('F.Cu', 'In4.Cu') in spans, f'expected Ring 2 blind via F.Cu->In4.Cu, got {spans}'
+    assert ('F.Cu', 'In6.Cu') in spans, f'expected Ring 3 blind via F.Cu->In6.Cu, got {spans}'
+    # Ring 0 signals stay on F.Cu (no vias on outer ring signals)
+    st = fo.summary()['parts']['U1']
+    assert st['need'].get('top', 0) > 0 and st['result'].get('failed', 0) == 0, st
+    fanned = fo.apply()
+    M = Model(Problem(copy.deepcopy(fanned)), 0.1, log=lambda *a: None)
+    R = Router(M, CpuCore(4), Params(max_iter=80, pref='h,v,h,v,h', polish=1, polish_passes=1, clean=1),
+               log=lambda *a: None)
+    ok = R.run()
+    sol = R.solution()
+    assert ok and not sol['unrouted'] and not sol['conflicts'], sol
+    fanned['physics'] = dict(defaults=dict(min_track=0.10, min_track_floor=0.09, min_space=0.10, min_space_floor=0.09, via_ring=0.05))
+    _, rep, _ = signoff.run(fanned, sol, ('dfm',), backend='cpu', log=lambda *a: None)
+    fails = [r for r in rep.rows if r['status'] == 'FAIL']
+    assert not fails, f'jlc_hdi DFM fails: {fails}'
+    uv_rows = [r for r in rep.rows if r['check'] == 'microvia aspect ratio']
+    assert uv_rows and uv_rows[0]['status'] == 'PASS', uv_rows
+    print(f'jlc_hdi staggered 8L 0.5mm BGA ({len(fo.vias)} blind/micro vias, {len(sol["tracks"])} tracks, 0 DFM fails): PASS')
+
+
 if __name__ == '__main__':
     test_non_overlapping_blind_buried_spans()
     test_12layer_hdi_bga_and_signoff()
+    test_jlc_hdi_staggered_bga_fanout()
     test_24layer_stackup_and_high_pour()
     print('test_hdi_multilayer: ALL PASS')

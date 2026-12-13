@@ -436,8 +436,86 @@ def test_fine_pitch_connector_diffpair_launch():
     print(f'fine-pitch connector coupled diff pair (tracks={len(sol["tracks"])}, skew={abs(lp - ln):.4f} mm): PASS')
 
 
+def test_tight_corridor_and_boxed_net_tuning():
+    """Verify length tuning closes skew on (1) a net with a tiny endpoint corner chamfer and (2) a boxed-in lane."""
+    layers = [
+        dict(name='F.Cu', id=0, type='signal', routable=True),
+        dict(name='In1.Cu', id=1, type='plane', routable=False),
+        dict(name='In2.Cu', id=2, type='plane', routable=False),
+        dict(name='B.Cu', id=31, type='signal', routable=True),
+    ]
+    w, h = 42.0, 20.0
+    nets = [dict(id=0, name='', netclass='Default'), dict(id=1, name='/GND', netclass='Default')]
+    pads = []
+    # Four parallel bus nets across x=6..34:
+    # /B0 (longest ref, y=6.0), /B1 (chamfered trunk, y=9.0), /B2 (boxed-in on F.Cu at y=10.25 between /B1 & /B3),
+    # /B3 (guard neighbor at y=10.50). Through-hole pads at ends let /B2 escape cleanly to B.Cu!
+    specs = [
+        ('/B0', 6.0, 6.0, 36.0, 6.0),
+        ('/B1', 8.0, 9.0, 32.0, 9.0),
+        ('/B2', 8.0, 10.25, 32.0, 10.25),
+        ('/B3', 7.0, 10.50, 33.0, 10.50),
+    ]
+    for idx, (nm, x0, y0, x1, y1) in enumerate(specs, start=2):
+        nets.append(dict(id=idx, name=nm, netclass='Default'))
+        for end_i, (px, py) in enumerate(((x0, y0), (x1, y1)), start=1):
+            pads.append(dict(
+                ref=f'P{idx}', num=str(end_i), net=idx, pos=[px, py], layers=['F.Cu', 'B.Cu'],
+                shape=dict(pts=[[px, py]], r=0.22), shapes=None,
+                hole=dict(pts=[[px, py]], r=0.10), plated=True, zone_conn=-1, spoke_angle=0.0,
+                kind='pth', local_clearance=0.0, mask_margin=0.04, fp_value='',
+            ))
+    # Force /B1 and /B3 onto F.Cu, /B2 boxed between /B1 & /B3 (at 0.25 mm pitch) before tuning
+    nlist = [dict(n, cclass=0, track_width=0.12, via_diameter=0.45, via_drill=0.20, clearance=0.10, matched=False)
+             for n in nets]
+    d = dict(
+        format='gpuroute-problem', version=1, source='test_tight_corridor', units='mm',
+        layers=layers, outline=[dict(outer=_rect(0, 0, w, h), holes=[])],
+        rules=dict(min_track_width=0.10, edge_clearance=0.3, hole_clearance=0.15,
+                   hole_to_hole=0.15, min_clearance=0.10, max_error=0.005, dru=None),
+        clearance=dict(signatures=[['Default', '']], matrix=[[0.10]], matrix_pad=[[0.10]], note='test'),
+        netclasses=dict(Default=dict(name='Default', clearance=0.10, track_width=0.12, via_diameter=0.45, via_drill=0.20)),
+        diff_pairs=[],
+        length_groups=[dict(name='TIGHT_BUS', nets=['/B0', '/B1', '/B2'], max_skew_mm=0.20)],
+        nets=nlist, pads=sorted(pads, key=lambda p: (p['ref'], p['num'], p['pos'])),
+        tracks=[], vias=[], zones=[], keepouts=[], graphics=[],
+    )
+    P = Problem(d)
+    M = Model(P, 0.1, skip_nets={'/GND'}, log=lambda *a: None)
+    R = Router(M, CpuCore(4), Params(max_iter=40, polish=1, clean=1, length_tune=0), log=lambda *a: None)
+    # Seed explicit routed geometry: /B0 straight 30 mm, /B1 with a tiny 0.07 mm corner jog near x=9,
+    # /B2 sandwiched at 0.25 mm pitch on F.Cu between /B1's y=10.0 neighbor and /B3 at y=10.50!
+    R.extra_segs[2] = [(0, 6.0, 6.0, 36.0, 6.0, 0.12)]
+    R.extra_vias[2] = []
+    R.extra_segs[3] = [
+        (0, 8.0, 9.0, 9.0, 9.0, 0.12),
+        (0, 9.0, 9.0, 9.05, 9.05, 0.12),       # tiny 0.07 mm corner chamfer!
+        (0, 9.05, 9.05, 32.0, 9.05, 0.12),
+    ]
+    R.extra_vias[3] = []
+    R.extra_segs[4] = [(0, 8.0, 10.25, 32.0, 10.25, 0.12)]
+    R.extra_vias[4] = []
+    # Stamp two tight guard rails bracketing /B2 at +-0.25 mm on F.Cu (net 5 = /B3)
+    R.extra_segs[5] = [
+        (0, 7.0, 10.50, 33.0, 10.50, 0.12),
+        (0, 7.0, 10.00, 33.0, 10.00, 0.12),
+    ]
+    R.extra_vias[5] = []
+    for nid in (2, 3, 4, 5):
+        R.stamp(nid, +1)
+
+    from gpuroute.length_tune import tune_all
+    res = tune_all(R)
+    g = res['groups'][0]
+    assert g['skew_after'] <= 0.22, f'tight corridor + boxed net failed to close skew: {g}'
+    for nid in (2, 3, 4, 5):
+        assert not R.conflicts(nid), f'conflict introduced on net {nid}'
+    print(f"tight-corridor chamfer + boxed-in lane escape (skew {g['skew_before']:.2f} -> {g['skew_after']:.3f} mm): PASS")
+
+
 if __name__ == '__main__':
     test_coupled_diffpairs_and_serpentine_tuning()
     test_fine_pitch_connector_diffpair_launch()
+    test_tight_corridor_and_boxed_net_tuning()
     test_kicad_hdi_diffpair_roundtrip()
     print('test_diffpair_tuning: ALL PASS')

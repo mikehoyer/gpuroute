@@ -106,8 +106,14 @@ def _amp_for_delta(delta_per_bump, c_max, w_bump):
     return 0.5 * (delta_per_bump + _K_DIAG * c_lim)
 
 
-def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=None, partner_gap=0.0):
-    """Exact-geometry check of candidate meander segments for an unstamped `net`."""
+def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=None, partner_gap=0.0,
+                     skip_ends=False):
+    """Exact-geometry check of candidate meander segments for an unstamped `net`.
+
+    When `skip_ends=True`, `new_segs[0]` and `new_segs[-1]` are assumed to be collinear sub-segments
+    of the already-legal original segment, so endpoint checks against pre-existing adjacent corners
+    and neck transitions are skipped (full-net conflict checking still runs on commit).
+    """
     M, G, P = router.m, router.m.grid, router.m.prob
     # Choose routing class matching w (nominal if w >= rc0 width else neck)
     rcs = M.net_rcs[net]
@@ -117,10 +123,17 @@ def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=
     extra_r = max(0.0, 0.5 * (w - M.rcs[rc][1]))
     cl_self = max(P.clearance(net, net), M.prob.rules.get('min_clearance', 0.15))
 
-    # 1. Sample every candidate segment against board outline, static obstacles, and dynamic other-net stamps
+    n_new = len(new_segs)
+    if skip_ends and n_new >= 3:
+        check_idxs = range(1, n_new - 1)
+    else:
+        check_idxs = range(n_new)
+
+    # 1. Sample every newly deviated candidate segment against board outline, static obstacles, and other-net stamps
     step_mm = max(0.02, 0.5 * G.g)
     pad_check = int(math.ceil(extra_r / G.g))
-    for (_, x1, y1, x2, y2, sw) in new_segs:
+    for idx_s in check_idxs:
+        (_, x1, y1, x2, y2, sw) = new_segs[idx_s]
         L = math.hypot(x2 - x1, y2 - y1)
         nstep = max(2, int(math.ceil(L / step_mm)))
         for k in range(nstep + 1):
@@ -162,10 +175,11 @@ def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=
         arc.append(arc[-1] + math.hypot(sa[3] - sa[1], sa[4] - sa[2]))
     min_arc_sep = max(2.5 * w + cl_self, 0.5)
 
+    check_set = set(check_idxs)
     for idx_a, sa in enumerate(new_segs):
         pa = [(sa[1], sa[2]), (sa[3], sa[4])]
         ra = sa[5] / 2.0
-        for idx_b in range(idx_a + 2, len(new_segs)):
+        for idx_b in range(idx_a + 2, n_new):
             if arc[idx_b] - arc[idx_a + 1] < min_arc_sep:
                 continue
             sb = new_segs[idx_b]
@@ -174,6 +188,8 @@ def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=
             d = poly_poly_dist(pa, ra, [(sb[1], sb[2]), (sb[3], sb[4])], sb[5] / 2.0)
             if d < cl_self - 1e-4:
                 return False
+        if idx_a not in check_set:
+            continue
         for sb in other_own_segs:
             if sb[0] != li or _touches(sa, sb):
                 continue
@@ -188,6 +204,78 @@ def _candidate_legal(router, net, li, new_segs, other_own_segs, w, partner_segs=
                 if d < partner_gap - 1e-4:
                     return False
     return True
+
+
+def _amp_ladder(amp_cap, min_amp):
+    """Return a deduplicated descending amplitude ladder from `amp_cap` down to `min_amp`."""
+    amps = [amp_cap]
+    if amp_cap > min_amp * 1.15:
+        for f in (0.80, 0.64, 0.50, 0.38, 0.28, 0.20, 0.14):
+            a = max(min_amp, amp_cap * f)
+            if amps[-1] - a > 0.02:
+                amps.append(a)
+        if amps[-1] - min_amp > 0.02:
+            amps.append(min_amp)
+    return amps
+
+
+def _build_cand_segs(li, x1, y1, x2, y2, w, ux, uy, nx_, ny_, bumps, w_bump, c_max):
+    """Build cleaned segment tuple list + exact added length from a sorted list of `(s0, amp, side)` bumps."""
+    pts = [(x1, y1)]
+    tot_add = 0.0
+    for (sb, amp, side) in bumps:
+        bpts, badd = _make_bump_pts(x1, y1, ux, uy, nx_, ny_, sb, w_bump, amp, c_max, side)
+        pts.extend(bpts)
+        tot_add += badd
+    pts.append((x2, y2))
+    clean_pts = [pts[0]]
+    for q in pts[1:]:
+        if math.hypot(q[0] - clean_pts[-1][0], q[1] - clean_pts[-1][1]) > 1e-6:
+            clean_pts.append(q)
+    cand_segs = [(li, a[0], a[1], b[0], b[1], w) for a, b in zip(clean_pts, clean_pts[1:])]
+    return cand_segs, tot_add
+
+
+def _greedy_pack_segment(router, net, li, x1, y1, x2, y2, w, L_seg, m_end, ux, uy, nx_, ny_,
+                         rem, w_bump, gap_b, c_max, max_amp, min_amp, other_own,
+                         partner_segs=None, partner_gap=0.0):
+    """Pack individual legal bumps into every unobstructed sub-window along a segment."""
+    placed = []
+    tot_add = 0.0
+    s = m_end
+    s_lim = L_seg - m_end - w_bump
+    step_skip = max(0.25, 0.5 * w_bump)
+    sides = (1.0, -1.0)
+    while s <= s_lim + 1e-9 and (rem - tot_add) > 0.02:
+        rem_loc = rem - tot_add
+        amp_cap = min(max_amp, max(min_amp, _amp_for_delta(rem_loc, c_max, w_bump)))
+        amps = _amp_ladder(amp_cap, min_amp)
+        best_step = None  # (abs_err, badd, amp, side)
+        for side in sides:
+            for amp in amps:
+                if amp < min_amp - 1e-6:
+                    continue
+                trial = placed + [(s, amp, side)]
+                c_segs, c_add = _build_cand_segs(li, x1, y1, x2, y2, w, ux, uy, nx_, ny_, trial, w_bump, c_max)
+                if _candidate_legal(router, net, li, c_segs, other_own, w,
+                                    partner_segs=partner_segs, partner_gap=partner_gap, skip_ends=True):
+                    badd = c_add - tot_add
+                    err = abs(rem - c_add)
+                    if badd > 1e-3 and c_add <= rem + 0.06:
+                        if best_step is None or err < best_step[0]:
+                            best_step = (err, badd, amp, side)
+                    break  # largest legal amp on this side found
+        if best_step is not None:
+            _, badd, amp, side = best_step
+            placed.append((s, amp, side))
+            tot_add += badd
+            s += w_bump + gap_b
+        else:
+            s += step_skip
+    if not placed:
+        return None
+    c_segs, c_add = _build_cand_segs(li, x1, y1, x2, y2, w, ux, uy, nx_, ny_, placed, w_bump, c_max)
+    return (abs(rem - c_add), c_add, c_segs)
 
 
 def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.0,
@@ -250,61 +338,75 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
         max_bumps = max(1, int(math.floor((usable + gap_b) / (w_bump + gap_b))))
         if partner_segs is not None:
             max_bumps = min(6, max_bumps)
-        min_amp = max(0.24, 1.1 * w) if rem > 0.22 else 0.14
+        min_amp = max(0.20, 1.1 * w) if rem > 0.22 else 0.14
         best_cand = None  # (abs_err, added, cand_segs)
 
         # Differential-pair phase bumps stay strictly single-sided outward ('+', '-') so they never weave
         # toward the partner leg; single-ended bus meanders prefer single-sided trombones before alternating.
         patterns = ('+', '-') if partner_segs is not None else ('+', '-', 'alt+', 'alt-')
+        # Try centered anchor first; only slide along the segment if centered placement cannot meet rem.
+        anchor_fracs = (0.5, 0.15, 0.85, 0.32, 0.68, 0.0, 1.0)
+        any_legal_for_seg = False
         for nb in range(1, max_bumps + 1):
             span_used = nb * w_bump + (nb - 1) * gap_b
             if span_used > usable + 1e-9:
                 break
-            s_start = m_end + 0.5 * (usable - span_used)
+            slack = max(0.0, usable - span_used)
+            fracs = (0.5,) if slack < 0.25 else anchor_fracs
             amp_exact = _amp_for_delta(rem / nb, c_max, w_bump)
             amp_cap = min(max_amp, max(min_amp, amp_exact))
-            amps_to_try = [amp_cap]
-            if amp_cap > min_amp * 1.4:
-                amps_to_try += [max(min_amp, amp_cap * f) for f in (0.75, 0.55, 0.40)]
+            amps_to_try = _amp_ladder(amp_cap, min_amp)
             found_for_nb = False
-            for pat in patterns:
-                for amp in amps_to_try:
-                    if amp < min_amp - 1e-6:
-                        continue
-                    pts = [(x1, y1)]
-                    tot_add = 0.0
-                    for b in range(nb):
-                        sb = s_start + b * (w_bump + gap_b)
-                        if pat == '+':
-                            side = 1.0
-                        elif pat == '-':
-                            side = -1.0
-                        elif pat == 'alt+':
-                            side = 1.0 if (b % 2 == 0) else -1.0
-                        else:
-                            side = -1.0 if (b % 2 == 0) else 1.0
-                        bpts, badd = _make_bump_pts(x1, y1, ux, uy, nx_, ny_, sb, w_bump, amp, c_max, side)
-                        pts.extend(bpts)
-                        tot_add += badd
-                    pts.append((x2, y2))
-                    clean_pts = [pts[0]]
-                    for q in pts[1:]:
-                        if math.hypot(q[0] - clean_pts[-1][0], q[1] - clean_pts[-1][1]) > 1e-6:
-                            clean_pts.append(q)
-                    cand_segs = [(li, a[0], a[1], b[0], b[1], w) for a, b in zip(clean_pts, clean_pts[1:])]
-                    if _candidate_legal(router, net, li, cand_segs, other_own, w,
-                                        partner_segs=partner_segs, partner_gap=partner_gap):
-                        err = abs(rem - tot_add)
-                        if best_cand is None or (tot_add <= rem + 0.05 and err < best_cand[0]):
-                            best_cand = (err, tot_add, cand_segs)
-                        if err <= 0.02:
-                            found_for_nb = True
-                            break
-                        break  # largest legal amp for this (nb, pat) found; larger nb can pack more bumps
+            any_legal_nb = False
+            for frac in fracs:
+                s_start = m_end + frac * slack
+                for pat in patterns:
+                    for amp in amps_to_try:
+                        if amp < min_amp - 1e-6:
+                            continue
+                        bumps = []
+                        for b in range(nb):
+                            sb = s_start + b * (w_bump + gap_b)
+                            if pat == '+':
+                                side = 1.0
+                            elif pat == '-':
+                                side = -1.0
+                            elif pat == 'alt+':
+                                side = 1.0 if (b % 2 == 0) else -1.0
+                            else:
+                                side = -1.0 if (b % 2 == 0) else 1.0
+                            bumps.append((sb, amp, side))
+                        cand_segs, tot_add = _build_cand_segs(li, x1, y1, x2, y2, w, ux, uy, nx_, ny_,
+                                                              bumps, w_bump, c_max)
+                        if _candidate_legal(router, net, li, cand_segs, other_own, w,
+                                            partner_segs=partner_segs, partner_gap=partner_gap, skip_ends=True):
+                            any_legal_nb = True
+                            any_legal_for_seg = True
+                            err = abs(rem - tot_add)
+                            if best_cand is None or (tot_add <= rem + 0.05 and err < best_cand[0]):
+                                best_cand = (err, tot_add, cand_segs)
+                            if err <= 0.02:
+                                found_for_nb = True
+                                break
+                            break  # largest legal amp for this (nb, frac, pat) found
+                    if found_for_nb:
+                        break
                 if found_for_nb:
                     break
             if best_cand is not None and best_cand[0] <= 0.02:
                 break
+            # If even `nb` bumps could not fit legally at any anchor/pattern/amplitude, larger `nb` won't either.
+            if not any_legal_nb:
+                break
+
+        # Multi-zone greedy packer when uniform block placement is split by mid-segment obstacles
+        if (partner_segs is None and (best_cand is None or best_cand[0] > 0.15)
+                and usable >= 2.0 * w_bump and (any_legal_for_seg or L_seg >= 6.0)):
+            gp = _greedy_pack_segment(router, net, li, x1, y1, x2, y2, w, L_seg, m_end, ux, uy, nx_, ny_,
+                                      rem, w_bump, gap_b, c_max, max_amp, min_amp, other_own,
+                                      partner_segs=partner_segs, partner_gap=partner_gap)
+            if gp is not None and (best_cand is None or (gp[1] <= rem + 0.06 and gp[0] < best_cand[0] - 0.02)):
+                best_cand = gp
 
         if best_cand is not None and best_cand[1] > 1e-3:
             replacements[idx] = best_cand[2]
@@ -368,6 +470,127 @@ def tune_diff_pair_skew(router, dp):
                 skew_after=round(skew1, 4), added=round(added, 4), ok=(skew1 <= max_skew + 0.01))
 
 
+def _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5,
+                         partner_segs=None, partner_gap=0.0, partner_net=None):
+    """Tune `net` toward `target`, falling back to tighter legal meander pitch when tight lanes need it."""
+    tot = 0.0
+    mults = [gap_mult]
+    for gm in (2.0, 1.5):
+        if gm < gap_mult - 1e-6:
+            mults.append(gm)
+    for gm in mults:
+        need = target - net_total_length(router, net)
+        if need <= max_skew * 0.4:
+            break
+        added = _tune_single_net(router, net, need, meander_gap_mult=gm, max_amp=max_amp,
+                                 partner_segs=partner_segs, partner_gap=partner_gap, partner_net=partner_net)
+        tot += added
+        if target - net_total_length(router, net) <= max_skew * 0.6:
+            break
+    return tot
+
+
+def _escape_boxed_net(router, net, target, max_skew, gap_mult):
+    """Relocate a completely boxed-in single-ended length-group net onto an open layer/corridor, then tune it.
+
+    Temporarily adds a history repulsion halo along the net's cramped segments so `route_batch` moves the
+    net into open copper (0 conflicts), cleans it, and tunes its length. Reverts completely unless error to
+    `target` strictly decreases with 0 conflicts and intact pours.
+    """
+    M, G = router.m, router.m.grid
+    old_len = net_total_length(router, net)
+    old_err = abs(target - old_len)
+    if old_len >= target - max_skew:
+        return 0.0
+    cur_segs, _ = router.net_geometry_hdi(net)
+    long_segs = [s for s in cur_segs if math.hypot(s[3] - s[1], s[4] - s[2]) >= 1.5]
+    if not long_segs:
+        return 0.0
+
+    # Snapshot full router state for `net` so rollback is exact
+    old_routes = [p.copy() for p in router.routes.get(net, [])]
+    had_es = net in router.extra_segs
+    had_ev = net in router.extra_vias
+    old_es = list(router.extra_segs[net]) if had_es else None
+    old_ev = list(router.extra_vias[net]) if had_ev else None
+    had_unr = net in router.unrouted
+    old_unr = list(router.unrouted[net]) if had_unr else None
+    was_prot = net in router.protected_nets
+    hist_bak = router.hist_trk.copy()
+
+    def _restore():
+        router.stamp(net, -1)
+        router.routes[net] = old_routes
+        if had_es:
+            router.extra_segs[net] = old_es
+        else:
+            router.extra_segs.pop(net, None)
+        if had_ev:
+            router.extra_vias[net] = old_ev
+        else:
+            router.extra_vias.pop(net, None)
+        if had_unr:
+            router.unrouted[net] = old_unr
+        else:
+            router.unrouted.pop(net, None)
+        if was_prot:
+            router.protected_nets.add(net)
+        else:
+            router.protected_nets.discard(net)
+        router.stamp(net, +1)
+
+    # Stamp a temporary corridor-repulsion halo along cramped segments on their current layer(s)
+    rad_cells = max(2, int(round(0.9 / G.g)))
+    step_mm = max(0.1, G.g)
+    for (li, x1, y1, x2, y2, _) in long_segs:
+        L = math.hypot(x2 - x1, y2 - y1)
+        nstep = max(2, int(math.ceil(L / step_mm)))
+        for k in range(nstep + 1):
+            u = k / nstep
+            ci, cj = G.ij(x1 + u * (x2 - x1), y1 + u * (y2 - y1))
+            j0, j1 = max(0, cj - rad_cells), min(G.ny, cj + rad_cells + 1)
+            i0, i1 = max(0, ci - rad_cells), min(G.nx, ci + rad_cells + 1)
+            if j0 < j1 and i0 < i1:
+                router.hist_trk[li, j0:j1, i0:i1] += 12.0
+    router.hist_changed()
+
+    try:
+        # Remove materialized extra_segs so route_batch rips up and re-routes cleanly on the grid
+        router.stamp(net, -1)
+        router.extra_segs.pop(net, None)
+        router.extra_vias.pop(net, None)
+        router.routes[net] = []
+        router.route_batch([net], pres=500.0)
+    finally:
+        router.hist_trk[:] = hist_bak
+        router.hist_changed()
+
+    if router.unrouted.get(net) or router.conflicts(net) or not router.pour_ok():
+        _restore()
+        return 0.0
+
+    # Straighten/chamfer the liberated route before meandering
+    if router.p.clean:
+        from .optimize import clean
+        clean(router, [net], router.p.jog_mm, router.p.chamfer_mm, router.p.stair_mm)
+
+    new_len0 = net_total_length(router, net)
+    if new_len0 > target + max(0.30, max_skew * 0.85) or router.conflicts(net) or not router.pour_ok():
+        _restore()
+        return 0.0
+
+    _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5)
+    final_len = net_total_length(router, net)
+    new_err = abs(target - final_len)
+    if (router.conflicts(net) or not router.pour_ok()
+            or final_len > target + max(0.30, max_skew * 0.85)
+            or new_err >= old_err - 0.10):
+        _restore()
+        return 0.0
+    router.protected_nets.add(net)
+    return max(0.0, final_len - old_len)
+
+
 def tune_length_group(router, lg):
     """Tune all nets in a `length_group` to match the group target length within `max_skew_mm`."""
     P = router.m.prob
@@ -401,7 +624,8 @@ def tune_length_group(router, lg):
     max_skew = float(lg.get('max_skew_mm', 0.10))
     gap_mult = float(lg.get('meander_gap_mult', 3.0))
 
-    tuned_count = 0
+    tuned_set = set()
+    # Pass 1: same-layer meanders (centered -> sliding -> multi-zone greedy -> tighter legal pitch fallback)
     for n in sorted(net_ids, key=lambda x: lens0[x]):
         need = target - net_total_length(router, n)
         if need <= max_skew * 0.4:
@@ -410,14 +634,37 @@ def tune_length_group(router, lg):
         if n in dp_partner:
             p_id, p_gap = dp_partner[n]
             p_segs, _ = router.net_geometry_hdi(p_id)
-        added = _tune_single_net(router, n, need, meander_gap_mult=gap_mult, max_amp=3.5,
-                                 partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
+        added = _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=5.5,
+                                     partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
         if added > 1e-3:
-            tuned_count += 1
+            tuned_set.add(n)
+
+    # Pass 2: corridor escape for completely boxed-in single-ended nets, followed by a polish pass
+    escaped = False
+    for n in sorted(net_ids, key=lambda x: net_total_length(router, x)):
+        if n in dp_partner:
+            continue
+        if target - net_total_length(router, n) > max_skew:
+            if _escape_boxed_net(router, n, target, max_skew, gap_mult) > 1e-3:
+                tuned_set.add(n)
+                escaped = True
+    if escaped:
+        # Moving a boxed-in net can open lateral room for its former neighbors; re-try any still-short nets
+        for n in sorted(net_ids, key=lambda x: net_total_length(router, x)):
+            need = target - net_total_length(router, n)
+            if need <= max_skew * 0.6:
+                continue
+            p_segs, p_gap, p_id = None, 0.0, None
+            if n in dp_partner:
+                p_id, p_gap = dp_partner[n]
+                p_segs, _ = router.net_geometry_hdi(p_id)
+            if _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=5.5,
+                                    partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id) > 1e-3:
+                tuned_set.add(n)
 
     lens1 = {n: net_total_length(router, n) for n in net_ids}
     skew1 = max(lens1.values()) - min(lens1.values())
-    return dict(name=lg.get('name', 'group'), nets=len(net_ids), tuned=tuned_count,
+    return dict(name=lg.get('name', 'group'), nets=len(net_ids), tuned=len(tuned_set),
                 target=round(target, 3), skew_before=round(skew0, 4), skew_after=round(skew1, 4),
                 ok=(skew1 <= max_skew + 0.02))
 

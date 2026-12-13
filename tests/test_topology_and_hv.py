@@ -277,9 +277,57 @@ def test_hv_clearance():
     ok(rhv_bad and rhv_bad[0]['status'] == 'FAIL', f"deliberate 0.20 mm HV violation flagged FAIL: {rhv_bad}")
 
 
+def test_bga_dogbone_flyby_signoff():
+    """Verify BGA dogbone/VIP fly-by passes sign-off while a genuine inner-layer T-stub bypass still warns."""
+    nets = [dict(id=0, name='', netclass='Default'), dict(id=1, name='/A0', netclass='Default')]
+    pads = [
+        make_pad('U1', 'A1', 1, 6.0, 10.0, 0.4, 0.4),
+        make_pad('U2', 'B1', 1, 20.0, 10.0, 0.4, 0.4),
+        make_pad('U3', 'C1', 1, 34.0, 10.0, 0.4, 0.4),
+    ]
+    d = base_board(40.0, 20.0, nets=nets, pads=pads, two_layer=False)
+    d['physics'] = dict(nets={'/A0': dict(kind='signal', order=['U1', 'U2', 'U3'])})
+    # Case 1: True BGA dogbone fly-by on B.Cu: U1 -> U2 dogbone via (19.6, 10.4) -> U3
+    sol_ok = dict(
+        format='gpuroute-solution', version=1,
+        tracks=[
+            dict(net_name='/A0', layer='F.Cu', a=[6.0, 10.0], b=[6.4, 10.4], width=0.12),
+            dict(net_name='/A0', layer='F.Cu', a=[20.0, 10.0], b=[19.6, 10.4], width=0.12),
+            dict(net_name='/A0', layer='F.Cu', a=[34.0, 10.0], b=[33.6, 10.4], width=0.12),
+            dict(net_name='/A0', layer='B.Cu', a=[6.4, 10.4], b=[19.6, 10.4], width=0.12),
+            dict(net_name='/A0', layer='B.Cu', a=[19.6, 10.4], b=[33.6, 10.4], width=0.12),
+        ],
+        vias=[
+            dict(net_name='/A0', pos=[6.4, 10.4], diameter=0.45, drill=0.20, span=['F.Cu', 'B.Cu']),
+            dict(net_name='/A0', pos=[19.6, 10.4], diameter=0.45, drill=0.20, span=['F.Cu', 'B.Cu']),
+            dict(net_name='/A0', pos=[33.6, 10.4], diameter=0.45, drill=0.20, span=['F.Cu', 'B.Cu']),
+        ],
+        unrouted=[], conflicts={}, stats={},
+    )
+    _, Rep_ok, _ = signoff.run(copy.deepcopy(d), sol_ok, groups=('si',), log=lambda s: None)
+    r_ok = rows(Rep_ok, 'fly-by pin order')
+    ok(r_ok and r_ok[0]['status'] == 'PASS', f"BGA dogbone inner-layer fly-by passes sign-off: {r_ok}")
+
+    # Case 2: True inner-layer T-stub bypass: B.Cu trunk runs straight at y=13.0 with 2.6 mm T-stub up to U2 via
+    sol_bad = copy.deepcopy(sol_ok)
+    sol_bad['tracks'] = [
+        dict(net_name='/A0', layer='F.Cu', a=[6.0, 10.0], b=[6.4, 10.4], width=0.12),
+        dict(net_name='/A0', layer='F.Cu', a=[20.0, 10.0], b=[19.6, 10.4], width=0.12),
+        dict(net_name='/A0', layer='F.Cu', a=[34.0, 10.0], b=[33.6, 10.4], width=0.12),
+        dict(net_name='/A0', layer='B.Cu', a=[6.4, 10.4], b=[6.4, 13.0], width=0.12),
+        dict(net_name='/A0', layer='B.Cu', a=[6.4, 13.0], b=[33.6, 13.0], width=0.12),
+        dict(net_name='/A0', layer='B.Cu', a=[33.6, 13.0], b=[33.6, 10.4], width=0.12),
+        dict(net_name='/A0', layer='B.Cu', a=[19.6, 13.0], b=[19.6, 10.4], width=0.12),
+    ]
+    _, Rep_bad, _ = signoff.run(copy.deepcopy(d), sol_bad, groups=('si',), log=lambda s: None)
+    r_bad = rows(Rep_bad, 'fly-by pin order')
+    ok(r_bad and r_bad[0]['status'] == 'WARN', f"BGA inner-layer T-stub bypass still flagged WARN: {r_bad}")
+
+
 def main():
     test_inference()
     test_flyby_esd_and_explicit_order()
+    test_bga_dogbone_flyby_signoff()
     test_crystal_quiet_zone_and_feedback()
     test_hv_clearance()
     print(f'\n{len(FAILS)} failed')

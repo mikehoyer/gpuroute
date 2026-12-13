@@ -902,8 +902,78 @@ def _net_flow_through(B, nid, tok_a, tok_mid, tok_c):
 
     if not reachable(pa, pc):
         return False
-    # True iff removing the intermediate pad(s) breaks the A <-> C connection.
-    return not reachable(pa, pc, blocked=pm)
+    # Block intermediate pad(s) AND their immediate VIP / BGA dogbone fanout via (<= 1.2 mm neck)
+    # so inner-layer fly-by trunks that flow through an intermediate BGA's fanout via count as
+    # flowing through that device, while any off-pad T-stub / Y-junction bypass still stays reachable.
+    pm_set = set(pm)
+    pa_pc = set(pa) | set(pc)
+    blk = set(pm_set)
+    blk_vias = []
+    for i in pm_set:
+        for w in adj[i]:
+            if w >= np_ + nt_:
+                # Via directly touching intermediate pad (via-in-pad)
+                if not (adj[w] & pa_pc):
+                    blk.add(w)
+                    blk_vias.append(w)
+            elif np_ <= w < np_ + nt_:
+                ti = w - np_
+                if seg_len(tracks_n[ti]) <= 1.2 and not (adj[w] & pa_pc):
+                    # Short dogbone neck from pad to a fanout via (<= 1.2 mm)
+                    other_pads = {u for u in adj[w] if u < np_ and u not in pm_set}
+                    if not other_pads:
+                        for v_node in adj[w]:
+                            if v_node >= np_ + nt_ and not (adj[v_node] & pa_pc):
+                                blk.add(v_node)
+                                blk_vias.append(v_node)
+
+    # Cut tracks/edges that pass directly through a blocked intermediate pad or dogbone via center
+    cut_edges = set()
+    for v_node in set(blk_vias):
+        v = vias_n[v_node - np_ - nt_]
+        vx, vy, vr = v['pos'][0], v['pos'][1], v['d'] / 2
+        v_trks = [u for u in adj[v_node] if np_ <= u < np_ + nt_]
+        for u in v_trks:
+            t = tracks_n[u - np_]
+            da = math.hypot(t['a'][0] - vx, t['a'][1] - vy)
+            db = math.hypot(t['b'][0] - vx, t['b'][1] - vy)
+            end_tol = vr + t['w'] / 2 + eps
+            if da > end_tol and db > end_tol:
+                # Single continuous track passing straight through the blocked via
+                blk.add(u)
+        for ia in range(len(v_trks)):
+            ua = v_trks[ia]
+            ta = tracks_n[ua - np_]
+            for ib in range(ia + 1, len(v_trks)):
+                ub = v_trks[ib]
+                if ub not in adj[ua]:
+                    continue
+                tb = tracks_n[ub - np_]
+                # Sever direct track-track hop when both tracks terminate inside the blocked via disk
+                tol = vr + max(ta['w'], tb['w']) / 2 + eps
+                a_at_v = min(math.hypot(ta['a'][0] - vx, ta['a'][1] - vy),
+                             math.hypot(ta['b'][0] - vx, ta['b'][1] - vy)) <= tol
+                b_at_v = min(math.hypot(tb['a'][0] - vx, tb['a'][1] - vy),
+                             math.hypot(tb['b'][0] - vx, tb['b'][1] - vy)) <= tol
+                if a_at_v and b_at_v:
+                    cut_edges.add((ua, ub))
+                    cut_edges.add((ub, ua))
+
+    if cut_edges:
+        seen = set(s for s in pa if s not in blk)
+        q = list(seen)
+        tset = set(pc) - blk
+        while q:
+            u = q.pop()
+            if u in tset:
+                return False
+            for w in adj[u]:
+                if w not in blk and w not in seen and (u, w) not in cut_edges:
+                    seen.add(w)
+                    q.append(w)
+        return True
+    # True iff removing the intermediate pad(s) (and immediate fanout via) breaks A <-> C.
+    return not reachable(pa, pc, blocked=blk)
 
 
 def check_roles_and_topology(B, R, kinds):

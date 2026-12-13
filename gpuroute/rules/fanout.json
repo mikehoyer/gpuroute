@@ -611,6 +611,80 @@
      }
     ]
    }
+  },
+  "jlc_hdi": {
+   "title": "HDI 6+ layer BGA fanout: laser microvias (0.10/0.22) + ring-staggered blind vias + Type VII VIP",
+   "approval": "opt-in HDI profile (laser microvia / blind via stackup for fine-pitch BGAs)",
+   "bga_via_land": 0.08,
+   "hdi": true,
+   "vias": [
+    {
+     "name": "v20",
+     "drill": 0.2,
+     "pad": 0.4,
+     "cost": 0
+    },
+    {
+     "name": "v15",
+     "drill": 0.15,
+     "pad": 0.32,
+     "cost": 1
+    },
+    {
+     "name": "v25",
+     "drill": 0.25,
+     "pad": 0.45,
+     "cost": 2
+    },
+    {
+     "name": "std",
+     "drill": 0.3,
+     "pad": 0.6,
+     "cost": 3
+    }
+   ],
+   "vip": {
+    "allowed": true,
+    "vias": [
+     {
+      "name": "uv10",
+      "drill": 0.1,
+      "pad": 0.22,
+      "cost": 4,
+      "microvia": true
+     },
+     {
+      "name": "pofv15",
+      "drill": 0.15,
+      "pad": 0.25,
+      "cost": 5
+     },
+     {
+      "name": "pofv20",
+      "drill": 0.2,
+      "pad": 0.3,
+      "cost": 5
+     },
+     {
+      "name": "pofv20b",
+      "drill": 0.2,
+      "pad": 0.35,
+      "cost": 5
+     },
+     {
+      "name": "pofv25",
+      "drill": 0.25,
+      "pad": 0.4,
+      "cost": 5
+     },
+     {
+      "name": "pofv30",
+      "drill": 0.3,
+      "pad": 0.45,
+      "cost": 5
+     }
+    ]
+   }
   }
  }
 }
