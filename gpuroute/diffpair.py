@@ -787,11 +787,129 @@ def route_diff_pair(router, dp):
     router.stamp(p_net, +1)
     router.stamp(n_net, +1)
 
+    weave_deg = float(dp.get('weave_deg', 0.0))
+    if weave_deg > 0.0:
+        apply_fiber_weave_zigzag(router, p_net, n_net, weave_deg=weave_deg,
+                                 half_period_mm=float(dp.get('weave_half_period_mm', 3.0)))
+        segs_p = router.extra_segs[p_net]
+        segs_n = router.extra_segs[n_net]
+
     lp = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs_p)
     ln = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs_n)
     return dict(ok=True, name=dp.get('name', dp['p']), p_net=p_net, n_net=n_net,
                 p_len=round(lp, 3), n_len=round(ln, 3), skew=round(abs(lp - ln), 4),
                 vias=len(vias_p) + len(vias_n))
+
+
+def apply_fiber_weave_zigzag(router, p_net, n_net, weave_deg=10.0, half_period_mm=3.0, min_seg_mm=4.0):
+    """Mitigate PCB fiberglass-weave skew by breaking long axial (0 deg / 90 deg) coupled trunks of
+    `(p_net, n_net)` into periodic symmetric zig-zag segments at `+/- weave_deg` (e.g. 10 deg).
+
+    Uses exact miter-offset parallel polylines (`_offset_polyline`) with an even number of symmetric
+    alternating half-waves so both legs maintain constant edge-to-edge gap and 0.000 mm added skew.
+    Returns number of axial trunks converted to fiber-weave zig-zags.
+    """
+    from .length_tune import _candidate_legal, _dedup_pts, _ensure_extra, _find_coupled_trunks, _offset_polyline
+
+    if weave_deg <= 0.5 or weave_deg >= 35.0:
+        return 0
+    _ensure_extra(router, p_net)
+    _ensure_extra(router, n_net)
+    tan_a = math.tan(math.radians(weave_deg))
+    converted = 0
+
+    for _round in range(6):
+        segs_p = list(router.extra_segs[p_net])
+        segs_n = list(router.extra_segs[n_net])
+        trunks = _find_coupled_trunks(segs_p, segs_n, min_len=min_seg_mm)
+        # Keep only strictly axial (0 deg or 90 deg within 2 deg) trunks not already zig-zagged
+        axial = [tr for tr in trunks if max(abs(tr['up'][0]), abs(tr['up'][1])) >= 0.9994]
+        if not axial:
+            break
+        router.stamp(p_net, -1)
+        router.stamp(n_net, -1)
+        changed = False
+        for tr in axial:
+            li = tr['li']
+            _, pax, pay, pbx, pby, wp = tr['tp']
+            wn = tr['tn'][5]
+            off_n = tr['off_n']
+            S = abs(off_n)
+            pair_gap = max(0.05, S - 0.5 * (wp + wn))
+            upx, upy = tr['up']
+            npx, npy = tr['np']
+            cx0 = pax + 0.5 * off_n * npx
+            cy0 = pay + 0.5 * off_n * npy
+            m_end = 0.55
+            usable = (tr['s_hi'] - tr['s_lo']) - 2.0 * m_end
+            if usable < 2.4:
+                continue
+            other_p = [s_ for j, s_ in enumerate(segs_p) if j != tr['ip']]
+            other_n = [s_ for j, s_ in enumerate(segs_n) if j != tr['in_']]
+            # Try nominal half_period, then shorter half-periods (smaller transverse amplitude) if corridor is tight
+            for hp_try in (half_period_mm, half_period_mm * 0.72, half_period_mm * 0.50, 1.4):
+                # Each full symmetric cycle has 4 quarter-periods (0 -> +amp -> 0 -> -amp -> 0) -> 0.000 mm added skew!
+                n_cycles = max(1, int(round(usable / (2.0 * hp_try))))
+                cycle_len = usable / n_cycles
+                q_len = 0.25 * cycle_len
+                amp = q_len * tan_a
+                if amp < 0.08:
+                    continue
+                s0 = tr['s_lo'] + m_end
+                c_pts = [(round(cx0 + tr['s_lo'] * upx, 6), round(cy0 + tr['s_lo'] * upy, 6)),
+                         (round(cx0 + s0 * upx, 6), round(cy0 + s0 * upy, 6))]
+                for cyc in range(n_cycles):
+                    sb = s0 + cyc * cycle_len
+                    for ds, n_off in ((q_len, amp), (3.0 * q_len, -amp), (cycle_len, 0.0)):
+                        c_pts.append((round(cx0 + (sb + ds) * upx + n_off * npx, 6),
+                                      round(cy0 + (sb + ds) * upy + n_off * npy, 6)))
+                end_c = (round(cx0 + tr['s_hi'] * upx, 6), round(cy0 + tr['s_hi'] * upy, 6))
+                if math.hypot(end_c[0] - c_pts[-1][0], end_c[1] - c_pts[-1][1]) > 1e-4:
+                    c_pts.append(end_c)
+                p_mid = _offset_polyline(c_pts, -0.5 * off_n)
+                n_mid = _offset_polyline(c_pts, +0.5 * off_n)
+                p_pts = _dedup_pts([(pax, pay)] + p_mid + [(pbx, pby)])
+                n_pts = _dedup_pts([tr['na']] + n_mid + [tr['nb']])
+                p_segs = [(li, a[0], a[1], b[0], b[1], wp) for a, b in zip(p_pts, p_pts[1:])]
+                n_segs = [(li, a[0], a[1], b[0], b[1], wn) for a, b in zip(n_pts, n_pts[1:])]
+                if len(p_segs) < 4 or len(n_segs) < 4:
+                    continue
+                if (_candidate_legal(router, p_net, li, p_segs, other_p, wp,
+                                     partner_segs=n_segs, partner_gap=pair_gap - 0.015, skip_ends=True)
+                        and _candidate_legal(router, n_net, li, n_segs, other_n, wn,
+                                             partner_segs=p_segs, partner_gap=pair_gap - 0.015, skip_ends=True)):
+                    new_p = list(segs_p[:tr['ip']]) + p_segs + list(segs_p[tr['ip'] + 1:])
+                    new_n = list(segs_n[:tr['in_']]) + n_segs + list(segs_n[tr['in_'] + 1:])
+                    router.extra_segs[p_net] = new_p
+                    router.extra_segs[n_net] = new_n
+                    router.stamp(p_net, +1)
+                    router.stamp(n_net, +1)
+                    router.stamp(n_net, -1)
+                    c_p = bool(router.conflicts_near(p_net))
+                    router.stamp(n_net, +1)
+                    router.stamp(p_net, -1)
+                    c_n = bool(router.conflicts_near(n_net))
+                    router.stamp(p_net, +1)
+                    if c_p or c_n or not router.pour_ok():
+                        router.stamp(p_net, -1)
+                        router.stamp(n_net, -1)
+                        router.extra_segs[p_net] = segs_p
+                        router.extra_segs[n_net] = segs_n
+                        router.stamp(p_net, +1)
+                        router.stamp(n_net, +1)
+                        router.stamp(p_net, -1)
+                        router.stamp(n_net, -1)
+                        continue
+                    converted += 1
+                    changed = True
+                    break
+            if changed:
+                break
+        if not changed:
+            router.stamp(p_net, +1)
+            router.stamp(n_net, +1)
+            break
+    return converted
 
 
 def route_all_diff_pairs(router):

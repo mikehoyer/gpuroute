@@ -328,7 +328,8 @@ def _greedy_pack_segment(router, net, li, x1, y1, x2, y2, w, L_seg, m_end, ux, u
 
 
 def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.0,
-                     partner_segs=None, partner_gap=0.0, prefer_ends=False, partner_net=None):
+                     partner_segs=None, partner_gap=0.0, prefer_ends=False, partner_net=None,
+                     bay_anchor=None):
     """Add up to `delta_needed` mm to `net` using 45-degree serpentine meanders. Returns actual mm added."""
     if delta_needed <= 1e-3:
         return 0.0
@@ -407,7 +408,17 @@ def _tune_single_net(router, net, delta_needed, meander_gap_mult=3.0, max_amp=3.
             if span_used > usable + 1e-9:
                 continue
             slack = max(0.0, usable - span_used)
-            fracs = (0.5,) if slack < 0.25 else anchor_fracs
+            if bay_anchor is not None and slack >= 0.05:
+                bux, buy, bay_s = bay_anchor
+                dot_b = ux * bux + uy * buy
+                if abs(dot_b) > 0.90:
+                    s_bay_center = (bay_s - (x1 * bux + y1 * buy)) / dot_b
+                    f_bay = max(0.0, min(1.0, (s_bay_center - 0.5 * span_used - m_end) / max(slack, 1e-6)))
+                    fracs = (f_bay, max(0.0, f_bay - 0.12), min(1.0, f_bay + 0.12), 0.5, 0.15, 0.85)
+                else:
+                    fracs = (0.5,) if slack < 0.25 else anchor_fracs
+            else:
+                fracs = (0.5,) if slack < 0.25 else anchor_fracs
             amp_exact = _amp_for_delta(rem / nb, c_max, w_bump)
             amp_cap = min(max_amp, max(min_amp, amp_exact))
             amps_to_try = _amp_ladder(amp_cap, min_amp)
@@ -573,7 +584,7 @@ def _find_coupled_trunks(segs_p, segs_n, max_off=0.55, min_len=2.0):
     return trunks
 
 
-def tune_coupled_pair(router, p_net, n_net, delta_needed_mm, max_amp=1.8, max_rounds=6):
+def tune_coupled_pair(router, p_net, n_net, delta_needed_mm, max_amp=1.8, max_rounds=6, bay_anchor=None):
     """Add symmetric, tightly coupled 45-degree differential trombones to `(p_net, n_net)`.
 
     Both legs bend in lockstep via exact miter-offset (`_offset_polyline`) so edge-to-edge pair gap is
@@ -635,7 +646,17 @@ def tune_coupled_pair(router, p_net, n_net, delta_needed_mm, max_amp=1.8, max_ro
                 if span > usable + 1e-6:
                     continue
                 slack = max(0.0, usable - span)
-                fracs = (0.5,) if slack < 0.30 else (0.5, 0.2, 0.8, 0.0, 1.0)
+                if bay_anchor is not None and slack >= 0.05:
+                    bux, buy, bay_s = bay_anchor
+                    dot_b = upx * bux + upy * buy
+                    if abs(dot_b) > 0.90:
+                        s_bay_center = (bay_s - (cx0 * bux + cy0 * buy)) / dot_b
+                        f_bay = max(0.0, min(1.0, (s_bay_center - 0.5 * span - s0_lim) / max(slack, 1e-6)))
+                        fracs = (f_bay, max(0.0, f_bay - 0.12), min(1.0, f_bay + 0.12), 0.5, 0.2, 0.8)
+                    else:
+                        fracs = (0.5,) if slack < 0.30 else (0.5, 0.2, 0.8, 0.0, 1.0)
+                else:
+                    fracs = (0.5,) if slack < 0.30 else (0.5, 0.2, 0.8, 0.0, 1.0)
                 amp_est = min(max_amp, max(0.28, _amp_for_delta(rem / nb, c_max, w_bump)))
                 amps = _amp_ladder(amp_est, max(0.24, h + 0.14))
                 pats = ('alt+', 'alt-', '+', '-') if nb >= 2 else ('+', '-')
@@ -826,7 +847,7 @@ def tune_diff_pair_skew(router, dp):
 
 
 def _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5,
-                         partner_segs=None, partner_gap=0.0, partner_net=None):
+                         partner_segs=None, partner_gap=0.0, partner_net=None, bay_anchor=None):
     """Tune `net` toward `target`, falling back to tighter legal meander pitch when tight lanes need it."""
     tot = 0.0
     mults = [gap_mult]
@@ -838,7 +859,8 @@ def _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5,
         if need <= max_skew * 0.4:
             break
         added = _tune_single_net(router, net, need, meander_gap_mult=gm, max_amp=max_amp,
-                                 partner_segs=partner_segs, partner_gap=partner_gap, partner_net=partner_net)
+                                 partner_segs=partner_segs, partner_gap=partner_gap,
+                                 partner_net=partner_net, bay_anchor=bay_anchor)
         tot += added
         if target - net_total_length(router, net) <= max_skew * 0.6:
             break
@@ -1026,6 +1048,38 @@ def tune_length_group(router, lg):
     gap_mult = float(lg.get('meander_gap_mult', 3.0))
     max_amp = float(lg.get('max_amp_mm', 5.5))
 
+    # Optional bank-aligned trombone bay: compute shared longitudinal anchor `(bux, buy, bay_s)`
+    # across the dominant parallel trunks of all nets in the group so waves align coherently across lanes.
+    bay_anchor = None
+    if lg.get('align_bank', False):
+        dom_trunks = []
+        for n in net_ids:
+            segs_n, _ = router.net_geometry_hdi(n)
+            if not segs_n:
+                continue
+            s_max = max(segs_n, key=lambda s: math.hypot(s[3] - s[1], s[4] - s[2]))
+            L = math.hypot(s_max[3] - s_max[1], s_max[4] - s_max[2])
+            if L >= 2.0:
+                ux, uy = (s_max[3] - s_max[1]) / L, (s_max[4] - s_max[2]) / L
+                dom_trunks.append((L, ux, uy, s_max[1], s_max[2], s_max[3], s_max[4]))
+        if len(dom_trunks) >= 2:
+            # Canonicalize bus direction from longest trunk
+            dom_trunks.sort(key=lambda x: -x[0])
+            _, bux, buy, *_ = dom_trunks[0]
+            lo_s, hi_s = -1e9, 1e9
+            for _, ux, uy, x1, y1, x2, y2 in dom_trunks:
+                if abs(ux * bux + uy * buy) < 0.90:
+                    continue
+                p1 = x1 * bux + y1 * buy
+                p2 = x2 * bux + y2 * buy
+                lo_s = max(lo_s, min(p1, p2))
+                hi_s = min(hi_s, max(p1, p2))
+            if hi_s - lo_s >= 2.0:
+                bay_s = 0.5 * (lo_s + hi_s)
+                if lg.get('bay_center_mm') is not None:
+                    bay_s = float(lg['bay_center_mm'])
+                bay_anchor = (bux, buy, bay_s)
+
     tuned_set = set()
     # Pass 0: Tune complete differential pairs in lockstep via coupled trombones (never splits P/N!)
     for p_id, n_id in sorted(group_pairs, key=lambda pr: 0.5 * (vals0[pr[0]] + vals0[pr[1]])):
@@ -1034,7 +1088,7 @@ def tune_length_group(router, lg):
         if rem <= max_skew * 0.4:
             continue
         rem_mm = (rem / _dominant_layer_ps(router, p_id, l_ps)) if delay_mode else rem
-        added = tune_coupled_pair(router, p_id, n_id, rem_mm, max_amp=min(max_amp, 2.2))
+        added = tune_coupled_pair(router, p_id, n_id, rem_mm, max_amp=min(max_amp, 2.2), bay_anchor=bay_anchor)
         if added > 1e-3:
             tuned_set.add(p_id)
             tuned_set.add(n_id)
@@ -1053,10 +1107,12 @@ def tune_length_group(router, lg):
             v_ps = _dominant_layer_ps(router, n, l_ps)
             tgt_mm = net_total_length(router, n) + rem / v_ps
             added = _tune_with_fallbacks(router, n, tgt_mm, max_skew / v_ps, gap_mult, max_amp=max_amp,
-                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
+                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id,
+                                         bay_anchor=bay_anchor)
         else:
             added = _tune_with_fallbacks(router, n, target, max_skew, gap_mult, max_amp=max_amp,
-                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id)
+                                         partner_segs=p_segs, partner_gap=p_gap, partner_net=p_id,
+                                         bay_anchor=bay_anchor)
         if added > 1e-3:
             tuned_set.add(n)
 

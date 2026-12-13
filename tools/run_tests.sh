@@ -36,6 +36,7 @@ run dsn_ses python3 tests/test_dsn_ses.py
 run via_reduction_and_arcs python3 tests/test_via_reduction_and_arcs.py
 run curved_diffpairs python3 tests/test_curved_diffpairs.py
 run antipad_and_gssg python3 tests/test_antipad_and_gssg.py
+run weave_and_bank_tuning python3 tests/test_weave_and_bank_tuning.py
 run placer_arrays_and_octi python3 tests/test_placer_arrays_and_octi.py
 run kicad_parsers python3 tests/test_kicad_parsers.py
 run pcb_regressions python3 tests/test_pcb_regressions.py
