@@ -463,24 +463,37 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
             sections=sections,
         ))
 
-    # 6. Insertion loss at Nyquist across longest high-speed net
+    # 6. Insertion loss at Nyquist across worst-case high-speed nets (respecting per-net f_nyquist_ghz if declared)
     loss_checks = []
+    phys_nets = (problem_d.get('physics') or {}).get('nets') or {}
     if hs_nets:
-        longest_nm = max(hs_nets, key=_net_len_mm)
-        L_max = _net_len_mm(longest_nm)
-        if L_max > 0.0 and tracks_by_net[longest_nm]:
-            dom = max(tracks_by_net[longest_nm], key=lambda s: math.hypot(s[2] - s[0], s[3] - s[1]))
-            z_nom = 42.5 if longest_nm in diff_net_set else 50.0
-            ldb = estimate_insertion_loss_db(L_max, f_nyquist_ghz, z_nom, dom[4],
-                                             er=st['er'], tan_d=st['tan_d'])
-            ok_l = ldb <= loss_budget_db
-            loss_checks.append(dict(
-                net=longest_nm, length_mm=round(L_max, 2), width_mm=round(dom[4], 4),
-                f_nyquist_ghz=f_nyquist_ghz, loss_db=round(ldb, 2),
-                budget_db=loss_budget_db, ok=ok_l,
-            ))
-            if not ok_l:
-                failures.append(f"Insertion loss {longest_nm} ({L_max:.1f} mm @ {f_nyquist_ghz} GHz): {ldb:.2f} dB > {loss_budget_db:.2f} dB")
+        def _net_f_nyq(nm):
+            pn = phys_nets.get(nm) or {}
+            return float(pn.get('f_nyquist_ghz', f_nyquist_ghz))
+
+        def _net_loss_entry(nm):
+            L_mm = _net_len_mm(nm)
+            if L_mm <= 0.0 or not tracks_by_net[nm]:
+                return None
+            dom = max(tracks_by_net[nm], key=lambda s: s[7])
+            z_nom = 42.5 if nm in diff_net_set else 50.0
+            fn = _net_f_nyq(nm)
+            ldb = estimate_insertion_loss_db(L_mm, fn, z_nom, dom[4], er=st['er'], tan_d=st['tan_d'])
+            return dict(
+                net=nm, length_mm=round(L_mm, 2), width_mm=round(dom[4], 4),
+                f_nyquist_ghz=round(fn, 2), loss_db=round(ldb, 2),
+                budget_db=loss_budget_db, ok=(ldb <= loss_budget_db),
+            )
+
+        entries = [e for e in (_net_loss_entry(nm) for nm in sorted(hs_nets)) if e is not None]
+        if entries:
+            worst = max(entries, key=lambda e: e['loss_db'])
+            loss_checks.append(worst)
+            if not worst['ok']:
+                failures.append(
+                    f"Insertion loss {worst['net']} ({worst['length_mm']:.1f} mm @ {worst['f_nyquist_ghz']} GHz): "
+                    f"{worst['loss_db']:.2f} dB > {loss_budget_db:.2f} dB"
+                )
 
     return dict(
         ok=(len(failures) == 0),
