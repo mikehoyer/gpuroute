@@ -2032,9 +2032,11 @@ def fillet_solution(router, sol, fillet_mm):
     return filleted
 
 
-def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25, steps=2, min_cl_mm=0.10):
+def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25, steps=2,
+                          min_cl_mm=0.10, include_vias=False):
     """Add symmetric stepped-width tapered neckdowns where narrow traces (`w <= max_narrow_mm`) enter
-    wider SMT pads (`min_dim >= 1.8 * w`) or vias (`diameter >= 2.2 * w`).
+    wider SMT pads (`min_dim >= 1.8 * w`), or optionally vias when `include_vias=True` (disabled by
+    default so fine-pitch microvias stay smooth via native teardrops without impedance steps).
 
     Checks clearance against all nearby non-same-net segments so tapers never introduce DRC violations.
     Mutates `sol['tracks']` in place and returns the number of tapered transitions added.
@@ -2043,7 +2045,7 @@ def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25
     if not tracks:
         return 0
     id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
-    # Collect wide pad/via landing points per (net_name, layer) -> target wider entry width
+    # Collect wide pad (and optional via) landing points per (net_name, layer) -> target wider entry width
     targets = defaultdict(list)
     for p in problem_d.get('pads', ()):
         nm = id2nm.get(p.get('net', 0), '')
@@ -2060,15 +2062,16 @@ def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25
             dim = 0.30
         for L in p.get('layers', ()):
             targets[(nm, L)].append((float(p['pos'][0]), float(p['pos'][1]), dim))
-    for src in (problem_d.get('vias', ()), sol.get('vias', ())):
-        for v in src:
-            nm = v.get('net_name') or id2nm.get(v.get('net'), '')
-            if not nm:
-                continue
-            sp = v.get('span') or ['F.Cu', 'B.Cu']
-            vd = float(v.get('diameter', 0.25))
-            for L in (sp[0], sp[-1]):
-                targets[(nm, L)].append((float(v['pos'][0]), float(v['pos'][1]), vd))
+    if include_vias:
+        for src in (problem_d.get('vias', ()), sol.get('vias', ())):
+            for v in src:
+                nm = v.get('net_name') or id2nm.get(v.get('net'), '')
+                if not nm:
+                    continue
+                sp = v.get('span') or ['F.Cu', 'B.Cu']
+                vd = float(v.get('diameter', 0.25))
+                for L in (sp[0], sp[-1]):
+                    targets[(nm, L)].append((float(v['pos'][0]), float(v['pos'][1]), vd))
 
     # Index tracks per layer for quick neighbor clearance check
     by_layer = defaultdict(list)
@@ -2161,4 +2164,114 @@ def add_tapered_neckdowns(problem_d, sol, max_narrow_mm=0.085, taper_len_mm=0.25
             new_tracks.append(t)
     sol['tracks'] = new_tracks
     return added
+
+
+def fillet_single_tracks_standalone(sol, fillet_mm=0.25, pinned=None, check_fn=None, nets=None):
+    """Replace remaining unfilleted non-pinned bends (such as single-leg outward phase-matching
+    bumps or asymmetric 45-degree corners) on `nets` with smooth tangent `PCB_ARC` curves.
+
+    Optional `check_fn(net_name, layer, arc_pts, width, ign_idxs) -> bool` validates exact
+    clearance before committing each arc. Mutates `sol['tracks']` in place and returns count added.
+    """
+    if fillet_mm <= 0.0 or not sol.get('tracks'):
+        return 0
+    pinned = pinned or defaultdict(set)
+    net_set = set(nets) if nets is not None else None
+    tracks = [dict(t) for t in sol['tracks']]
+
+    def _pt_key(p):
+        return (round(float(p[0]), 4), round(float(p[1]), 4))
+
+    # Build vertex adjacency per (net_name, layer) for straight segments only
+    by_nl = defaultdict(list)
+    for idx, t in enumerate(tracks):
+        if t.get('arc'):
+            continue
+        if net_set is not None and t['net_name'] not in net_set:
+            continue
+        by_nl[(t['net_name'], t['layer'])].append(idx)
+
+    added_arcs = []
+    dead = set()
+    for (nm, layer), idxs in by_nl.items():
+        pin_set = pinned.get((nm, layer), set())
+        adj = defaultdict(list)
+        for ti in idxs:
+            t = tracks[ti]
+            adj[_pt_key(t['a'])].append((ti, 0))
+            adj[_pt_key(t['b'])].append((ti, 1))
+        for vk, inc in sorted(adj.items()):
+            if len(inc) != 2 or vk in pin_set:
+                continue
+            (ti1, e1), (ti2, e2) = inc
+            if ti1 in dead or ti2 in dead or ti1 == ti2:
+                continue
+            t1, t2 = tracks[ti1], tracks[ti2]
+            if abs(float(t1['width']) - float(t2['width'])) > 1e-4:
+                continue
+            v = t1['a'] if e1 == 0 else t1['b']
+            o1 = t1['b'] if e1 == 0 else t1['a']
+            o2 = t2['b'] if e2 == 0 else t2['a']
+            d1x, d1y = o1[0] - v[0], o1[1] - v[1]
+            d2x, d2y = o2[0] - v[0], o2[1] - v[1]
+            L1, L2 = math.hypot(d1x, d1y), math.hypot(d2x, d2y)
+            if L1 < 0.08 or L2 < 0.08:
+                continue
+            u1x, u1y = d1x / L1, d1y / L1
+            u2x, u2y = d2x / L2, d2y / L2
+            cos_a = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+            if cos_a < -0.995 or cos_a > 0.985:
+                continue  # collinear or hairpin
+            ang = math.acos(cos_a)  # interior angle between legs (0..pi)
+            tan_h = math.tan(0.5 * ang)
+            if tan_h < 1e-4:
+                continue
+            # Trim distance t_dist = r / tan(ang/2), capped at 42% of shorter leg so neighbor bends stay clean
+            t_max = min(0.42 * L1, 0.42 * L2)
+            r_try = min(fillet_mm, t_max * tan_h)
+            if r_try < 0.05:
+                continue
+            t_dist = r_try / tan_h
+            T1 = [round(v[0] + t_dist * u1x, 6), round(v[1] + t_dist * u1y, 6)]
+            T2 = [round(v[0] + t_dist * u2x, 6), round(v[1] + t_dist * u2y, 6)]
+            # Circle center along interior angle bisector
+            bx, by = u1x + u2x, u1y + u2y
+            bL = math.hypot(bx, by)
+            if bL < 1e-6:
+                continue
+            bx /= bL; by /= bL
+            sin_h = math.sin(0.5 * ang)
+            dc = r_try / sin_h
+            cx, cy = v[0] + dc * bx, v[1] + dc * by
+            # Arc midpoint faces TOWARD vertex v (convex inside the corner!)
+            M = [round(cx - r_try * bx, 6), round(cy - r_try * by, 6)]
+            if check_fn is not None:
+                a1 = math.atan2(T1[1] - cy, T1[0] - cx)
+                am = math.atan2(M[1] - cy, M[0] - cx)
+                a2 = math.atan2(T2[1] - cy, T2[0] - cx)
+                ccw = (a2 - a1) % (2.0 * math.pi)
+                sw = ccw if ((am - a1) % (2.0 * math.pi)) < ccw else -(2.0 * math.pi - ccw)
+                arc_pts = [(cx + r_try * math.cos(a1 + sw * k / 8),
+                            cy + r_try * math.sin(a1 + sw * k / 8)) for k in range(9)]
+                if not check_fn(nm, layer, arc_pts, float(t1['width']), {ti1, ti2}):
+                    continue
+            # Commit trimmed straight legs + new smooth arc
+            if e1 == 0:
+                t1['a'] = T1
+            else:
+                t1['b'] = T1
+            if e2 == 0:
+                t2['a'] = T2
+            else:
+                t2['b'] = T2
+            added_arcs.append(dict(
+                net_name=nm, layer=layer, a=T1, mid=M, b=T2,
+                width=t1['width'], arc=True,
+            ))
+
+    if added_arcs:
+        kept = [t for i, t in enumerate(tracks) if i not in dead and
+                (t.get('arc') or math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-4)]
+        sol['tracks'] = kept + added_arcs
+    return len(added_arcs)
 
