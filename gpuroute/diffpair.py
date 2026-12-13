@@ -185,9 +185,44 @@ def _max_turn_deg(pts):
     return worst
 
 
+def _elongated_pad_exit_penalty(router, net_id, pt, nxt_pt):
+    """Return 1 if a track leaving `pt -> nxt_pt` exits an elongated SMD pad via its long side wall
+    (creating an unmanufacturable acid-trap sliver), or 0 if it exits cleanly along the pad's long axis."""
+    dx, dy = nxt_pt[0] - pt[0], nxt_pt[1] - pt[1]
+    L = math.hypot(dx, dy)
+    if L < 1e-6:
+        return 0
+    ux, uy = abs(dx) / L, abs(dy) / L
+    for p in router.m.prob.d.get('pads', ()):
+        if p.get('net') != net_id or p.get('kind', p.get('type', 'smd')) != 'smd':
+            continue
+        if math.hypot(float(p['pos'][0]) - pt[0], float(p['pos'][1]) - pt[1]) > 0.08:
+            continue
+        sh = p.get('shape') or {}
+        if isinstance(sh, dict) and 'pts' in sh and sh['pts']:
+            xs = [float(q[0]) for q in sh['pts']]; ys = [float(q[1]) for q in sh['pts']]
+            r = float(sh.get('r', 0.0))
+            pw, ph = max(xs) - min(xs) + 2.0 * r, max(ys) - min(ys) + 2.0 * r
+        elif isinstance(sh, dict) and 'w' in sh:
+            pw, ph = float(sh['w']), float(sh.get('h', sh['w']))
+        else:
+            continue
+        if max(pw, ph) < 1.5 * min(pw, ph):
+            continue
+        # Horizontal elongated pad must exit horizontally (past right/left end face); vertical must exit vertically
+        if pw > ph:
+            if ux < 0.95 or L < 0.5 * pw + 0.08:
+                return 1
+        else:
+            if uy < 0.95 or L < 0.5 * ph + 0.08:
+                return 1
+    return 0
+
+
 def _best_stub_pair(router, p_net, n_net, li, a_p, b_p, a_n, b_n, w, gap,
                     next_p=None, next_n=None, prev_p=None, prev_n=None, check_legal=True):
-    """Choose the octilinear stub pair `(st_p, st_n)` minimizing worst turn angle into/out of coupled trunk."""
+    """Choose the octilinear stub pair `(st_p, st_n)` avoiding elongated-pad side-wall acid traps
+    and minimizing worst turn angle into/out of coupled trunk."""
     vp_list = _octi_stub_variants(a_p, b_p)
     vn_list = _octi_stub_variants(a_n, b_n)
     best = None
@@ -198,6 +233,13 @@ def _best_stub_pair(router, p_net, n_net, li, a_p, b_p, a_n, b_n, w, gap,
             ch_p = (list(prev_p) if prev_p else []) + list(st_p) + (list(next_p) if next_p else [])
             ch_n = (list(prev_n) if prev_n else []) + list(st_n) + (list(next_n) if next_n else [])
             ang = max(_max_turn_deg(ch_p), _max_turn_deg(ch_n))
+            # Strongly reject side-wall acid-trap exits on elongated connector/QFN/finger pads
+            acid_pen = (
+                _elongated_pad_exit_penalty(router, p_net, st_p[0], st_p[1])
+                + _elongated_pad_exit_penalty(router, n_net, st_n[0], st_n[1])
+                + _elongated_pad_exit_penalty(router, p_net, st_p[-1], st_p[-2])
+                + _elongated_pad_exit_penalty(router, n_net, st_n[-1], st_n[-2])
+            )
             # Also prefer balanced stub lengths and tighter coupling (smaller midpoint P-N separation
             # keeps legs tightly coupled longer and avoids flaring across adjacent connector pins).
             lp = sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(st_p, st_p[1:]))
@@ -205,7 +247,7 @@ def _best_stub_pair(router, p_net, n_net, li, a_p, b_p, a_n, b_n, w, gap,
             mp = st_p[1] if len(st_p) == 3 else (0.5 * (a_p[0] + b_p[0]), 0.5 * (a_p[1] + b_p[1]))
             mn = st_n[1] if len(st_n) == 3 else (0.5 * (a_n[0] + b_n[0]), 0.5 * (a_n[1] + b_n[1]))
             mid_sep = math.hypot(mp[0] - mn[0], mp[1] - mn[1])
-            key = (round(ang, 2), round(mid_sep, 4), round(abs(lp - ln), 4))
+            key = (acid_pen, round(ang, 2), round(mid_sep, 4), round(abs(lp - ln), 4))
             if best is None or key < best[0]:
                 best = (key, st_p, st_n)
     if best is None:
