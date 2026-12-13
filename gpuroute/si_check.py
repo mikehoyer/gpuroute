@@ -48,6 +48,27 @@ def _seg_seg_dist(ax, ay, bx, by, cx, cy, dx, dy):
     )
 
 
+def _arc_length_mm(a, mid, b):
+    """Exact circular arc length (mm) from start `a`, midpoint `mid`, and end `b`."""
+    ax, ay = float(a[0]), float(a[1])
+    mx, my = float(mid[0]), float(mid[1])
+    bx, by = float(b[0]), float(b[1])
+    d = 2.0 * (ax * (my - by) + mx * (by - ay) + bx * (ay - my))
+    if abs(d) < 1e-9:
+        return math.hypot(mx - ax, my - ay) + math.hypot(bx - mx, by - my)
+    a2, m2, b2 = ax * ax + ay * ay, mx * mx + my * my, bx * bx + by * by
+    cx = (a2 * (my - by) + m2 * (by - ay) + b2 * (ay - my)) / d
+    cy = (a2 * (bx - mx) + m2 * (ax - bx) + b2 * (mx - ax)) / d
+    r = math.hypot(ax - cx, ay - cy)
+    a1 = math.atan2(ay - cy, ax - cx)
+    am = math.atan2(my - cy, mx - cx)
+    a2_ = math.atan2(by - cy, bx - cx)
+    sw = (a2_ - a1) % (2.0 * math.pi)
+    if not (((am - a1) % (2.0 * math.pi)) < sw):
+        sw = 2.0 * math.pi - sw
+    return r * sw
+
+
 def estimate_insertion_loss_db(length_mm, f_ghz, z0_ohm, width_mm, er=3.4, tan_d=0.002, k_rough=1.30):
     """Estimate total transmission-line insertion loss (dB) at `f_ghz` (conductor + dielectric)."""
     if length_mm <= 0.0 or f_ghz <= 0.0 or z0_ohm <= 0.0 or width_mm <= 0.0:
@@ -110,17 +131,18 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
     vias_by_net = defaultdict(list)
     gnd_vias = []
 
-    def _add_track(nm, layer, a, b, width):
-        seg = (float(a[0]), float(a[1]), float(b[0]), float(b[1]), float(width), layer, nm)
+    def _add_track(nm, layer, a, b, width, arc=False, mid=None):
+        L = _arc_length_mm(a, mid, b) if (arc and mid is not None) else math.hypot(float(b[0]) - float(a[0]), float(b[1]) - float(a[1]))
+        seg = (float(a[0]), float(a[1]), float(b[0]), float(b[1]), float(width), layer, nm, L)
         tracks_by_net[nm].append(seg)
         tracks_by_layer[layer].append(seg)
 
     for t in problem_d.get('tracks', ()):
         nm = t.get('net_name') or id2nm.get(t.get('net'), '')
-        _add_track(nm, t['layer'], t['a'], t['b'], t['width'])
+        _add_track(nm, t['layer'], t['a'], t['b'], t['width'], arc=bool(t.get('arc')), mid=t.get('mid'))
     for t in solution_d.get('tracks', ()):
         nm = t.get('net_name') or id2nm.get(t.get('net'), '')
-        _add_track(nm, t['layer'], t['a'], t['b'], t['width'])
+        _add_track(nm, t['layer'], t['a'], t['b'], t['width'], arc=bool(t.get('arc')), mid=t.get('mid'))
 
     def _span_of(v):
         sp = v.get('span') or v.get('layers')
@@ -165,12 +187,12 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
     t_sl = fs.prop_delay_ps_per_mm(st['er'])
 
     def _net_len_mm(nm):
-        return sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1, x2, y2, _, _, _) in tracks_by_net[nm])
+        return sum(s[7] for s in tracks_by_net[nm])
 
     def _net_delay_ps(nm):
         tot = 0.0
-        for (x1, y1, x2, y2, _, ln, _) in tracks_by_net[nm]:
-            L = math.hypot(x2 - x1, y2 - y1)
+        for s in tracks_by_net[nm]:
+            L, ln = s[7], s[5]
             if ln in outer_layers:
                 tot += L * (t_ms_dp if nm in diff_net_set else t_ms_se)
             else:
@@ -289,8 +311,8 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
     ret_dists = []
     for nm in sorted(hs_nets):
         for (vx, vy, tl, bl, _) in vias_by_net[nm]:
-            conn = {ln for (x1, y1, x2, y2, _, ln, _) in tracks_by_net[nm]
-                    if _pt_seg_dist(vx, vy, x1, y1, x2, y2) < 0.05}
+            conn = {s[5] for s in tracks_by_net[nm]
+                    if _pt_seg_dist(vx, vy, s[0], s[1], s[2], s[3]) < 0.05}
             if tl == lnames[0]:
                 conn.add(lnames[0])
             if bl == lnames[-1]:

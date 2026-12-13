@@ -1448,11 +1448,411 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
 
 
 # ---------------------------------------------------------------------------------------------- arc corner fillets
+def _arc_geometry(P, u1x, u1y, u2x, u2y, interior, r_eff):
+    """Return (T1, M_pt, T2, cx, cy, sweep, a1) for a circular fillet of radius `r_eff` at corner `P`."""
+    turn = math.pi - interior
+    tan_half = math.tan(turn * 0.5)
+    pb = r_eff * tan_half
+    T1 = [round(P[0] + pb * u1x, 6), round(P[1] + pb * u1y, 6)]
+    T2 = [round(P[0] + pb * u2x, 6), round(P[1] + pb * u2y, 6)]
+    bx, by = u1x + u2x, u1y + u2y
+    bl = math.hypot(bx, by)
+    if bl < 1e-9:
+        return None
+    bx, by = bx / bl, by / bl
+    dist_pc = r_eff / math.sin(interior * 0.5)
+    cx, cy = P[0] + dist_pc * bx, P[1] + dist_pc * by
+    M_pt = [round(cx - r_eff * bx, 6), round(cy - r_eff * by, 6)]
+    a1 = math.atan2(T1[1] - cy, T1[0] - cx)
+    a2 = math.atan2(T2[1] - cy, T2[0] - cx)
+    am = math.atan2(M_pt[1] - cy, M_pt[0] - cx)
+    sweep = (a2 - a1) % (2.0 * math.pi)
+    if not (((am - a1) % (2.0 * math.pi)) < sweep):
+        sweep -= 2.0 * math.pi
+    return T1, M_pt, T2, cx, cy, sweep, a1
+
+
+def _sample_arc(cx, cy, r_eff, a1, sweep, step_mm=0.04):
+    nseg = max(4, int(math.ceil(abs(sweep) * r_eff / max(step_mm, 0.015))))
+    return [[cx + r_eff * math.cos(a1 + sweep * k / nseg),
+             cy + r_eff * math.sin(a1 + sweep * k / nseg)] for k in range(nseg + 1)]
+
+
+def fillet_diff_pairs_standalone(sol, diff_pairs, fillet_mm, pinned=None, check_fn=None):
+    """Replace matched parallel bends on differential pairs in `sol['tracks']` with concentric tangent arcs.
+
+    For every paired corner `(P_in, P_out)` of pitch `S` along a differential pair, chooses concentric radii
+    `R_out = R_in + S` sharing the exact same circle center `C` so edge-to-edge pair spacing stays constant
+    through every curve. Mutates `sol['tracks']` in place and returns `(pairs_filleted, handled_vertices)`
+    where `handled_vertices` is a set of `(net_name, layer, (x, y))` keys already converted to arcs.
+
+    Optional `check_fn(p_name, n_name, layer, p_pts, n_pts, wp, wn, idxs_ignored) -> bool` validates
+    exact obstacle clearance before committing each concentric pair of arcs.
+    """
+    if fillet_mm <= 0.0 or not sol.get('tracks') or not diff_pairs:
+        return 0, set()
+    pinned = pinned or defaultdict(set)
+    tracks = [dict(t) for t in sol['tracks']]
+    groups = defaultdict(list)
+    for idx, t in enumerate(tracks):
+        if not t.get('arc'):
+            groups[(t['net_name'], t['layer'])].append(idx)
+
+    # Precompute original segment lengths so adjacent corners on a short segment never overlap
+    orig_len = {i: math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1])
+                for i, t in enumerate(tracks) if not t.get('arc')}
+
+    def _build_corners(nname, layer):
+        idxs = groups.get((nname, layer), ())
+        if len(idxs) < 2:
+            return []
+        pin_set = pinned.get((nname, layer), set())
+        adj = defaultdict(list)
+        for ti in idxs:
+            t = tracks[ti]
+            adj[(round(t['a'][0], 6), round(t['a'][1], 6))].append((ti, 0))
+            adj[(round(t['b'][0], 6), round(t['b'][1], 6))].append((ti, 1))
+        corners = []
+        for pt in sorted(adj):
+            if pt in pin_set or len(adj[pt]) != 2:
+                continue
+            (ti1, end1), (ti2, end2) = adj[pt]
+            if ti1 == ti2:
+                continue
+            t1, t2 = tracks[ti1], tracks[ti2]
+            if abs(t1['width'] - t2['width']) > 1e-6:
+                continue
+            A = t1['b'] if end1 == 0 else t1['a']
+            B = t2['b'] if end2 == 0 else t2['a']
+            v1x, v1y = A[0] - pt[0], A[1] - pt[1]
+            v2x, v2y = B[0] - pt[0], B[1] - pt[1]
+            L1, L2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+            if L1 < 0.05 or L2 < 0.05:
+                continue
+            u1x, u1y = v1x / L1, v1y / L1
+            u2x, u2y = v2x / L2, v2y / L2
+            dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+            interior = math.acos(dot)
+            turn = math.pi - interior
+            if turn < math.radians(15.0) or turn > math.radians(165.0):
+                continue
+            bx, by = u1x + u2x, u1y + u2y
+            bl = math.hypot(bx, by)
+            if bl < 1e-9:
+                continue
+            corners.append(dict(
+                pt=pt, ti1=ti1, end1=end1, ti2=ti2, end2=end2,
+                u1=(u1x, u1y), u2=(u2x, u2y), b=(bx / bl, by / bl),
+                interior=interior, turn=turn, w=t1['width'],
+            ))
+        return corners
+
+    def _find_beveled_90_corners(nname, layer, max_bevel=0.42):
+        """Find short 45-deg bevel segments (`L <= max_bevel`) bridging two orthogonal segments (~90 deg turn).
+
+        Returns virtual sharp 90-deg intersection vertices `(V, ti1, end1, ti2, end2, tb, ...)` so a chamfered
+        trombone bend can be replaced cleanly by a single smooth 90-deg circular arc!
+        """
+        idxs = groups.get((nname, layer), ())
+        if len(idxs) < 3:
+            return []
+        pin_set = pinned.get((nname, layer), set())
+        adj = defaultdict(list)
+        for ti in idxs:
+            t = tracks[ti]
+            adj[(round(t['a'][0], 6), round(t['a'][1], 6))].append((ti, 0))
+            adj[(round(t['b'][0], 6), round(t['b'][1], 6))].append((ti, 1))
+        out = []
+        for tb in idxs:
+            if orig_len.get(tb, 0.0) > max_bevel or orig_len.get(tb, 0.0) < 1e-4:
+                continue
+            t_b = tracks[tb]
+            ka = (round(t_b['a'][0], 6), round(t_b['a'][1], 6))
+            kb = (round(t_b['b'][0], 6), round(t_b['b'][1], 6))
+            if ka in pin_set or kb in pin_set or len(adj[ka]) != 2 or len(adj[kb]) != 2:
+                continue
+            nb_a = [x for x in adj[ka] if x[0] != tb]
+            nb_b = [x for x in adj[kb] if x[0] != tb]
+            if len(nb_a) != 1 or len(nb_b) != 1:
+                continue
+            (ti1, end1), (ti2, end2) = nb_a[0], nb_b[0]
+            if ti1 == ti2 or orig_len.get(ti1, 0.0) <= max_bevel * 0.6 or orig_len.get(ti2, 0.0) <= max_bevel * 0.6:
+                continue
+            t1, t2 = tracks[ti1], tracks[ti2]
+            if abs(t1['width'] - t2['width']) > 1e-6 or abs(t1['width'] - t_b['width']) > 1e-6:
+                continue
+            # Outgoing unit vectors AWAY from the corner along t1 and t2
+            A = t1['b'] if end1 == 0 else t1['a']
+            B = t2['b'] if end2 == 0 else t2['a']
+            L1 = math.hypot(A[0] - ka[0], A[1] - ka[1])
+            L2 = math.hypot(B[0] - kb[0], B[1] - kb[1])
+            if L1 < 0.08 or L2 < 0.08:
+                continue
+            u1x, u1y = (A[0] - ka[0]) / L1, (A[1] - ka[1]) / L1
+            u2x, u2y = (B[0] - kb[0]) / L2, (B[1] - kb[1]) / L2
+            # Check ~90 deg turn between t1 and t2 (|u1 . u2| < 0.05)
+            if abs(u1x * u2x + u1y * u2y) > 0.05:
+                continue
+            # Intersect line (ka - s1 * u1) with line (kb - s2 * u2): s1*(-u1) + s2*(u2) = kb - ka
+            det = (-u1x) * u2y - (-u1y) * u2x
+            if abs(det) < 0.5:
+                continue
+            dx, dy = kb[0] - ka[0], kb[1] - ka[1]
+            s1 = (dx * u2y - dy * u2x) / det
+            s2 = ((-u1x) * dy - (-u1y) * dx) / det
+            if s1 <= 0.0 or s2 <= 0.0 or s1 > max_bevel or s2 > max_bevel:
+                continue
+            vx, vy = round(ka[0] - s1 * u1x, 6), round(ka[1] - s1 * u1y, 6)
+            bx, by = u1x + u2x, u1y + u2y
+            bl = math.hypot(bx, by)
+            if bl < 1e-9:
+                continue
+            out.append(dict(
+                pt=(vx, vy), ka=ka, kb=kb, tb=tb, ti1=ti1, end1=end1, ti2=ti2, end2=end2,
+                s1=s1, s2=s2, u1=(u1x, u1y), u2=(u2x, u2y), b=(bx / bl, by / bl),
+                interior=0.5 * math.pi, turn=0.5 * math.pi, w=t1['width'],
+            ))
+        return out
+
+    new_arcs = []
+    handled = set()
+    removed_bevels = set()
+    pairs_filleted = 0
+
+    for dp in diff_pairs:
+        p_name, n_name = dp['p'], dp['n']
+        layers = sorted({L for (nm, L) in groups if nm == p_name}
+                        & {L for (nm, L) in groups if nm == n_name})
+        for layer in layers:
+            # Stage A: Merge paired 45-deg-beveled 90-deg bends (e.g. coupled trombones) into smooth 90-deg concentric arcs!
+            bp = _find_beveled_90_corners(p_name, layer)
+            bn = _find_beveled_90_corners(n_name, layer)
+            used_bn = set()
+            for a in bp:
+                if a['tb'] in removed_bevels:
+                    continue
+                best_m = None
+                for j, b in enumerate(bn):
+                    if j in used_bn or b['tb'] in removed_bevels:
+                        continue
+                    if a['b'][0] * b['b'][0] + a['b'][1] * b['b'][1] < 0.99:
+                        continue
+                    dx, dy = b['pt'][0] - a['pt'][0], b['pt'][1] - a['pt'][1]
+                    dist_ab = math.hypot(dx, dy)
+                    if dist_ab < 0.12 or dist_ab > 0.95:
+                        continue
+                    bx, by = a['b']
+                    proj = dx * bx + dy * by
+                    perp = abs(dx * (-by) + dy * bx)
+                    if perp > 0.025:
+                        continue
+                    pitch_s = abs(proj) * math.sin(0.25 * math.pi)
+                    if not (0.12 <= pitch_s <= 0.60):
+                        continue
+                    if best_m is None or dist_ab < best_m[0]:
+                        best_m = (dist_ab, j, b, proj, pitch_s)
+                if best_m is None:
+                    continue
+                _, j_n, b, proj, pitch_s = best_m
+                if proj > 0.0:
+                    c_out, c_in = a, b
+                    nm_out, nm_in = p_name, n_name
+                else:
+                    c_out, c_in = b, a
+                    nm_out, nm_in = n_name, p_name
+
+                def _avail_from_v(c_, ti, end_i, s_bev):
+                    t_ = tracks[ti]
+                    far = t_['b'] if end_i == 0 else t_['a']
+                    cur_l = math.hypot(far[0] - t_['a'][0] if end_i == 0 else far[0] - t_['b'][0],
+                                       far[1] - t_['a'][1] if end_i == 0 else far[1] - t_['b'][1])
+                    # Use <= 47% of full segment span from virtual corner V (both ends share the segment!)
+                    full_l = orig_len[ti] + s_bev
+                    return min(0.47 * full_l, cur_l + s_bev - 0.02)
+
+                max_r_in = min(_avail_from_v(c_in, c_in['ti1'], c_in['end1'], c_in['s1']),
+                               _avail_from_v(c_in, c_in['ti2'], c_in['end2'], c_in['s2']))
+                max_r_out = min(_avail_from_v(c_out, c_out['ti1'], c_out['end1'], c_out['s1']),
+                                _avail_from_v(c_out, c_out['ti2'], c_out['end2'], c_out['s2']))
+                # Also require r >= s_bev so the arc smoothly absorbs the bevel (never extends beyond bevel endpoint!)
+                min_r_in = max(0.035, c_in['s1'], c_in['s2'], c_out['s1'] - pitch_s, c_out['s2'] - pitch_s)
+                r_in_cap = min(fillet_mm, max_r_in, max_r_out - pitch_s)
+                if r_in_cap < min_r_in - 1e-4:
+                    continue
+                for scale in (1.0, 0.80, 0.65):
+                    r_in = max(min_r_in, r_in_cap * scale)
+                    if r_in > r_in_cap + 1e-5:
+                        continue
+                    r_out = r_in + pitch_s
+                    g_in = _arc_geometry(c_in['pt'], c_in['u1'][0], c_in['u1'][1],
+                                         c_in['u2'][0], c_in['u2'][1], 0.5 * math.pi, r_in)
+                    g_out = _arc_geometry(c_out['pt'], c_out['u1'][0], c_out['u1'][1],
+                                          c_out['u2'][0], c_out['u2'][1], 0.5 * math.pi, r_out)
+                    if g_in is None or g_out is None:
+                        continue
+                    T1_i, M_i, T2_i, cx_i, cy_i, sw_i, a1_i = g_in
+                    T1_o, M_o, T2_o, cx_o, cy_o, sw_o, a1_o = g_out
+                    if math.hypot(cx_i - cx_o, cy_i - cy_o) > 0.025:
+                        continue
+                    pts_in = _sample_arc(cx_i, cy_i, r_in, a1_i, sw_i)
+                    pts_out = _sample_arc(cx_o, cy_o, r_out, a1_o, sw_o)
+                    if check_fn is not None:
+                        p_pts = pts_in if nm_in == p_name else pts_out
+                        n_pts = pts_out if nm_in == p_name else pts_in
+                        wp = c_in['w'] if nm_in == p_name else c_out['w']
+                        wn = c_out['w'] if nm_in == p_name else c_in['w']
+                        ign = {c_in['ti1'], c_in['ti2'], c_in['tb'], c_out['ti1'], c_out['ti2'], c_out['tb']}
+                        if not check_fn(p_name, n_name, layer, p_pts, n_pts, wp, wn, ign):
+                            continue
+                    # Commit both smooth 90-deg concentric arcs and remove the 2 short bevel segments!
+                    for c_, T1_, T2_, M_, nm_ in ((c_in, T1_i, T2_i, M_i, nm_in),
+                                                  (c_out, T1_o, T2_o, M_o, nm_out)):
+                        t1_, t2_ = tracks[c_['ti1']], tracks[c_['ti2']]
+                        if c_['end1'] == 0:
+                            t1_['a'] = T1_
+                        else:
+                            t1_['b'] = T1_
+                        if c_['end2'] == 0:
+                            t2_['a'] = T2_
+                        else:
+                            t2_['b'] = T2_
+                        removed_bevels.add(c_['tb'])
+                        new_arcs.append(dict(net_name=nm_, layer=layer, a=T1_, mid=M_, b=T2_,
+                                             width=c_['w'], arc=True))
+                        handled.add((nm_, layer, c_['ka']))
+                        handled.add((nm_, layer, c_['kb']))
+                    used_bn.add(j_n)
+                    pairs_filleted += 1
+                    break
+
+            # Stage B: Standard paired 45-deg / arbitrary-angle bends on open-field coupled trunks
+            cp = _build_corners(p_name, layer)
+            cn = _build_corners(n_name, layer)
+            if not cp or not cn:
+                continue
+            used_n = set()
+            for a in cp:
+                if (p_name, layer, a['pt']) in handled:
+                    continue
+                # Find matching concentric partner corner on n_name
+                best_m = None
+                for j, b in enumerate(cn):
+                    if j in used_n or (n_name, layer, b['pt']) in handled:
+                        continue
+                    if abs(a['turn'] - b['turn']) > 0.03:
+                        continue
+                    # Bisectors must point in the same direction (same bend sense)
+                    if a['b'][0] * b['b'][0] + a['b'][1] * b['b'][1] < 0.99:
+                        continue
+                    # Orient b's (u1, u2) to match a's (u1, u2)
+                    d_dir = a['u1'][0] * b['u1'][0] + a['u1'][1] * b['u1'][1]
+                    d_swp = a['u1'][0] * b['u2'][0] + a['u1'][1] * b['u2'][1]
+                    if max(d_dir, d_swp) < 0.995:
+                        continue
+                    # Vector from a -> b must lie along +/- bisector b!
+                    dx, dy = b['pt'][0] - a['pt'][0], b['pt'][1] - a['pt'][1]
+                    dist_ab = math.hypot(dx, dy)
+                    if dist_ab < 0.10 or dist_ab > 0.90:
+                        continue
+                    bx, by = a['b']
+                    proj = dx * bx + dy * by
+                    perp = abs(dx * (-by) + dy * bx)
+                    if perp > 0.020:
+                        continue
+                    pitch_s = abs(proj) * math.sin(a['interior'] * 0.5)
+                    if not (0.12 <= pitch_s <= 0.60):
+                        continue
+                    if best_m is None or dist_ab < best_m[0]:
+                        best_m = (dist_ab, j, b, proj, pitch_s)
+                if best_m is None:
+                    continue
+                _, j_n, b, proj, pitch_s = best_m
+                # If proj > 0, b is in +bisector direction from a -> b is INNER corner, a is OUTER corner!
+                if proj > 0.0:
+                    c_out, c_in = a, b
+                    nm_out, nm_in = p_name, n_name
+                else:
+                    c_out, c_in = b, a
+                    nm_out, nm_in = n_name, p_name
+
+                tan_half = math.tan(c_in['turn'] * 0.5)
+                # Compute remaining lengths on current trimmed segments
+                def _cur_len(ti):
+                    t_ = tracks[ti]
+                    return math.hypot(t_['b'][0] - t_['a'][0], t_['b'][1] - t_['a'][1])
+
+                max_pb_in = 0.45 * min(orig_len[c_in['ti1']], orig_len[c_in['ti2']],
+                                       _cur_len(c_in['ti1']), _cur_len(c_in['ti2']))
+                max_pb_out = 0.45 * min(orig_len[c_out['ti1']], orig_len[c_out['ti2']],
+                                        _cur_len(c_out['ti1']), _cur_len(c_out['ti2']))
+                # Concentric constraint: R_out = R_in + pitch_s
+                r_in_max = min(fillet_mm, max_pb_in / tan_half, max_pb_out / tan_half - pitch_s)
+                if r_in_max < 0.035:
+                    continue
+
+                # Try descending radius ladder so tight corridors can still use a clean smaller concentric radius
+                accepted = False
+                for scale in (1.0, 0.75, 0.55, 0.38):
+                    r_in = r_in_max * scale
+                    if r_in < 0.035:
+                        continue
+                    r_out = r_in + pitch_s
+                    g_in = _arc_geometry(c_in['pt'], c_in['u1'][0], c_in['u1'][1],
+                                         c_in['u2'][0], c_in['u2'][1], c_in['interior'], r_in)
+                    g_out = _arc_geometry(c_out['pt'], c_out['u1'][0], c_out['u1'][1],
+                                          c_out['u2'][0], c_out['u2'][1], c_out['interior'], r_out)
+                    if g_in is None or g_out is None:
+                        continue
+                    T1_i, M_i, T2_i, cx_i, cy_i, sw_i, a1_i = g_in
+                    T1_o, M_o, T2_o, cx_o, cy_o, sw_o, a1_o = g_out
+                    # Verify concentricity (centers within 0.015 mm)
+                    if math.hypot(cx_i - cx_o, cy_i - cy_o) > 0.020:
+                        continue
+                    pts_in = _sample_arc(cx_i, cy_i, r_in, a1_i, sw_i)
+                    pts_out = _sample_arc(cx_o, cy_o, r_out, a1_o, sw_o)
+                    if check_fn is not None:
+                        p_pts = pts_in if nm_in == p_name else pts_out
+                        n_pts = pts_out if nm_in == p_name else pts_in
+                        wp = c_in['w'] if nm_in == p_name else c_out['w']
+                        wn = c_out['w'] if nm_in == p_name else c_in['w']
+                        ign = {c_in['ti1'], c_in['ti2'], c_out['ti1'], c_out['ti2']}
+                        if not check_fn(p_name, n_name, layer, p_pts, n_pts, wp, wn, ign):
+                            continue
+                    # Commit both concentric arcs atomically!
+                    for c_, T1_, T2_, M_, nm_ in ((c_in, T1_i, T2_i, M_i, nm_in),
+                                                  (c_out, T1_o, T2_o, M_o, nm_out)):
+                        t1_, t2_ = tracks[c_['ti1']], tracks[c_['ti2']]
+                        if c_['end1'] == 0:
+                            t1_['a'] = T1_
+                        else:
+                            t1_['b'] = T1_
+                        if c_['end2'] == 0:
+                            t2_['a'] = T2_
+                        else:
+                            t2_['b'] = T2_
+                        new_arcs.append(dict(net_name=nm_, layer=layer, a=T1_, mid=M_, b=T2_,
+                                             width=c_['w'], arc=True))
+                        handled.add((nm_, layer, c_['pt']))
+                    used_n.add(j_n)
+                    pairs_filleted += 1
+                    accepted = True
+                    break
+                if not accepted:
+                    continue
+
+    kept = [t for i, t in enumerate(tracks)
+            if i not in removed_bevels
+            and (t.get('arc') or math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-5)]
+    sol['tracks'] = kept + new_arcs
+    return pairs_filleted, handled
+
+
 def fillet_solution(router, sol, fillet_mm):
     """Replace eligible degree-2 polyline corners in sol['tracks'] with exact-clearance tangent circular arcs.
 
-    Emits KiCad-compatible arc entries (`arc=True, mid=[mx, my]`) only when every chord along the circular arc
-    passes exact clearance against all board obstacles and neighbor nets (`router.trial_segs_conflict`).
+    Differential pairs in `problem['diff_pairs']` are filleted first using concentric radii
+    (`R_out = R_in + pitch`) so coupled pair spacing stays constant around every curve; remaining
+    single-ended corners are filleted individually.
     Mutates sol['tracks'] in place and returns the number of corners filleted.
     """
     if fillet_mm <= 0.0 or not sol.get('tracks'):
@@ -1475,17 +1875,50 @@ def fillet_solution(router, sol, fillet_mm):
             for L in p.get('layers', ()):
                 pinned[(nm, L)].add((px, py))
 
-    # Group track indices by (net_name, layer)
+    # Pass 0: Concentric tangent-arc filleting on all coupled differential pairs
+    filleted = 0
+    handled_dp = set()
+    if M.prob.diff_pairs:
+        def _dp_check(p_name, n_name, layer, p_pts, n_pts, wp, wn, _ign):
+            pn = net_by_name.get(p_name)
+            nn = net_by_name.get(n_name)
+            li = rl_idx.get(layer)
+            if pn is None or nn is None or li is None or pn not in M.net_rcs or nn not in M.net_rcs:
+                return False
+            for net_id, pts_, w_ in ((pn, p_pts, wp), (nn, n_pts, wn)):
+                rc = M.net_rcs[net_id][0]
+                own_l = M.own_trk[rc, li]
+                for qx, qy in pts_:
+                    ii, jj = G.ij(qx, qy)
+                    if not (0 <= ii < G.nx and 0 <= jj < G.ny) or own_l[jj, ii] not in (-1, net_id):
+                        return False
+            # Unstamp both legs temporarily so trial_segs_conflict checks strictly against all OTHER nets
+            ch_p = [(li, p_pts[k][0], p_pts[k][1], p_pts[k + 1][0], p_pts[k + 1][1], wp) for k in range(len(p_pts) - 1)]
+            ch_n = [(li, n_pts[k][0], n_pts[k][1], n_pts[k + 1][0], n_pts[k + 1][1], wn) for k in range(len(n_pts) - 1)]
+            router.stamp(pn, -1)
+            router.stamp(nn, -1)
+            bad = router.trial_segs_conflict(pn, ch_p) or router.trial_segs_conflict(nn, ch_n)
+            router.stamp(pn, +1)
+            router.stamp(nn, +1)
+            return not bad
+
+        n_dp_pairs, handled_dp = fillet_diff_pairs_standalone(
+            sol, M.prob.diff_pairs, fillet_mm, pinned=pinned, check_fn=_dp_check
+        )
+        filleted += 2 * n_dp_pairs
+
+    # Group remaining non-arc track indices by (net_name, layer) — skip diff-pair nets so single-ended
+    # filleting never breaks concentric coupling symmetry on differential pairs.
+    dp_nets = {dp['p'] for dp in M.prob.diff_pairs} | {dp['n'] for dp in M.prob.diff_pairs}
     groups = defaultdict(list)
     for idx, t in enumerate(sol['tracks']):
-        if t.get('arc'):
+        if t.get('arc') or t['net_name'] in dp_nets:
             continue
         groups[(t['net_name'], t['layer'])].append(idx)
 
     # Track endpoint updates and emitted arcs
     tracks = [dict(t) for t in sol['tracks']]
     new_arcs = []
-    filleted = 0
 
     for (nname, layer), idxs in sorted(groups.items()):
         net = net_by_name.get(nname)
@@ -1511,7 +1944,7 @@ def fillet_solution(router, sol, fillet_mm):
             orig_len[ti] = math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1])
 
         for pt in sorted(adj):
-            if pt in pin_set or len(adj[pt]) != 2:
+            if pt in pin_set or (nname, layer, pt) in handled_dp or len(adj[pt]) != 2:
                 continue
             (ti1, end1), (ti2, end2) = adj[pt]
             if ti1 == ti2:
@@ -1593,8 +2026,8 @@ def fillet_solution(router, sol, fillet_mm):
             new_arcs.append(dict(net_name=nname, layer=layer, a=T1, mid=M_pt, b=T2, width=w, arc=True))
             filleted += 1
 
-    # Drop any degenerate zero-length segments left after trimming
-    kept = [t for t in tracks if math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-5]
+    # Drop any degenerate zero-length non-arc segments left after trimming (preserve existing arcs!)
+    kept = [t for t in tracks if t.get('arc') or math.hypot(t['b'][0] - t['a'][0], t['b'][1] - t['a'][1]) > 1e-5]
     sol['tracks'] = kept + new_arcs
     return filleted
 
