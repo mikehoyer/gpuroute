@@ -419,13 +419,14 @@ class Fanout:
         self.neck_w = max(nw, prob_d['rules'].get('min_track_width', 0.0))
 
     # ------------------------------------------------------------ legality
-    def via_smd_ok(self, net, pos, d, own_ref, floor=False):
+    def via_smd_ok(self, net, pos, d, own_ref, floor=False, span_layers=None):
         """Via pad edge to every other-net SMD pad >= fanout.clear.via_smd (floor value at fine pitch, logged), and
         to own-net SMD pads of other pins >= fanout.clear.via_own_smd (the via must not sit on a pad)."""
         need = self.vsmd(floor)
         own = self.R.v('fanout.clear.via_own_smd')
         if self._cur_kind == 'bga' and 'bga_via_land' in self.prof:
             own = min(own, self.prof['bga_via_land'])     # opt-in BGA profiles (vias reported for fill)
+        lset = set(span_layers) if span_layers is not None else None
         x, y = pos
         seen = set()
         for i in range(int(x) - 2, int(x) + 3):
@@ -435,6 +436,8 @@ class Fanout:
                         continue
                     seen.add(id(it))
                     n2, pts, r, L, ref = it
+                    if lset is not None and L not in lset:
+                        continue
                     dd = pt_prim(x, y, pts, r) - d / 2
                     if n2 != net or n2 <= 0:
                         if dd < need - 1e-9:
@@ -451,19 +454,21 @@ class Fanout:
         need = self.R.v('fanout.clear.via_smd')
         return need['floor'] if floor else need['use']
 
-    def via_ok(self, net, pos, opt, own_ref, floor=False, vip=False):
+    def via_ok(self, net, pos, opt, own_ref, floor=False, vip=False, span_layers=None):
         # anchor=pos: a fanout via may sit inside another net's outer-layer pour (the pour refills around it); the
         # Legal pour test exists for post-route stitching, where splitting a finished pour is the risk
         need_plane = net if net in self.planes else None
         if vip:
-            return self._vip_ok(net, pos, opt)
-        if not self.via_smd_ok(net, pos, opt['pad'], own_ref, floor):      # cheap test first
+            return self._vip_ok(net, pos, opt, span_layers=span_layers)
+        if not self.via_smd_ok(net, pos, opt['pad'], own_ref, floor, span_layers=span_layers):      # cheap test first
             return False
-        return self.via_legal(net, pos, opt['pad'], opt['drill'], need_plane)
+        return self.via_legal(net, pos, opt['pad'], opt['drill'], need_plane, span_layers=span_layers)
 
     def _prep_fast(self):
         """Plain-list copies of the problem's copper / holes / outline / rule areas / plane zones for via_legal."""
         d = self.d
+        self._lidx = {L: idx for idx, L in enumerate(self.layers)}
+        self._full_pmask = (1 << len(self.layers)) - 1
         self._cu = defaultdict(lambda: defaultdict(list))     # layer -> bucket -> (net, pts, r, ispad, lc, smd)
         for L in self.layers:
             for c in self.L.P.copper(L):
@@ -476,7 +481,7 @@ class Fanout:
         self._holes = defaultdict(list)
         for h in self.L.P.holes():
             pts = [list(map(float, q)) for q in h['pts']]
-            it = (h['net'], pts, float(h['r']))
+            it = (h['net'], pts, float(h['r']), int(h.get('phys_mask', self._full_pmask)))
             x0, y0, x1, y1 = _bb(pts, it[2])
             for i in range(int(math.floor(x0)), int(math.floor(x1)) + 1):
                 for j in range(int(math.floor(y0)), int(math.floor(y1)) + 1):
@@ -490,7 +495,7 @@ class Fanout:
                 if L in pl:
                     self._pzones[z['net']][L] += z['outline']
         self._plane_layers = sorted(pl)
-        self._fv = []          # fanout vias placed so far: (net, x, y, r, rh)
+        self._fv = []          # fanout vias placed so far: (net, x, y, r, rh, pmask)
 
     def _near(self, buckets, x, y, reach):
         seen = set()
@@ -501,7 +506,7 @@ class Fanout:
                         seen.add(id(it))
                         yield it
 
-    def via_legal(self, net, pos, dia, drill, need_plane, in_pad=False):
+    def via_legal(self, net, pos, dia, drill, need_plane, in_pad=False, span_layers=None):
         """Exact via legality (the same tests as physroute.Legal.via_ok, scalar and bucketed; outer-layer pours of
         other nets are allowed: the pour refills around a fanout via). Fixed copper of the problem + fanout so far."""
         x, y = pos
@@ -510,7 +515,9 @@ class Fanout:
         P = self.L.P
         cls = P.nets[net]['cclass']
         m = 0.005
-        for L in self.layers:
+        check_layers = list(span_layers) if span_layers is not None else self.layers
+        pmask = sum(1 << self._lidx[L] for L in check_layers if L in self._lidx)
+        for L in check_layers:
             for (n2, pts, r2, ispad, lc, smd) in self._near(self._cu[L], x, y, r + self._reach):
                 d_raw = pt_prim(x, y, pts, r2)
                 dd = d_raw - r
@@ -524,10 +531,14 @@ class Fanout:
                     return False
                 if n2 != net and d_raw - rh < Rr['hole_clearance'] + m:
                     return False
-        for (n2, pts, r2) in self._near(self._holes, x, y, rh + self._reach):
+        for (n2, pts, r2, hmask) in self._near(self._holes, x, y, rh + self._reach):
+            if not (pmask & hmask):
+                continue
             if pt_prim(x, y, pts, r2) - rh < Rr['hole_to_hole'] + m:
                 return False
-        for (n2, vx, vy, vr, vrh) in self._fv:
+        for (n2, vx, vy, vr, vrh, vmask) in self._fv:
+            if not (pmask & vmask):
+                continue
             dd = math.hypot(x - vx, y - vy)
             if dd - rh - vrh < Rr['hole_to_hole'] + m:
                 return False
@@ -548,7 +559,8 @@ class Fanout:
                 if ins or db < r:
                     return False
         if need_plane is not None:
-            owned = [L for L in self._plane_layers if self._pzones[need_plane].get(L)]
+            lset = set(check_layers)
+            owned = [L for L in self._plane_layers if L in lset and self._pzones[need_plane].get(L)]
             if not owned:
                 return False
             for L in owned:
@@ -562,10 +574,11 @@ class Fanout:
                     return False
         return True
 
-    def _vip_ok(self, net, pos, opt):
+    def _vip_ok(self, net, pos, opt, span_layers=None):
         """Via in its own pad (Type VII, or a thermal via in an exposed pad): the via may overlap its own pad; every
-        other test of via_legal applies (other-net copper on all layers, holes, edge, rule areas, plane)."""
-        return self.via_legal(net, pos, opt['pad'], opt['drill'], net if net in self.planes else None, in_pad=True)
+        other test of via_legal applies (other-net copper on spanned layers, holes, edge, rule areas, plane)."""
+        return self.via_legal(net, pos, opt['pad'], opt['drill'], net if net in self.planes else None,
+                              in_pad=True, span_layers=span_layers)
 
     def neck_ok(self, net, L, pts):
         for a, b in zip(pts, pts[1:]):
@@ -587,8 +600,9 @@ class Fanout:
 
         lidx = {nm: idx for idx, nm in enumerate(self.layers)}
         iL = lidx.get(L, 0)
+        plane_set_all = set(self._plane_layers)
         plane_ls = [pl for z in self.d.get('zones', []) if z.get('net') == net
-                    for pl in z.get('layers', []) if pl in lidx]
+                    for pl in z.get('layers', []) if pl in lidx and pl in plane_set_all]
         other_sig = sorted([nm for nm in self.routable if nm != L and nm in lidx],
                            key=lambda nm: abs(lidx[nm] - iL))
         target_L = None
@@ -660,7 +674,8 @@ class Fanout:
                  layers=vlays, span=span, locked=True, src=src, via_type=vkind)
         self.vias.append(v)
         self.L.add_via(net, v['pos'], opt['pad'], opt['drill'])
-        self._fv.append((net, v['pos'][0], v['pos'][1], opt['pad'] / 2, opt['drill'] / 2))
+        vmask = sum(1 << self._lidx[ly] for ly in vlays if ly in self._lidx)
+        self._fv.append((net, v['pos'][0], v['pos'][1], opt['pad'] / 2, opt['drill'] / 2, vmask))
         if hasattr(self, 'f_cu'):
             self.f_cu.add(net, [v['pos']], opt['pad'] / 2)
 
@@ -738,9 +753,11 @@ class Fanout:
         ring_idx = None if need_k == 'plane' else max(0, part.grid['ring'][k] - part.surface_rings)
         for floor in (False, True):
             for opt in self.options():
+                _, vlays, _ = self._target_span(net, part.layer, 'through', opt, ring_idx=ring_idx)
                 for dx, dy in dirs:
                     pos = (c[0] + dx * h, c[1] + dy * h)
-                    if self.via_ok(net, pos, opt, part.ref, floor) and self.neck_ok(net, part.layer, [tuple(c), pos]):
+                    if (self.via_ok(net, pos, opt, part.ref, floor, span_layers=vlays)
+                            and self.neck_ok(net, part.layer, [tuple(c), pos])):
                         self.commit(part.ref, p['num'], net, part.layer, [tuple(c), pos], pos, opt, 'through',
                                     ring_idx=ring_idx)
                         return dict(status='dogbone', option=opt['name'], floor=floor, dir=(dx, dy))
@@ -761,7 +778,8 @@ class Fanout:
             for opt in vv:
                 if opt.get('microvia') and not short_span:
                     continue
-                if self.via_ok(net, pos, opt, part.ref, vip=True):
+                _, vlays, _ = self._target_span(net, part.layer, 'vip-type-vii', opt, ring_idx=ring_idx)
+                if self.via_ok(net, pos, opt, part.ref, vip=True, span_layers=vlays):
                     self.commit(part.ref, p['num'], net, part.layer, [pos], pos, opt, 'vip-type-vii',
                                 ring_idx=ring_idx)
                     return dict(status='via-in-pad', option=opt['name'], floor=False)
@@ -914,7 +932,7 @@ class Fanout:
                     self.f_cu.add(it[0], it[1], it[2])
                     if it[5]:
                         self.f_smd.add(it[0], it[1], it[2])
-        for (n2, vx, vy, vr, vrh) in self._fv:
+        for (n2, vx, vy, vr, vrh, _) in self._fv:
             self.f_cu.add(n2, [[vx, vy]], vr)
         self._seen = set()
 
