@@ -23,9 +23,10 @@ from .router import Params, Router
 
 PRESETS = {
     'fast': dict(max_iter=80, polish=0, clean=1, bus_space=0, ripup=1, repath=0),
-    'balanced': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1, repath=0),
+    'balanced': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1, repath=0, flyby_esd=1),
     'quality': dict(max_iter=300, polish=1, polish_passes=3, clean=1, bus_space=1, ripup=1, repath=1,
-                    via_head=1, pth_as_via=1, no_neck_first=1, widen_necks=1, decap_first=1, reduce_vias=1),
+                    via_head=1, pth_as_via=1, no_neck_first=1, widen_necks=1, decap_first=1, flyby_esd=1,
+                    reduce_vias=1),
     'single-sided': dict(max_iter=200, polish=1, polish_passes=2, clean=1, bus_space=1, ripup=1),
 }
 

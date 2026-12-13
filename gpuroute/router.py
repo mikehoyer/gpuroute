@@ -138,6 +138,9 @@ class Params:
     bus_max_gap_mm = 3.0     # max edge-to-edge gap (mm) to group parallel runs in a shared corridor for even spacing
     decap_first = 0          # 25 Oct: join each IC power pin to its nearest cap first; the net then joins at the cap
     decap_mm = 3.0           # ... cap pad within this distance (centre to centre) of the IC pin
+    flyby = 1                # honour explicit physics.nets.<name>.order pin-chain sequences (e.g. J1 -> D1 -> U1)
+    flyby_esd = 0            # auto-detect Connector -> ESD/TVS protection -> downstream IC fly-by ordering
+    flyby_esd_mm = 12.0      # ... ESD/TVS pad within this distance (centre to centre) of the connector pad
     via_far_cost = 6.0
     via_near_route = 0       # ... and the negotiation / clean-up searches price far vias the same way (topology)
     # physics (docs/physics-aware-routing.md): with a problem `physics` section, per-net cost profiles (reference
@@ -780,6 +783,115 @@ class Router:
         self._decap[net] = out
         return out
 
+    def ordered_chains(self, net):
+        """[[k0, k1, ...]] ordered island chains for fly-by routing: explicit `physics.nets.<name>.order`
+        (when flyby=1) or auto-detected Connector -> ESD/TVS -> downstream IC pairs (when flyby_esd=1). Cached."""
+        if not hasattr(self, '_flyby'):
+            self._flyby = {}
+        if net in self._flyby:
+            return self._flyby[net]
+        M, P = self.m, self.m.prob
+        isl = M.net_islands[net]
+        if len(isl) < 2:
+            self._flyby[net] = []
+            return []
+        net_name = P.nets[net]['name']
+        ph_nets = (P.d.get('physics') or {}).get('nets') or {}
+        spec = (ph_nets.get(net_name) or {}).get('order') if self.p.flyby else None
+        # Island positions & pad metadata
+        isl_pos = {}
+        isl_refs = {}
+        for k, s_ in enumerate(isl):
+            pts, refs = [], []
+            for it in s_['items']:
+                item = M.items[it]
+                if item['kind'] == 'pad':
+                    pts.append(item['pos'])
+                    refs.append(item['ref'])
+            if pts:
+                isl_pos[k] = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+                isl_refs[k] = refs
+        if spec and len(spec) >= 2:
+            chain, used = [], set()
+            for tok in spec:
+                tok_s = str(tok)
+                if '.' in tok_s:
+                    cands = [k for k, rs in isl_refs.items() if k not in used and tok_s in rs]
+                else:
+                    cands = [k for k, rs in isl_refs.items()
+                             if k not in used and any(r.split('.')[0] == tok_s for r in rs)]
+                if not cands:
+                    continue
+                if chain and chain[-1] in isl_pos:
+                    px, py = isl_pos[chain[-1]]
+                    best = min(cands, key=lambda k: (math.hypot(isl_pos[k][0] - px, isl_pos[k][1] - py), k))
+                else:
+                    best = min(cands)
+                chain.append(best)
+                used.add(best)
+            out = [chain] if len(chain) >= 2 else []
+            self._flyby[net] = out
+            return out
+        if not self.p.flyby_esd or len(isl) < 3:
+            self._flyby[net] = []
+            return []
+        # Auto-detect Connector -> ESD/TVS -> downstream IC fly-by ordering.
+        if not hasattr(self, '_esd_refs'):
+            import re
+            gnd_nets = set()
+            for n_ in P.d['nets']:
+                nm = (n_['name'] or '').lstrip('/').upper()
+                kind = (ph_nets.get(n_['name'], {}) or {}).get('kind')
+                if kind == 'ground' or re.match(r'^(D?GND|AGND|PGND|GND\w*|VSS)$', nm):
+                    gnd_nets.add(n_['id'])
+            ref_gnd = set()
+            ref_val = {}
+            for p_ in P.d['pads']:
+                r_ = p_.get('ref', '')
+                if p_.get('net') in gnd_nets:
+                    ref_gnd.add(r_)
+                if r_ and p_.get('fp_value'):
+                    ref_val[r_] = p_['fp_value'].upper()
+            esd_val_re = re.compile(r'(TVS|ESD|USBLC|TPD\d|PRTR|PESD|SRV05|SP05|SMBJ|SMAJ|SMF\d|VARISTOR)')
+            esd_ref_re = re.compile(r'^(TVS|ESD|VR|MOV)\d+$')
+            diode_ref_re = re.compile(r'^D\d+$')
+            conn_ref_re = re.compile(r'^(J|CN|CON|USB)\d+$')
+            esd_refs = set()
+            conn_refs = set()
+            for r_ in {p_.get('ref', '') for p_ in P.d['pads']}:
+                if conn_ref_re.match(r_):
+                    conn_refs.add(r_)
+                elif esd_ref_re.match(r_) or esd_val_re.search(ref_val.get(r_, '')):
+                    esd_refs.add(r_)
+                elif diode_ref_re.match(r_) and r_ in ref_gnd:
+                    esd_refs.add(r_)
+            self._esd_refs = (conn_refs, esd_refs)
+        conn_refs, esd_refs = self._esd_refs
+        conns, esds = [], []
+        for k, rs in isl_refs.items():
+            base_refs = {r.split('.')[0] for r in rs}
+            if base_refs & conn_refs and not (base_refs & esd_refs):
+                conns.append(k)
+            elif len(base_refs) == 1 and (base_refs & esd_refs):
+                esds.append(k)
+        cand = []
+        for kc in conns:
+            cx, cy = isl_pos[kc]
+            for ke in esds:
+                ex, ey = isl_pos[ke]
+                d = math.hypot(cx - ex, cy - ey)
+                if d <= self.p.flyby_esd_mm:
+                    cand.append((d, kc, ke))
+        out, used_c, used_e = [], set(), set()
+        for d, kc, ke in sorted(cand):
+            if kc in used_c or ke in used_e:
+                continue
+            used_c.add(kc)
+            used_e.add(ke)
+            out.append([kc, ke])
+        self._flyby[net] = out
+        return out
+
     def _filter_full_width(self, arr):
         M, N = self.m, self.N
         if M.NV <= 1 or not len(arr):
@@ -860,43 +972,110 @@ class Router:
                 excl_cells.update(self.tree_cells(net, path))
                 if pol:
                     pm = self.net_masks(net)
-        members = defaultdict(list)
-        for k, c in enumerate(comp):
-            members[c].append(k)
+        # Ordered / fly-by pin-chain routing (explicit physics.nets.<name>.order or auto Connector -> ESD -> IC):
+        # route each sequential hop (a -> b) first, exclude `a` + the hop's cells, and temporarily stamp the hop's
+        # copper (outside `b`'s pad) into cnt_trk so subsequent hops cannot cross or bypass `b` on a T-stub.
+        temp_spans = []
+        G = M.grid
+        nrc, nvt = len(M.rcs), M.nvt
 
-        def cells_of(c):
-            out = []
-            for k in members[c]:
-                if k not in excl:
-                    out += att[k].tolist()
-            return out
-        start = order[0]
-        tree = [x for x in cells_of(comp[start]) if x not in excl_cells]
-        remaining = {k for k in range(len(isl)) if comp[k] != comp[start]}
-        while remaining:
-            tg = [k for k in remaining if len(att[k]) and k not in excl]
-            if not tg or not tree:
-                unrouted += sorted(remaining)
-                break
-            tgt = np.concatenate([att[k] for k in tg])
-            src = np.array(tree, np.int64)
-            tboxes = np.array([self.cell_box(att[k]) for k in tg], np.int32)
-            path = yield from self._tree_connect(net, src, tgt, tboxes, vias, rois, pres, pm)
-            if len(path) == 0:
-                unrouted += sorted(remaining)
-                break
-            self.routes[net].append(path)
-            vias += self.path_geometry(net, path)[1]
-            hit = self.touched_islands(net, path, remaining)
-            if not hit:
-                raise RuntimeError(f'path for net {net} reached no island')
-            for c in {comp[k] for k in hit}:
+        def _hop_block_spans(path, ka_isl, kb_isl):
+            kb_cells = {(int(st // self.N) // M.NV, int(st % self.N))
+                        for st in np.asarray(att[kb_isl], np.int64).tolist()
+                        if int(st // self.N) < M.nr * M.NV}
+            segs_h, _ = self.path_geometry(net, path)
+            w_rad = M.prob.nets[net]['track_width'] + 0.15
+            by_li = defaultdict(set)
+            # Block all cells of the upstream island ka (e.g. connector pad) and the hop's trace outside kb's pad
+            for st in np.asarray(att[ka_isl], np.int64).tolist():
+                s_ = int(st // self.N)
+                if s_ < M.nr * M.NV:
+                    li_s, c = s_ // M.NV, int(st % self.N)
+                    if (li_s, c) not in kb_cells:
+                        by_li[li_s].add(c)
+            for (li_s, x1, y1, x2, y2, w_s) in segs_h:
+                caps = np.array([[x1, y1, x2, y2, max(w_s, w_rad)]], np.float64)
+                for c in self.core.capsule_cells(G, caps).tolist():
+                    if (li_s, c) not in kb_cells:
+                        by_li[li_s].add(c)
+            rows = []
+            for rc in M.net_rcs[net]:
+                for li_s, cset in by_li.items():
+                    pmap = rc * M.nr + li_s
+                    for c in sorted(cset):
+                        j_c, i_c = divmod(c, G.nx)
+                        rows.append((pmap, j_c, i_c, i_c))
+            return np.array(rows, np.int32) if rows else np.zeros((0, 4), np.int32)
+
+        hop_delta = 1 if pol else max(1, min(25, int(round(50.0 / max(float(pres), 0.5)))))
+        try:
+            for chain in self.ordered_chains(net):
+                for idx in range(len(chain) - 1):
+                    ka, kb = chain[idx], chain[idx + 1]
+                    if comp[ka] == comp[kb] or not len(att[ka]) or not len(att[kb]):
+                        continue
+                    tb = np.array([self.cell_box(att[kb])], np.int32)
+                    path = yield from self._tree_connect(net, np.asarray(att[ka], np.int64), np.asarray(att[kb], np.int64),
+                                                         tb, vias, rois, pres, pm)
+                    if not len(path):
+                        continue
+                    self.routes[net].append(path)
+                    vias += self.path_geometry(net, path)[1]
+                    for k in self.touched_islands(net, path, set(range(len(isl))) - {ka}) | {kb}:
+                        a, b = comp[ka], comp[k]
+                        comp = [a if x == b else x for x in comp]
+                    excl.add(ka)
+                    excl_cells.update(self.tree_cells(net, path))
+                    sp_h = _hop_block_spans(path, ka, kb)
+                    if len(sp_h):
+                        self.core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via_vt, sp_h, +hop_delta, nvt=nvt)
+                        if not self._defer_gpu and hasattr(self.core, 'on_stamp4'):
+                            self.core.on_stamp4(sp_h, +hop_delta)
+                        temp_spans.append((sp_h, hop_delta))
+                    if pol:
+                        pm = self.net_masks(net)
+            members = defaultdict(list)
+            for k, c in enumerate(comp):
+                members[c].append(k)
+
+            def cells_of(c):
+                out = []
                 for k in members[c]:
-                    remaining.discard(k)
-                tree += [x for x in cells_of(c) if x not in excl_cells]
-            tree += self.tree_cells(net, path)
-            if pol:
-                pm = self.net_masks(net)
+                    if k not in excl:
+                        out += att[k].tolist()
+                return out
+            start = next((k for k in order if k not in excl and len(att[k])), order[0])
+            tree = [x for x in cells_of(comp[start]) if x not in excl_cells]
+            remaining = {k for k in range(len(isl)) if comp[k] != comp[start]}
+            while remaining:
+                tg = [k for k in remaining if len(att[k]) and k not in excl]
+                if not tg or not tree:
+                    unrouted += sorted(remaining)
+                    break
+                tgt = np.concatenate([att[k] for k in tg])
+                src = np.array(tree, np.int64)
+                tboxes = np.array([self.cell_box(att[k]) for k in tg], np.int32)
+                path = yield from self._tree_connect(net, src, tgt, tboxes, vias, rois, pres, pm)
+                if len(path) == 0:
+                    unrouted += sorted(remaining)
+                    break
+                self.routes[net].append(path)
+                vias += self.path_geometry(net, path)[1]
+                hit = self.touched_islands(net, path, remaining)
+                if not hit:
+                    raise RuntimeError(f'path for net {net} reached no island')
+                for c in {comp[k] for k in hit}:
+                    for k in members[c]:
+                        remaining.discard(k)
+                    tree += [x for x in cells_of(c) if x not in excl_cells]
+                tree += self.tree_cells(net, path)
+                if pol:
+                    pm = self.net_masks(net)
+        finally:
+            for sp_h, dlt in reversed(temp_spans):
+                self.core.apply_spans(G, nrc, M.nr, self.cnt_trk, self.cnt_via_vt, sp_h, -dlt, nvt=nvt)
+                if not self._defer_gpu and hasattr(self.core, 'on_stamp4'):
+                    self.core.on_stamp4(sp_h, -dlt)
         self._set_unrouted(net, unrouted)
 
     def prog_plane(self, net, pres):
@@ -3086,7 +3265,7 @@ class Router:
             out.append((i, j))
         return out
 
-    def smooth_path(self, net, path, fixed):
+    def smooth_path(self, net, path, fixed, extra_block=None):
         M, G, N = self.m, self.m.grid, self.N
         nx = G.nx
         plane = M.nr * M.NV
@@ -3107,7 +3286,13 @@ class Router:
             li, v = s // M.NV, s % M.NV
             rc = M.net_rcs[net][v]
             fx = np.fromiter(((li, run[q][1] * nx + run[q][0]) in fixed for q in range(len(run))), np.uint8, len(run))
-            cells = self.core.smooth_run(nx, M.own_trk[rc, li], self.cnt_trk[rc, li], net, np.array(run, np.int32),
+            cnt2d = self.cnt_trk[rc, li]
+            if extra_block:
+                blk_li = extra_block.get(li)
+                if blk_li is not None and len(blk_li):
+                    cnt2d = cnt2d.copy()
+                    cnt2d.reshape(-1)[blk_li] += 1
+            cells = self.core.smooth_run(nx, M.own_trk[rc, li], cnt2d, net, np.array(run, np.int32),
                                          fx).tolist()
             out += [s * N + j * nx + i for (i, j) in cells]
             k = e + 1
@@ -3131,7 +3316,41 @@ class Router:
             old = list(self.routes[net])
             n0 += len(self.net_geometry(net)[0])
             self.stamp(net, -1)
-            self.routes[net] = [self.smooth_path(net, p, fixed) for p in old]
+            if self.ordered_chains(net):
+                plane = M.nr * M.NV
+                # For ordered-chain nets, prevent smoothing of any hop from shortcutting across other hops/islands.
+                new_routes = []
+                for pi, p in enumerate(old):
+                    ends = set()
+                    for st in (int(p[0]), int(p[-1])):
+                        s_ = st // self.N
+                        if s_ < plane:
+                            k_isl = self.cell_isl[net].get((s_ // M.NV) * self.N + (st % self.N))
+                            if k_isl is not None:
+                                ends.add(k_isl)
+                    blk = defaultdict(set)
+                    for ki, a in enumerate(M.attach[net]):
+                        if ki not in ends:
+                            for st in a.tolist():
+                                s_ = st // self.N
+                                if s_ < plane:
+                                    blk[s_ // M.NV].add(st % self.N)
+                    for pj, q in enumerate(old):
+                        if pj == pi:
+                            continue
+                        for st in np.asarray(q).tolist():
+                            s_ = st // self.N
+                            if s_ < plane:
+                                c_ = st % self.N
+                                li_ = s_ // M.NV
+                                k_isl = self.cell_isl[net].get(li_ * self.N + c_)
+                                if k_isl not in ends:
+                                    blk[li_].add(c_)
+                    blk_arr = {li_: np.array(sorted(cs), np.int64) for li_, cs in blk.items() if cs}
+                    new_routes.append(self.smooth_path(net, p, fixed, extra_block=blk_arr))
+                self.routes[net] = new_routes
+            else:
+                self.routes[net] = [self.smooth_path(net, p, fixed) for p in old]
             self.stamp(net, +1)
             if self.conflicts_near(net) or not self.pour_ok():
                 self.stamp(net, -1)

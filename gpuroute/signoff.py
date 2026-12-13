@@ -808,6 +808,162 @@ def check_si(B, R, log):
     check_buses(B, R)
     # ---- S12 declared diff_pairs and length_groups skew / length checks
     check_diff_and_length(B, R)
+    # ---- S13 crystal / feedback roles & ordered fly-by topology
+    check_roles_and_topology(B, R, kinds)
+
+
+def _net_flow_through(B, nid, tok_a, tok_mid, tok_c):
+    """Return True if routed copper of `nid` connects tok_a to tok_c ONLY through tok_mid (no bypass T-stub)."""
+    pads_n = [p for p in B.pads if p['net'] == nid]
+    tracks_n = [t for t in B.tracks if t['net'] == nid]
+    vias_n = [v for v in B.vias if v['net'] == nid]
+    if not pads_n or not tracks_n:
+        return None
+
+    def match_pads(tok):
+        tok_s = str(tok)
+        if '.' in tok_s:
+            return [i for i, p in enumerate(pads_n) if f"{p['ref']}.{p['num']}" == tok_s]
+        return [i for i, p in enumerate(pads_n) if p['ref'] == tok_s]
+
+    pa, pm, pc = match_pads(tok_a), match_pads(tok_mid), match_pads(tok_c)
+    if not pa or not pm or not pc:
+        return None
+    # Build nodes: pads (0..np-1), tracks (np..np+nt-1), vias (np+nt..)
+    np_ = len(pads_n)
+    nt_ = len(tracks_n)
+    nv_ = len(vias_n)
+    adj = [set() for _ in range(np_ + nt_ + nv_)]
+    eps = 0.02
+
+    # Pad-pad (same plated PTH pad across layers)
+    by_pad = defaultdict(list)
+    for i, p in enumerate(pads_n):
+        if p.get('plated'):
+            by_pad[(p['ref'], p['num'])].append(i)
+    for idxs in by_pad.values():
+        for a_i in range(len(idxs)):
+            for b_i in range(a_i + 1, len(idxs)):
+                adj[idxs[a_i]].add(idxs[b_i])
+                adj[idxs[b_i]].add(idxs[a_i])
+    # Track-track on same layer
+    for i in range(nt_):
+        ti = tracks_n[i]
+        pi = np.array([ti['a'], ti['b']], float)
+        ri = ti['w'] / 2
+        for j in range(i + 1, nt_):
+            tj = tracks_n[j]
+            if ti['layer'] != tj['layer']:
+                continue
+            if poly_poly_dist(pi, ri, np.array([tj['a'], tj['b']], float), tj['w'] / 2) <= eps:
+                adj[np_ + i].add(np_ + j)
+                adj[np_ + j].add(np_ + i)
+    # Pad-track and pad-via
+    for i, p in enumerate(pads_n):
+        pl = p['layer']
+        pts, r = p['pts'], p['r']
+        for j, t in enumerate(tracks_n):
+            if t['layer'] != pl:
+                continue
+            if poly_poly_dist(pts, r, np.array([t['a'], t['b']], float), t['w'] / 2) <= eps:
+                adj[i].add(np_ + j)
+                adj[np_ + j].add(i)
+        for j, v in enumerate(vias_n):
+            if pl not in v['layers']:
+                continue
+            if poly_poly_dist(pts, r, np.array([v['pos']], float), v['d'] / 2) <= eps:
+                adj[i].add(np_ + nt_ + j)
+                adj[np_ + nt_ + j].add(i)
+    # Track-via
+    for i, t in enumerate(tracks_n):
+        pi = np.array([t['a'], t['b']], float)
+        ri = t['w'] / 2
+        for j, v in enumerate(vias_n):
+            if t['layer'] not in v['layers']:
+                continue
+            if poly_poly_dist(pi, ri, np.array([v['pos']], float), v['d'] / 2) <= eps:
+                adj[np_ + i].add(np_ + nt_ + j)
+                adj[np_ + nt_ + j].add(np_ + i)
+
+    def reachable(starts, targets, blocked=()):
+        blk = set(blocked)
+        seen = set(s for s in starts if s not in blk)
+        q = list(seen)
+        tset = set(targets) - blk
+        while q:
+            u = q.pop()
+            if u in tset:
+                return True
+            for w in adj[u]:
+                if w not in blk and w not in seen:
+                    seen.add(w)
+                    q.append(w)
+        return False
+
+    if not reachable(pa, pc):
+        return False
+    # True iff removing the intermediate pad(s) breaks the A <-> C connection.
+    return not reachable(pa, pc, blocked=pm)
+
+
+def check_roles_and_topology(B, R, kinds):
+    ph, D = B.ph, B.ph.defaults
+    xtal_max = float(D.get('xtal_max_mm', 15.0))
+    xtal_keep = float(D.get('xtal_keep_mm', 1.0))
+    fb_max = float(D.get('fb_max_mm', 15.0))
+    xtal_nids = set()
+    for n in sorted(B.net_name):
+        if n <= 0:
+            continue
+        name = B.net_name[n]
+        role = ph.role(name)
+        segs = [t for t in B.tracks if t['net'] == n]
+        tlen = sum(seg_len(t) for t in segs)
+        if role == 'crystal':
+            xtal_nids.add(n)
+            if segs:
+                R.add('si', 'crystal net trace length', 'WARN' if tlen > xtal_max else 'PASS',
+                      f'{tlen:.2f} mm', f'<= {xtal_max:.1f} mm', name, 'S10 crystal layout')
+        elif role == 'feedback':
+            if segs:
+                R.add('si', 'feedback net trace length', 'WARN' if tlen > fb_max else 'PASS',
+                      f'{tlen:.2f} mm', f'<= {fb_max:.1f} mm', name, 'S9 regulator feedback')
+        order = ph.net(name).get('order')
+        if order and len(order) >= 3:
+            fails = []
+            checked = 0
+            for idx in range(len(order) - 2):
+                res = _net_flow_through(B, n, order[idx], order[idx + 1], order[idx + 2])
+                if res is None:
+                    continue
+                checked += 1
+                if not res:
+                    fails.append(f'{order[idx]} -> {order[idx + 1]} -> {order[idx + 2]} bypassed')
+            if checked:
+                R.add('si', 'fly-by pin order', 'WARN' if fails else 'PASS',
+                      f'{len(fails)} bypassed' if fails else ' -> '.join(map(str, order)),
+                      'no T-stub bypass', name, 'S13 fly-by topology', fails)
+    if xtal_nids and xtal_keep > 0:
+        intr = []
+        for L in B.layers:
+            xprims = [p for p in B.prims(L, kinds=('pad', 'track')) if p[0] in xtal_nids]
+            if not xprims:
+                continue
+            for t in B.tracks:
+                if t['layer'] != L or t['net'] in xtal_nids:
+                    continue
+                if kinds.get(t['net']) not in ('fast', 'diff', 'rf', 'switch'):
+                    continue
+                tp = np.array([t['a'], t['b']], float)
+                tr = t['w'] / 2
+                for (xn, pts, r, kind, it) in xprims:
+                    d = poly_poly_dist(tp, tr, pts, r)
+                    if d < xtal_keep - 1e-4:
+                        intr.append(f"{L} {B.net_name[t['net']]} {d:.2f} mm from {B.net_name[xn]}")
+                        break
+        R.add('si', 'crystal quiet zone (fast/diff/rf/switch)', 'WARN' if intr else 'PASS',
+              f'{len(intr)} intrusions' if intr else '0', f'>= {xtal_keep:.2f} mm', 'crystal',
+              'S10 crystal quiet zone', intr[:30])
 
 
 def check_diff_and_length(B, R):
@@ -1290,6 +1446,39 @@ def check_dfm(B, R, log):
             R.add('dfm', 'min copper spacing (tracks, vias, pads)', st,
                   f'{worst:.3f} mm; {cnt_mid} pairs < {D["min_space"]}, {cnt_lo} < {D["min_space_floor"]}',
                   f"{D['min_space']} ({D['min_space_floor']} floor)", L, 'M1 min spacing', det)
+    # H1 high-voltage spacing (IPC-2221B Table 6-1 / explicit hv_clearance_mm)
+    hv_thr = float(D.get('hv_threshold_v', 60.0))
+    hv_nids = {n for n, nm in B.net_name.items() if n > 0 and
+               (ph.voltage(nm) >= hv_thr or float(ph.net(nm).get('hv_clearance_mm') or 0.0) > 0)}
+    if hv_nids:
+        max_req = max((ph.hv_spacing(B.net_name[n], '') for n in hv_nids), default=0.0)
+        hv_bad, hv_worst, hv_req_w = [], 1e9, 0.0
+        for L in B.layers:
+            pr = [p for p in B.prims(L) if p[0] > 0 or p[3] != 'pad']
+            hv_pr = [p for p in pr if p[0] in hv_nids]
+            if not hv_pr:
+                continue
+            bk = Bucket(max(1.0, max_req + 0.5))
+            for q in pr:
+                bk.add(geom.bbox(q[1], q[2] + max_req + 0.2), q)
+            for p in hv_pr:
+                na = B.net_name.get(p[0], '')
+                for q in bk.near(geom.bbox(p[1], p[2])):
+                    if q[0] == p[0]:
+                        continue
+                    nb = B.net_name.get(q[0], '')
+                    req = ph.hv_spacing(na, nb)
+                    if req <= 0:
+                        continue
+                    d = poly_poly_dist(p[1], p[2], q[1], q[2])
+                    if d < hv_worst:
+                        hv_worst, hv_req_w = d, req
+                    if d < req - 1e-4 and len(hv_bad) < 30:
+                        hv_bad.append(f"{L} {d:.3f} mm < {req:.3f} mm ({na} - {nb or 'copper'})")
+        if hv_worst < 1e9:
+            R.add('dfm', 'high-voltage clearance (IPC-2221B)', 'FAIL' if hv_bad else 'PASS',
+                  f'min {hv_worst:.3f} mm ({len(hv_bad)} under)',
+                  f">= {hv_req_w:.3f} mm (col {D.get('hv_col', 'B4')})", 'HV nets', 'H1 HV clearance', hv_bad)
     # M2 rings / aspect ratio (microvias checked separately from mechanical through/blind/buried vias)
     bad_v = [v for v in B.vias if v.get('via_type') != 'microvia' and (v['d'] - v['drill']) / 2 < D['via_ring'] - 1e-6]
     bad_uv = [v for v in B.vias if v.get('via_type') == 'microvia' and (v['d'] - v['drill']) / 2 < 0.05 - 1e-6]

@@ -68,6 +68,12 @@ DEFAULTS = dict(
     hot_min_w=0.5,          # T1: parts dissipating >= this keep their spreading copper (router)
     hot_keep_mm=3.0,        # ... other nets pay hot_cost within this radius of hot-part pads
     hot_cost=3.0,
+    xtal_keep_mm=1.0,       # S10: quiet zone around crystal / oscillator pads & traces (mm)
+    xtal_cost=4.0,          # router: extra cost per mm inside xtal_keep_mm for fast/diff/rf/switch nets
+    xtal_max_mm=15.0,       # sign-off: warn if a crystal net exceeds this length (mm)
+    fb_max_mm=15.0,         # sign-off: warn if a regulator feedback net exceeds this length (mm)
+    hv_threshold_v=60.0,    # H1: inter-net voltage difference (V) above which IPC-2221B spacing applies
+    hv_col='B4',            # IPC-2221B Table 6-1 column ('B1' inner, 'B2' outer bare, 'B4' outer masked)
 )
 
 KINDS = ('power', 'ground', 'switch', 'rf', 'diff', 'fast', 'signal')
@@ -100,17 +106,63 @@ def _voltage_from_name(name):
     return float(m.group(1)) if m else None
 
 
+def _infer_diff_from_name(name, base, names):
+    """Infer differential pair (zdiff, mate_name, skew_group) from net name alone when netclass is Default."""
+    # (prefix_regex, default_zdiff, suffix_pairs)
+    specs = (
+        (r'^(USB\w*|D[+-])$', 90.0,
+         (('_DP', '_DM'), ('_DM', '_DP'), ('_D+', '_D-'), ('_D-', '_D+'),
+          ('D+', 'D-'), ('D-', 'D+'), ('DP', 'DM'), ('DM', 'DP'),
+          ('_P', '_N'), ('_N', '_P'), ('+', '-'), ('-', '+'))),
+        (r'^(ETH|MDI|LVDS|HDMI|TMDS|MIPI|DSI|CSI|PCIE|SATA|SGMII)\w*$', 100.0,
+         (('_P', '_N'), ('_N', '_P'), ('+', '-'), ('-', '+'))),
+        (r'^(CAN|RS485|RS422)\w*$', 120.0,
+         (('_P', '_N'), ('_N', '_P'), ('+', '-'), ('-', '+'),
+          ('_H', '_L'), ('_L', '_H'), ('H', 'L'), ('L', 'H'))),
+    )
+    for pat, zdiff, pairs in specs:
+        if not re.match(pat, base):
+            continue
+        for a, b in pairs:
+            if name.upper().endswith(a) and len(name) > len(a):
+                stem = name[:-len(a)]
+                # preserve case of original suffix when looking up mate
+                cand = stem + (b.lower() if name[-len(a):].islower() else b)
+                if cand in names and cand != name:
+                    return zdiff, cand, stem.rstrip('_') or stem
+                cand_u = stem + b
+                if cand_u in names and cand_u != name:
+                    return zdiff, cand_u, stem.rstrip('_') or stem
+        if base in ('D+', 'D-'):
+            mate = name[:-1] + ('-' if base == 'D+' else '+')
+            if mate in names and mate != name:
+                return 90.0, mate, name[:-1]
+    return None
+
+
+_RE_SWITCH = re.compile(r'^(SW\d*|LX\d*|VSW\d*|PHASE\d*|SW_[A-Z0-9]+|LX_[A-Z0-9]+)$')
+_RE_FEEDBACK = re.compile(r'^(V?FB\d*|VSENSE\d*|V?FB_[A-Z0-9]+|[A-Z0-9_]+_V?FB)$')
+_RE_CRYSTAL = re.compile(r'^(XTAL\w*|XIN\d*|XOUT\d*|OSC_?(IN|OUT|32|HSE|LSE)\w*|HSE_(IN|OUT)|LSE_(IN|OUT))$')
+_RE_XTAL_REF = re.compile(r'^Y\d+$')
+
+
 def infer(prob_d):
-    """Inferred per-net attributes from names, netclasses and planes (never currents). {name: dict}."""
+    """Inferred per-net attributes from names, netclasses, pads and planes (never currents). {name: dict}."""
     out = {}
-    plane_layers = {l['name'] for l in prob_d['layers'] if l['type'] == 'plane'}
-    plane_nets = {z['net'] for z in prob_d['zones'] if set(z['layers']) & plane_layers}
     names = {n['name'] for n in prob_d['nets']}
+    net_refs = {}
+    for p in prob_d.get('pads', ()):
+        nid = p.get('net', 0)
+        if nid > 0 and p.get('ref'):
+            net_refs.setdefault(nid, set()).add(p['ref'])
     for n in prob_d['nets']:
         name, nc = n['name'], n.get('netclass', 'Default')
         if not name or n['id'] == 0:
             continue
         base = name.lstrip('/').upper()
+        if base.startswith('UNCONNECTED-'):
+            out[name] = dict(kind='signal', src='inferred')
+            continue
         d = {}
         m = re.match(r'^(DIFF|LINE|USB|ETH|LVDS)?(\d+)$', nc.upper())
         if re.match(r'^(D?GND|AGND|PGND|GND\w*|VSS)$', base):
@@ -132,7 +184,20 @@ def infer(prob_d):
         elif nc.lower() in ('power', 'poe', 'pwr') or base.startswith(('+', 'VBUS', 'VIN', 'VCC', 'VDD')):
             d['kind'] = 'power'
         else:
-            d['kind'] = 'signal'
+            dm = _infer_diff_from_name(name, base, names)
+            if dm:
+                d['kind'] = 'diff'
+                d['zdiff'], d['pair'], d['skew_group'] = dm
+            elif _RE_SWITCH.match(base):
+                d['kind'] = 'switch'
+            else:
+                d['kind'] = 'signal'
+        if d['kind'] == 'signal':
+            refs = net_refs.get(n['id'], ())
+            if _RE_CRYSTAL.match(base) or any(_RE_XTAL_REF.match(r) for r in refs):
+                d['role'] = 'crystal'
+            elif _RE_FEEDBACK.match(base):
+                d['role'] = 'feedback'
         v = _voltage_from_name(name)
         if v is not None and d['kind'] == 'power':
             d['voltage_v'] = v
@@ -202,6 +267,33 @@ class Physics:
         if k == 'signal' and fr and d.get('rise_ns') and d['rise_ns'] <= fr:
             return 'fast'
         return k
+
+    def role(self, net):
+        """Optional specialized net role ('crystal', 'feedback', etc.) or None."""
+        return self.net(net).get('role')
+
+    def voltage(self, net):
+        """Working / peak voltage (V) annotated or inferred for `net`, or 0.0."""
+        v = self.net(net).get('voltage_v')
+        return float(v) if v is not None else 0.0
+
+    def hv_spacing(self, net_a, net_b):
+        """H1: required IPC-2221B / explicit clearance (mm) between two nets, or 0.0 if within low-voltage threshold."""
+        D = self.defaults
+        thr = float(D.get('hv_threshold_v', 60.0))
+        col = D.get('hv_col', 'B4')
+        da, db = self.net(net_a), self.net(net_b)
+        va = float(da['voltage_v']) if da.get('voltage_v') is not None else 0.0
+        vb = float(db['voltage_v']) if db.get('voltage_v') is not None else 0.0
+        dv = abs(va - vb)
+        req = ipc.ipc2221b_spacing(dv, col) if dv >= thr else 0.0
+        ea = float(da.get('hv_clearance_mm') or 0.0)
+        eb = float(db.get('hv_clearance_mm') or 0.0)
+        if ea > 0 and (vb < thr or dv >= thr):
+            req = max(req, ea)
+        if eb > 0 and (va < thr or dv >= thr):
+            req = max(req, eb)
+        return req
 
     def current(self, net):
         """Design current (A) = annotated current x derate, or 0."""
@@ -313,6 +405,53 @@ def prepare(prob_d, log=print):
                 mat[new][j] = mat[j][new] = round(v, 6)
             mat[new][new] = mat[old][old]
             rep.append(f"xtalk {n['name']}: edge gap {gap:.3f} mm to other signal tracks / vias")
+    # H1 high-voltage clearance: nets with voltage_v >= hv_threshold_v (or explicit hv_clearance_mm) get their own
+    # clearance signature and IPC-2221B Table 6-1 spacing to lower-voltage / different-domain nets.
+    hv_thr = float(D.get('hv_threshold_v', 60.0))
+    hv_nets = [n for n in prob_d['nets'] if n['name'] and n['id'] > 0 and
+               (ph.voltage(n['name']) >= hv_thr or float(ph.net(n['name']).get('hv_clearance_mm') or 0.0) > 0)]
+    if hv_nets:
+        C = prob_d['clearance']
+        sigs, mat = C['signatures'], C['matrix']
+        matp = C.setdefault('matrix_pad', [list(row) for row in mat])
+        hv_ids = {n['id'] for n in hv_nets}
+        # First isolate every HV net into its own signature so low-voltage signatures never mix with HV.
+        hv_sigs = {}
+        for n in sorted(hv_nets, key=lambda n: n['id']):
+            old = n['cclass']
+            new = len(sigs)
+            sigs.append(list(sigs[old][:1]) + [f"{n['name']}#hv"])
+            for row in mat:
+                row.append(row[old])
+            mat.append(list(mat[old]))
+            for row in matp:
+                row.append(row[old])
+            matp.append(list(matp[old]))
+            n['cclass'] = new
+            hv_sigs[new] = n['name']
+        # Collect member net names for every signature after isolation.
+        sig_nets = {}
+        for n in prob_d['nets']:
+            if n['id'] > 0 and n['name']:
+                sig_nets.setdefault(n['cclass'], []).append(n['name'])
+        for new, name in sorted(hv_sigs.items()):
+            max_gap = 0.0
+            for j in range(len(sigs)):
+                if j == new:
+                    continue
+                other_names = sig_nets.get(j, [])
+                if not other_names:
+                    # Empty/unassigned signature (e.g. unnamed copper / GND-like 0 V): treat as 0 V domain
+                    gap = ph.hv_spacing(name, '')
+                else:
+                    gap = max((ph.hv_spacing(name, on) for on in other_names), default=0.0)
+                if gap > 0:
+                    mat[new][j] = mat[j][new] = round(max(mat[new][j], gap), 6)
+                    matp[new][j] = matp[j][new] = round(max(matp[new][j], gap), 6)
+                    max_gap = max(max_gap, gap)
+            if max_gap > 0:
+                rep.append(f"hv clearance {name}: {max_gap:.3f} mm to low-voltage domains "
+                           f"(V={ph.voltage(name):.0f} V, IPC-2221B {D.get('hv_col', 'B4')})")
     prob_d['physics']['_prepared'] = True
     for line in rep:
         log('physics: ' + line)

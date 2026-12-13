@@ -118,7 +118,42 @@ def build_profiles(router, log=print):
 
     sw_nets = {n for n in P.nets if n > 0 and ph.kind(P.nets[n]['name']) == 'switch'}
     pair_nets = {n for n in P.nets if n > 0 and ph.kind(P.nets[n]['name']) in ('diff', 'rf')}
+    xtal_nets = {n for n in P.nets if n > 0 and ph.role(P.nets[n]['name']) == 'crystal'}
     has_pair_tracks = any(t['net'] in pair_nets for t in P.d['tracks'])
+
+    def xtal_field(w):
+        key = ('xtal', round(w, 6))
+        if key not in fields:
+            f = np.zeros((M.nr, G.ny, G.nx), np.float32)
+            # Determine which routable layers share an unshielded region with each layer (no plane between them).
+            plane_set = set(plane_layers)
+            order = ph.layer_order
+            unshielded = {}
+            for li, L in enumerate(M.rl):
+                targets = [li]
+                if L in order:
+                    idx_l = order.index(L)
+                    for lj, L2 in enumerate(M.rl):
+                        if lj == li or L2 not in order:
+                            continue
+                        idx_2 = order.index(L2)
+                        lo, hi = min(idx_l, idx_2), max(idx_l, idx_2)
+                        if not any(order[k] in plane_set for k in range(lo + 1, hi)):
+                            targets.append(lj)
+                unshielded[li] = targets
+            masks = [Rr.blank(win) for _ in range(M.nr)]
+            rad = float(D.get('xtal_keep_mm', 1.0)) + w / 2
+            for li, L in enumerate(M.rl):
+                for c in P.copper(L):
+                    if c['net'] not in xtal_nets:
+                        continue
+                    for lj in unshielded[li]:
+                        Rr.add_prim(masks[lj], win, c['pts'], c['r'] + rad)
+            cost = np.float32(D.get('xtal_cost', 4.0))
+            for li in range(M.nr):
+                f[li] = masks[li] * cost
+            fields[key] = f
+        return key
 
     def neck_field(net):
         key = ('neck', net)
@@ -182,6 +217,9 @@ def build_profiles(router, log=print):
             base.append(keep_field(('pair', round(w, 6)), pair_nets, lambda c, w=w: D['pair_keep_mm'] + w / 2,
                                    D['pair_keep_cost'], tracks_only=True))
             stats['pair'] += 1
+        if k in ('fast', 'diff', 'rf', 'switch') and xtal_nets and n not in xtal_nets and D.get('xtal_cost', 0) > 0:
+            base.append(xtal_field(w))
+            stats['xtal'] += 1
         refs = tuple(sorted(hot))      # own nets too: they must enter the zone anyway, but not wander in it
         if refs and D['hot_cost'] > 0:
             base.append(hot_field(refs))
@@ -207,8 +245,8 @@ def build_profiles(router, log=print):
         for key in combo:
             extra[idx - 1] += fields[key]
     log(f'physics: {len(combos)} cost profiles for {len(net_prof)} nets (reference {stats["ref"]}, switch keep '
-        f'{stats["sw"]}, pair keep {stats["pair"]}, neck limit {stats["neck"]}, hot-part copper {stats["hot"]}: '
-        f'{sorted(hot)})')
+        f'{stats["sw"]}, pair keep {stats["pair"]}, xtal keep {stats["xtal"]}, neck limit {stats["neck"]}, '
+        f'hot-part copper {stats["hot"]}: {sorted(hot)})')
     return dict(extra=extra, net_prof=net_prof, names=[list(map(str, c)) for c in combos])
 
 
