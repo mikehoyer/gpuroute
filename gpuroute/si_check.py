@@ -112,14 +112,18 @@ def _layer_names(problem_d):
 
 
 def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
-                   max_return_via_mm=1.5, loss_budget_db=9.5, z_tol_pct=10.0):
+                   max_return_via_mm=1.5, loss_budget_db=9.5, z_tol_pct=10.0,
+                   max_next_db=-24.0, rise_time_ps=None):
     """Run a comprehensive quantitative Signal Integrity audit on `(problem_d, solution_d)`.
 
     Returns a JSON-serializable report dict with `ok` (bool), `failures` (list of human-readable
     strings), and per-category metrics (`impedance`, `diff_pairs`, `length_groups`, `via_stubs`,
-    `crosstalk`, `return_vias`, `insertion_loss`).
+    `crosstalk`, `tdr_profiles`, `return_vias`, `insertion_loss`).
     """
     st = _extract_stackup(problem_d, stackup)
+    if rise_time_ps is None:
+        # 20-80% rise time ~ 0.35 / (2 * f_nyquist) -> e.g. ~15-22 ps for 16 GHz PCIe Gen5
+        rise_time_ps = max(12.0, min(80.0, 350.0 / max(2.0 * f_nyquist_ghz, 1.0)))
     lnames = _layer_names(problem_d)
     outer_layers = {lnames[0], lnames[-1]}
     l_idx = {nm: i for i, nm in enumerate(lnames)}
@@ -349,16 +353,18 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
         if not ret_summary['ok']:
             failures.append(f"Return GND via median distance {ret_summary['median_mm']:.2f} mm > {max_return_via_mm:.2f} mm")
 
-    # 5. Crosstalk 3H spacing per layer
+    # 5. 2-D EM Multi-Conductor Crosstalk (NEXT/FEXT dB) & 3H spacing per layer
     xtalk = {}
     for ln in lnames:
         segs = [s for s in tracks_by_layer[ln]
-                if s[6] in hs_nets and math.hypot(s[2] - s[0], s[3] - s[1]) >= 1.0]
+                if s[6] in hs_nets and s[7] >= 1.0]
         if len(segs) < 2:
             continue
-        h_ref = st['h_outer'] if ln in outer_layers else max(st['h_inner1'], st['h_inner2'])
+        is_ms = ln in outer_layers
+        h_ref = st['h_outer'] if is_ms else max(st['h_inner1'], st['h_inner2'])
         h3 = 3.0 * h_ref
         min_gap = float('inf')
+        worst_pair = None
         lt_3h = 0
         for i, a in enumerate(segs):
             for b in segs[i + 1:]:
@@ -371,10 +377,91 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
                 d = _seg_seg_dist(a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]) - 0.5 * (a[4] + b[4])
                 if d < min_gap:
                     min_gap = d
+                    worst_pair = (a, b)
                 if d < h3:
                     lt_3h += 1
-        if min_gap < float('inf'):
-            xtalk[ln] = dict(min_gap_mm=round(min_gap, 4), rule_3h_mm=round(h3, 4), pairs_below_3h=lt_3h)
+        if min_gap < float('inf') and worst_pair is not None:
+            wa, wb = worst_pair[0][4], worst_pair[1][4]
+            c_len = min(worst_pair[0][7], worst_pair[1][7])
+            mc = fs.multiconductor_matrix(
+                st['h_outer'] if is_ms else st['h_inner1'],
+                st['h_inner2'],
+                st['t_outer'] if is_ms else st['t_inner'],
+                (wa, wb), (max(0.02, min_gap),), st['er'],
+                microstrip=is_ms, tm=st['tm'], er_m=st['er_m'],
+                coupled_len_mm=c_len, rise_time_ps=rise_time_ps,
+            )
+            ok_x = mc['next_db'] <= max_next_db
+            xtalk[ln] = dict(
+                min_gap_mm=round(min_gap, 4), rule_3h_mm=round(h3, 4),
+                pairs_below_3h=lt_3h,
+                aggressor=worst_pair[0][6], victim=worst_pair[1][6],
+                next_db=mc['next_db'], fext_db=mc['fext_db'],
+                max_next_db=max_next_db, ok=ok_x,
+            )
+            if not ok_x:
+                failures.append(
+                    f"Crosstalk NEXT on {ln} ({worst_pair[0][6]} vs {worst_pair[1][6]}, gap={min_gap:.3f} mm): "
+                    f"{mc['next_db']:.1f} dB > {max_next_db:.1f} dB"
+                )
+
+    # 5b. Segment-by-segment TDR impedance profile for declared diff pairs (including pad antipad compensation)
+    antipads = list(solution_d.get('antipads', ())) + list(problem_d.get('antipads', ()))
+    ap_by_net = defaultdict(list)
+    for ap_item in antipads:
+        if ap_item.get('net_name'):
+            ap_by_net[ap_item['net_name']].append(ap_item)
+    h_deep = st['h_outer'] + st['t_inner'] + st['h_inner1'] + st['t_inner'] + st['h_inner2']
+    pads_by_net = defaultdict(list)
+    for p in problem_d.get('pads', ()):
+        nm = id2nm.get(p.get('net', 0), '')
+        if nm:
+            pads_by_net[nm].append(p)
+
+    tdr_profiles = []
+    for dp in diff_pairs:
+        p_nm = dp['p']
+        segs = tracks_by_net[p_nm]
+        if not segs:
+            continue
+        s_act = float(dp.get('gap', max(0.08, 0.20 - segs[0][4])))
+        sections = []
+        # Pad impedance check (single-ended equivalent * 2 -> diff pad impedance)
+        for pad in pads_by_net.get(p_nm, ()):
+            if pad.get('kind', pad.get('type', 'smd')) != 'smd':
+                continue
+            sh = pad.get('shape') or {}
+            if isinstance(sh, dict) and 'pts' in sh and sh['pts']:
+                xs_p = [q[0] for q in sh['pts']]; ys_p = [q[1] for q in sh['pts']]
+                pw = min(max(xs_p) - min(xs_p), max(ys_p) - min(ys_p)) + 2.0 * float(sh.get('r', 0.0))
+            elif isinstance(sh, dict) and 'w' in sh:
+                pw = min(float(sh['w']), float(sh.get('h', sh['w'])))
+            else:
+                pw = 0.35
+            has_ap = any(ap.get('ref') == pad.get('ref') for ap in ap_by_net.get(p_nm, ()))
+            h_pad = h_deep if has_ap else st['h_outer']
+            z_pad_diff = 2.0 * fs.impedance(h_pad, st['t_outer'], max(0.05, pw), st['er'],
+                                            tm=st['tm'], er_m=st['er_m'])['z0']
+            sections.append(dict(kind='pad', ref=pad.get('ref', ''), antipad=has_ap, z_ohm=round(z_pad_diff, 1)))
+        # Trace layer sections
+        by_layer_w = {}
+        for s in segs:
+            key = (s[5], round(s[4], 4))
+            by_layer_w[key] = by_layer_w.get(key, 0.0) + s[7]
+        for (ln, w_s), tot_l in sorted(by_layer_w.items()):
+            if ln in outer_layers:
+                z_s = fs.impedance(st['h_outer'], st['t_outer'], w_s, st['er'],
+                                   tm=st['tm'], er_m=st['er_m'], s=s_act)['zdiff']
+            else:
+                z_s = fs.stripline_impedance(st['h_inner1'], st['h_inner2'], st['t_inner'],
+                                             w_s, st['er'], s=s_act)['zdiff']
+            sections.append(dict(kind='trace', layer=ln, length_mm=round(tot_l, 2), z_ohm=round(z_s, 1)))
+        zs_all = [sec['z_ohm'] for sec in sections]
+        tdr_profiles.append(dict(
+            name=dp.get('name', p_nm),
+            min_z_ohm=min(zs_all), max_z_ohm=max(zs_all),
+            sections=sections,
+        ))
 
     # 6. Insertion loss at Nyquist across longest high-speed net
     loss_checks = []
@@ -405,6 +492,7 @@ def audit_solution(problem_d, solution_d, stackup=None, f_nyquist_ghz=8.0,
         via_stubs=stub_vias,
         return_vias=ret_summary,
         crosstalk=xtalk,
+        tdr_profiles=tdr_profiles,
         insertion_loss=loss_checks,
     )
 

@@ -278,3 +278,138 @@ def stripline_width_for(z_target, H1, H2, t, er, s=None, diff=False, lo=0.03, hi
 def prop_delay_ps_per_mm(eps_eff):
     """Propagation delay in ps/mm for effective relative permittivity ``eps_eff``."""
     return math.sqrt(float(eps_eff)) / C0 * 1e9
+
+
+@lru_cache(maxsize=512)
+def _multiconductor_cached(H1, H2, t, widths, gaps, er, microstrip, tm, er_m, hmin, hmax):
+    """2-D quasi-TEM finite-volume solver returning exact N x N Maxwell C (F/m), L (H/m), and C0 (F/m)."""
+    n_cond = len(widths)
+    assert n_cond >= 2 and len(gaps) == n_cond - 1
+    total_span = sum(widths) + sum(gaps)
+    x_cur = -0.5 * total_span
+    lines = []
+    for k in range(n_cond):
+        lines.append((x_cur, x_cur + widths[k]))
+        x_cur += widths[k] + (gaps[k] if k < n_cond - 1 else 0.0)
+    side = max(8.0 * (H1 if microstrip else (H1 + H2)), 1.5)
+    half = 0.5 * total_span + side
+    xf = [e for ab in lines for e in ab]
+    if microstrip and tm > 0.0:
+        xf += [e - tm for e in xf] + [e + tm for e in xf]
+    xs = _lines(xf + [0.0], -half, half, hmin, hmax)
+    if microstrip:
+        top = max(10.0 * H1, 2.0)
+        yf = [H1, H1 + t] + ([H1 + tm, H1 + t + tm] if tm > 0.0 else [])
+        ys = _lines(yf + [0.0], 0.0, H1 + t + top, hmin, hmax)
+    else:
+        ys = _lines([0.0, H1, H1 + t, H1 + t + H2], 0.0, H1 + t + H2, hmin, hmax)
+
+    nx, ny = len(xs), len(ys)
+    XC = 0.5 * (xs[:-1] + xs[1:])[:, None]
+    YC = 0.5 * (ys[:-1] + ys[1:])[None, :]
+    if microstrip:
+        eps = np.ones((nx - 1, ny - 1))
+        eps[:, :] = np.where(YC < H1, float(er), 1.0)
+        copper_c = np.zeros_like(eps, bool)
+        for a, b in lines:
+            copper_c |= (XC > a) & (XC < b) & (YC > H1) & (YC < H1 + t)
+        if tm > 0.0:
+            coat = np.broadcast_to((YC > H1) & (YC < H1 + tm), eps.shape).copy()
+            for a, b in lines:
+                coat |= (XC > a - tm) & (XC < b + tm) & (YC > H1) & (YC < H1 + t + tm)
+            eps[coat & ~copper_c] = float(er_m)
+    else:
+        eps = np.full((nx - 1, ny - 1), float(er))
+
+    X, Y = np.meshgrid(xs, ys, indexing='ij')
+    tol = min(1e-6, 0.1 * hmin)
+    band = (Y >= H1 - tol) & (Y <= H1 + t + tol)
+    cond = np.zeros((nx, ny), np.int16)
+    for k, (a, b) in enumerate(lines):
+        cond[band & (X >= a - tol) & (X <= b + tol)] = k + 1
+    wall = np.zeros((nx, ny), bool)
+    wall[0, :] = wall[-1, :] = True
+    wall[:, 0] = wall[:, -1] = True
+    fixed = (cond != 0) | wall
+
+    # Build N unit excitations + N*(N-1)/2 pairwise sum excitations for exact Maxwell capacitance matrix
+    exc_specs = []
+    vfixes = []
+    for i in range(n_cond):
+        exc_specs.append((i, i))
+        vf = np.zeros((nx, ny))
+        vf[cond == i + 1] = 1.0
+        vfixes.append(vf)
+    for i in range(n_cond):
+        for j in range(i + 1, n_cond):
+            exc_specs.append((i, j))
+            vf = np.zeros((nx, ny))
+            vf[cond == i + 1] = 1.0
+            vf[cond == j + 1] = 1.0
+            vfixes.append(vf)
+
+    ed = _solve_many(xs, ys, eps, fixed, vfixes)
+    ea = _solve_many(xs, ys, np.ones_like(eps), fixed, vfixes)
+
+    def _assemble_c(energies):
+        C = np.zeros((n_cond, n_cond), dtype=np.float64)
+        for (i, j), e in zip(exc_specs, energies):
+            if i == j:
+                C[i, i] = EPS0 * e
+        for (i, j), e in zip(exc_specs, energies):
+            if i != j:
+                cij = 0.5 * (EPS0 * e - C[i, i] - C[j, j])
+                C[i, j] = cij
+                C[j, i] = cij
+        return C
+
+    C = _assemble_c(ed)
+    C0_mat = _assemble_c(ea)
+    L = np.linalg.inv(C0_mat) / (C0 * C0)
+    L = 0.5 * (L + L.T)
+    return C.tolist(), L.tolist(), C0_mat.tolist()
+
+
+def multiconductor_matrix(H1, H2, t, widths, gaps, er, microstrip=False, tm=0.015, er_m=3.5,
+                          hmin=0.0025, hmax=0.05, coupled_len_mm=20.0, rise_time_ps=25.0):
+    """Solve exact N x N per-unit-length Maxwell C (F/m), L (H/m), and adjacent NEXT/FEXT crosstalk (dB).
+
+    Parameters:
+      H1, H2      : dielectric heights below and above conductors (mm; H2 ignored when `microstrip=True`).
+      t           : conductor thickness (mm).
+      widths      : sequence of N trace widths (mm).
+      gaps        : sequence of N-1 edge-to-edge gaps between adjacent traces (mm).
+      er          : substrate relative permittivity.
+      microstrip  : True for outer microstrip (with conformal mask tm, er_m), False for stripline.
+      coupled_len_mm, rise_time_ps : parallel coupling length and signal rise time for FEXT estimate.
+    """
+    C_l, L_l, C0_l = _multiconductor_cached(
+        round(float(H1), 6), round(float(H2), 6), round(float(t), 6),
+        tuple(round(float(w), 6) for w in widths),
+        tuple(round(float(g), 6) for g in gaps),
+        round(float(er), 6), bool(microstrip),
+        round(float(tm), 6), round(float(er_m), 6), hmin, hmax,
+    )
+    C = np.array(C_l, dtype=np.float64)
+    L = np.array(L_l, dtype=np.float64)
+    C0_m = np.array(C0_l, dtype=np.float64)
+    n = len(widths)
+    z_diag = [float(math.sqrt(L[i, i] / C[i, i])) for i in range(n)]
+    # Adjacent (0 <-> 1) saturated NEXT and FEXT
+    kc = float(abs(C[0, 1]) / math.sqrt(C[0, 0] * C[1, 1]))
+    kl = float(L[0, 1] / math.sqrt(L[0, 0] * L[1, 1]))
+    kb = 0.25 * (kc + kl)
+    next_db = 20.0 * math.log10(max(kb, 1e-12))
+    # Propagation delay from diagonal LC
+    td_s_per_m = math.sqrt(L[0, 0] * C[0, 0])
+    td_ps_per_mm = td_s_per_m * 1e9
+    kf_mag = abs(0.5 * (kc - kl)) * (td_ps_per_mm * float(coupled_len_mm)) / max(float(rise_time_ps), 1e-3)
+    fext_db = 20.0 * math.log10(min(1.0, max(kf_mag, 1e-12)))
+    return dict(
+        C=C_l, L=L_l, C0=C0_l,
+        z_diag_ohm=[round(z, 3) for z in z_diag],
+        kc=round(kc, 6), kl=round(kl, 6),
+        next_db=round(next_db, 2),
+        fext_db=round(fext_db, 2),
+        td_ps_per_mm=round(td_ps_per_mm, 4),
+    )

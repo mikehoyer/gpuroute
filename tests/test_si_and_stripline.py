@@ -239,11 +239,75 @@ def test_si_check_pass_and_fail_detection():
     print('  PASS test_si_check_pass_and_fail_detection')
 
 
+def test_multiconductor_next_fext_and_tdr():
+    """Verify exact 2-D multi-conductor C/L matrices, stripline FEXT=0 vs microstrip FEXT!=0,
+    monotonic NEXT decay with spacing, and si_check crosstalk/TDR reporting."""
+    import numpy as np
+    # 1. Homogeneous stripline: C and L symmetric, FEXT ~ 0 (kc == kl!), NEXT decays monotonically with gap
+    mc_sl_tight = fs.multiconductor_matrix(0.065, 0.065, 0.018, (0.075, 0.075), (0.080,), 3.25, microstrip=False)
+    mc_sl_wide = fs.multiconductor_matrix(0.065, 0.065, 0.018, (0.075, 0.075), (0.200,), 3.25, microstrip=False)
+    C = np.array(mc_sl_tight['C'])
+    L = np.array(mc_sl_tight['L'])
+    assert np.allclose(C, C.T, rtol=1e-9) and np.allclose(L, L.T, rtol=1e-9), 'C and L must be symmetric'
+    assert C[0, 1] < 0.0 and L[0, 1] > 0.0, 'Maxwell mutual C < 0 and mutual L > 0'
+    assert abs(mc_sl_tight['kc'] - mc_sl_tight['kl']) < 1e-4, f'homogeneous stripline must have kc==kl: {mc_sl_tight}'
+    assert mc_sl_tight['fext_db'] < -80.0, f'homogeneous stripline FEXT should be ~0 (-inf dB), got {mc_sl_tight["fext_db"]}'
+    assert mc_sl_wide['next_db'] < mc_sl_tight['next_db'] - 8.0, (
+        f'wider spacing must significantly reduce NEXT: {mc_sl_wide["next_db"]} vs {mc_sl_tight["next_db"]}'
+    )
+
+    # 2. Inhomogeneous microstrip: kc != kl -> non-zero FEXT!
+    mc_ms = fs.multiconductor_matrix(0.060, 0.060, 0.035, (0.100, 0.100), (0.100,), 3.25,
+                                     microstrip=True, tm=0.015, er_m=3.4, coupled_len_mm=25.0, rise_time_ps=20.0)
+    assert abs(mc_ms['kc'] - mc_ms['kl']) > 0.01, f'microstrip must have kc != kl: {mc_ms}'
+    assert mc_ms['fext_db'] > -60.0, f'inhomogeneous microstrip should have measurable FEXT: {mc_ms["fext_db"]}'
+
+    # 3. 3-conductor stripline matrix check
+    mc3 = fs.multiconductor_matrix(0.065, 0.065, 0.018, (0.075, 0.075, 0.075), (0.150, 0.150), 3.25)
+    C3 = np.array(mc3['C'])
+    assert C3.shape == (3, 3) and abs(C3[0, 1]) > abs(C3[0, 2]), 'nearest-neighbor coupling > next-nearest'
+
+    # 4. si_check flags tight NEXT failure and reports TDR pad uplift with antipads!
+    pads = [
+        _pad('C101', 1, 1, 4.0, 8.0, 0.55, 0.55, 'F.Cu'),
+        _pad('C102', 1, 2, 4.0, 8.8, 0.55, 0.55, 'F.Cu'),
+        _pad('U1', 1, 1, 24.0, 8.0, 0.30, 0.30, 'F.Cu'),
+        _pad('U1', 2, 2, 24.0, 8.8, 0.30, 0.30, 'F.Cu'),
+    ]
+    prob_d = _make_4l_problem(
+        [(1, 'A_P', 0.075), (2, 'A_N', 0.075), (3, 'B_P', 0.075), (4, 'B_N', 0.075)], pads,
+        diff_pairs=[
+            dict(name='A', p='A_P', n='A_N', width=0.075, gap=0.125, target_zdiff_ohm=85.0),
+            dict(name='B', p='B_P', n='B_N', width=0.075, gap=0.125, target_zdiff_ohm=85.0),
+        ],
+    )
+    # Place pair B extremely close to pair A (0.04 mm edge gap -> high NEXT > -24 dB -> FAIL!)
+    sol_xtalk_bad = dict(
+        tracks=[
+            dict(net_name='A_P', layer='In2.Cu', a=[4.0, 8.0], b=[24.0, 8.0], width=0.075),
+            dict(net_name='A_N', layer='In2.Cu', a=[4.0, 8.2], b=[24.0, 8.2], width=0.075),
+            dict(net_name='B_P', layer='In2.Cu', a=[4.0, 8.315], b=[24.0, 8.315], width=0.075),
+            dict(net_name='B_N', layer='In2.Cu', a=[4.0, 8.515], b=[24.0, 8.515], width=0.075),
+        ],
+        vias=[],
+    )
+    rep_x = si_check.audit_solution(prob_d, sol_xtalk_bad, f_nyquist_ghz=16.0, max_next_db=-24.0)
+    assert not rep_x['ok'] and any('Crosstalk NEXT' in f for f in rep_x['failures']), rep_x['failures']
+    assert rep_x['tdr_profiles'], 'expected TDR impedance profiles in si_check output'
+    z_pad_no_ap = [s['z_ohm'] for s in rep_x['tdr_profiles'][0]['sections'] if s['kind'] == 'pad' and s['ref'] == 'C101'][0]
+    sol_xtalk_bad['antipads'] = [dict(name='ap_c101', layer='In1.Cu', ref='C101', net_name='A_P', polygon=[[3, 7], [5, 7], [5, 9], [3, 9]])]
+    rep_ap = si_check.audit_solution(prob_d, sol_xtalk_bad, f_nyquist_ghz=16.0)
+    z_pad_with_ap = [s['z_ohm'] for s in rep_ap['tdr_profiles'][0]['sections'] if s['kind'] == 'pad' and s['ref'] == 'C101'][0]
+    assert z_pad_with_ap > z_pad_no_ap + 20.0, f'expected antipad TDR uplift: {z_pad_no_ap} -> {z_pad_with_ap}'
+    print(f'  PASS test_multiconductor_next_fext_and_tdr (SL NEXT={mc_sl_wide["next_db"]} dB, FEXT={mc_sl_tight["fext_db"]} dB, MS FEXT={mc_ms["fext_db"]} dB, pad TDR {z_pad_no_ap}->{z_pad_with_ap} ohm)')
+
+
 def main():
     test_stripline_fieldsolve()
     test_fanout_via_coupled_launch()
     test_coupled_trombone_and_delay_ps_matching()
     test_si_check_pass_and_fail_detection()
+    test_multiconductor_next_fext_and_tdr()
     print('ALL SI & STRIPLINE TESTS PASSED')
 
 
