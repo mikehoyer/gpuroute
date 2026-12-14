@@ -214,13 +214,21 @@ def _box_inside_outline(box, edge_segs, min_edge_mm=0.45):
     return True
 
 
-def _set_text_angle_deg(txt, deg):
+def _set_text_angle_deg(txt, deg, fp_orientation_deg=0.0):
+    """Set `FP_TEXT` orientation so the rendered text sits at `deg` in board world coordinates.
+
+    In KiCad `pcbnew`, `FP_TEXT` angle is stored relative to its parent footprint's orientation,
+    so we compensate by subtracting `fp_orientation_deg` and enabling `SetKeepUpright(True)`.
+    """
+    local_deg = (float(deg) - float(fp_orientation_deg)) % 360.0
     if hasattr(pcbnew, 'EDA_ANGLE') and hasattr(pcbnew, 'DEGREES_T'):
-        txt.SetTextAngle(pcbnew.EDA_ANGLE(float(deg), pcbnew.DEGREES_T))
+        txt.SetTextAngle(pcbnew.EDA_ANGLE(local_deg, pcbnew.DEGREES_T))
     elif hasattr(txt, 'SetTextAngleDegrees'):
-        txt.SetTextAngleDegrees(float(deg))
+        txt.SetTextAngleDegrees(local_deg)
     else:
-        txt.SetTextAngle(int(round(deg * 10)))
+        txt.SetTextAngle(int(round(local_deg * 10)))
+    if hasattr(txt, 'SetKeepUpright'):
+        txt.SetKeepUpright(True)
 
 
 def _text_box_mm(cx, cy, n_chars, font_h, stroke_w, angle_deg):
@@ -360,7 +368,8 @@ def place_clean_silkscreen_and_pin1(board, silk_mode='all'):
                 txt.SetVisible(True)
                 txt.SetTextSize(pcbnew.VECTOR2I(FM(font_h), FM(font_h)))
                 txt.SetTextThickness(FM(stroke_w))
-                _set_text_angle_deg(txt, ang)
+                fp_ang = float(fp.GetOrientationDegrees()) if hasattr(fp, 'GetOrientationDegrees') else 0.0
+                _set_text_angle_deg(txt, ang, fp_orientation_deg=fp_ang)
                 txt.SetPosition(pcbnew.VECTOR2I(FM(tx), FM(ty)))
                 psilk.append(box)
                 ref_placed += 1
@@ -368,8 +377,8 @@ def place_clean_silkscreen_and_pin1(board, silk_mode='all'):
                 txt.SetVisible(False)
                 ref_hidden += 1
 
-        # Add Pin-1 silkscreen dot marker on multi-pin ICs (>= 8 pads, top side, outside 3D body corner)
-        if not is_back and len(pads) >= 8 and not ref.startswith('J1'):
+        # Add Pin-1 silkscreen dot marker on multi-pin ICs (>= 8 pads, or >= 4-pin U* regulators/QFNs/uDFNs)
+        if not is_back and (len(pads) >= 8 or (ref.startswith('U') and len(pads) >= 4)) and not ref.startswith('J1'):
             p1 = next((p for p in pads if str(p.GetNumber()) in ('1', 'A1')), pads[0])
             p1x, p1y = p1.GetPosition().x / 1e6, p1.GetPosition().y / 1e6
             # Anchor near the nearest body corner to Pin 1 so the dot sits cleanly outside the 3D package
@@ -447,6 +456,9 @@ def add_fiducials(board, global_count=3):
         pad.SetPos0(pcbnew.VECTOR2I(0, 0))
         pad.SetPosition(pcbnew.VECTOR2I(FM(fx), FM(fy)))
         pad.SetLocalSolderMaskMargin(FM(0.50))  # 2.0 mm mask opening around 1.0 mm copper dot
+        # IPC-7351 optical copper clearance (> 0.50 mm mask expansion + 0.15 mm dam -> 0 solder_mask_bridge with F.Cu pours)
+        if hasattr(pad, 'SetLocalClearance'):
+            pad.SetLocalClearance(FM(0.65))
         lset = pcbnew.LSET()
         lset.AddLayer(pcbnew.F_Cu)
         lset.AddLayer(pcbnew.F_Mask)

@@ -1208,6 +1208,191 @@ def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', curr
     )
 
 
+def synthesize_star_ground_island(problem_d, solution_d, refs, net_name='GND', layer='F.Cu',
+                                  target_plane='In1.Cu', pad_margin_mm=0.28, clearance_mm=0.20,
+                                  via_pitch_mm=1.05, via_d=0.45, via_drill=0.20,
+                                  pad_via_clearance_mm=0.22):
+    """Synthesize a tight, pad-aligned top-layer star-ground copper island uniting the ground pads
+    of a switching power stage's high-di/dt components (`refs`, e.g. IC + input/output bypass caps)
+    together with a clustered stitching-via farm into `target_plane`.
+
+    Keeps vias strictly clear of non-GND obstacles AND SMD solder-paste pads (preventing solder
+    wicking during reflow unless vias are tented/plugged). Appends the star-GND pour into
+    `solution_d['power_pours']` (with `solid_pads=True`) and vias into `solution_d['vias']`.
+    """
+    ref_set = set(refs or ())
+    id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
+
+    def _pad_bbox(p):
+        sh = p.get('shape') or {}
+        px, py = float(p['pos'][0]), float(p['pos'][1])
+        if isinstance(sh, dict) and 'pts' in sh and sh['pts']:
+            r = float(sh.get('r', 0.0))
+            xs = [float(q[0]) for q in sh['pts']]; ys = [float(q[1]) for q in sh['pts']]
+            return (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
+        if isinstance(sh, dict) and 'w' in sh:
+            hw, hh = 0.5 * float(sh['w']), 0.5 * float(sh.get('h', sh['w']))
+            return (px - hw, py - hh, px + hw, py + hh)
+        return (px - 0.3, py - 0.3, px + 0.3, py + 0.3)
+
+    gnd_pads = []
+    all_layer_pads = []
+    for p in problem_d.get('pads', ()):
+        if layer not in p.get('layers', ()):
+            continue
+        bb = _pad_bbox(p)
+        nn = id2nm.get(p.get('net', 0), '')
+        all_layer_pads.append((nn, p.get('ref', ''), bb, p.get('pos')))
+        if nn == net_name and (not ref_set or p.get('ref', '') in ref_set):
+            gnd_pads.append(dict(ref=p.get('ref', ''), pos=(float(p['pos'][0]), float(p['pos'][1])), bbox=bb))
+
+    if len(gnd_pads) < 2:
+        return dict(ok=False, net_name=net_name, reason='need >= 2 matching GND pads on layer')
+
+    x0 = min(p['bbox'][0] for p in gnd_pads) - pad_margin_mm
+    y0 = min(p['bbox'][1] for p in gnd_pads) - pad_margin_mm
+    x1 = max(p['bbox'][2] for p in gnd_pads) + pad_margin_mm
+    y1 = max(p['bbox'][3] for p in gnd_pads) + pad_margin_mm
+    poly = [[round(x0, 4), round(y0, 4)], [round(x1, 4), round(y0, 4)],
+            [round(x1, 4), round(y1, 4)], [round(x0, 4), round(y1, 4)]]
+    island_mm2 = (x1 - x0) * (y1 - y0)
+    max_span = max(
+        math.hypot(a['pos'][0] - b['pos'][0], a['pos'][1] - b['pos'][1])
+        for i, a in enumerate(gnd_pads) for b in gnd_pads[i + 1:]
+    )
+
+    # Place clean aligned stitching-via cluster inside the star-GND island, avoiding all SMD pads (no paste wicking)
+    # and all non-GND copper obstacles.
+    stitched_vias = []
+    if target_plane is not None:
+        existing_v = list(problem_d.get('vias', ())) + list(solution_d.get('vias', ()))
+        r_v = 0.5 * via_d
+        vx = x0 + max(0.35, r_v + 0.12)
+        while vx <= x1 - max(0.35, r_v + 0.12) + 1e-6:
+            vy = y0 + max(0.35, r_v + 0.12)
+            while vy <= y1 - max(0.35, r_v + 0.12) + 1e-6:
+                ok_v = True
+                for nn, _ref, (bx0, by0, bx1, by1), _pos in all_layer_pads:
+                    pad_clr = clearance_mm if nn != net_name else pad_via_clearance_mm
+                    if (bx0 - r_v - pad_clr) <= vx <= (bx1 + r_v + pad_clr) and \
+                       (by0 - r_v - pad_clr) <= vy <= (by1 + r_v + pad_clr):
+                        ok_v = False
+                        break
+                if ok_v:
+                    for ev in existing_v + stitched_vias:
+                        ep = ev.get('pos', (0.0, 0.0))
+                        ed = float(ev.get('diameter', via_d))
+                        if math.hypot(vx - float(ep[0]), vy - float(ep[1])) < 0.5 * (via_d + ed) + clearance_mm:
+                            ok_v = False
+                            break
+                if ok_v:
+                    stitched_vias.append(dict(
+                        net_name=net_name, pos=[round(vx, 4), round(vy, 4)],
+                        diameter=via_d, drill=via_drill,
+                        span=[layer, target_plane], via_type='through', physics=True,
+                    ))
+                vy += via_pitch_mm
+            vx += via_pitch_mm
+
+    pour_entry = dict(
+        net_name=net_name, layer=layer, polygon=poly,
+        clearance=clearance_mm, min_width=0.18, priority=2, solid_pads=True,
+        kind='star_ground_island', refs=sorted({p['ref'] for p in gnd_pads}),
+    )
+    solution_d.setdefault('power_pours', []).append(pour_entry)
+    solution_d.setdefault('vias', []).extend(stitched_vias)
+    return dict(
+        ok=True, net_name=net_name, layer=layer,
+        refs=sorted({p['ref'] for p in gnd_pads}),
+        island_mm2=round(island_mm2, 2),
+        direct_return_span_mm=round(max_span, 2),
+        vias_added=len(stitched_vias),
+        polygon=poly,
+    )
+
+
+def audit_inductor_keepout(problem_d, solution_d, inductor_prefixes=('L',), sensitive_nets=(),
+                           layer_plane_shield=True):
+    """Audit routed tracks for sensitive/high-Z traces passing directly beneath power inductor
+    bodies (`L*`), which couples switching magnetic flux (dPhi/dt) and stray capacitance.
+
+    When `layer_plane_shield=True` and the board has >= 4 layers (solid inner GND reference plane
+    between outer layers), opposite-side tracks are marked `'warning'` (magnetic flux only) while
+    same-layer or 2-layer unshielded crossings are marked `'error'`.
+    """
+    layers = [L['name'] for L in problem_d.get('layers', ())]
+    has_inner_plane = len(layers) >= 4 and layer_plane_shield
+    sens_set = set(sensitive_nets or ())
+
+    # Build inductor footprint bounding boxes from their pads
+    by_ref = {}
+    for p in problem_d.get('pads', ()):
+        ref = str(p.get('ref', ''))
+        if any(ref.startswith(pref) for pref in inductor_prefixes):
+            by_ref.setdefault(ref, []).append(p)
+
+    inductors = []
+    for ref, pads in by_ref.items():
+        if len(pads) < 2:
+            continue
+        xs = [float(p['pos'][0]) for p in pads]
+        ys = [float(p['pos'][1]) for p in pads]
+        # Core region lies strictly between the two terminal pads
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        if (x1 - x0) >= (y1 - y0):
+            # Horizontal inductor
+            box = (x0 + 0.15, y0 - 0.55, x1 - 0.15, y1 + 0.55)
+        else:
+            # Vertical inductor
+            box = (x0 - 0.55, y0 + 0.15, x1 + 0.55, y1 - 0.15)
+        ind_layer = pads[0].get('layers', ['F.Cu'])[0]
+        ind_nets = {p.get('net', 0) for p in pads}
+        inductors.append((ref, ind_layer, ind_nets, box))
+
+    id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
+    findings = []
+    for tr in solution_d.get('tracks', ()):
+        nn = tr.get('net_name') or id2nm.get(tr.get('net', 0), '')
+        if sens_set and nn not in sens_set:
+            continue
+        a = tr.get('a') or (tr.get('x1', 0.0), tr.get('y1', 0.0))
+        b = tr.get('b') or (tr.get('x2', 0.0), tr.get('y2', 0.0))
+        t_layer = tr.get('layer', 'F.Cu')
+        ax, ay, bx, by = float(a[0]), float(a[1]), float(b[0]), float(b[1])
+        seg_l = math.hypot(bx - ax, by - ay)
+        if seg_l < 1e-6:
+            continue
+        for ref, ind_layer, ind_nets, (x0, y0, x1, y1) in inductors:
+            # Skip nets actually connected to this inductor's own pads
+            ind_net_names = {id2nm.get(nid, '') for nid in ind_nets}
+            if nn in ind_net_names or nn == 'GND':
+                continue
+            # Sample 21 points along the segment to measure exact overlap inside the inductor core box
+            hits = 0
+            for k in range(21):
+                u = k / 20.0
+                px = ax + u * (bx - ax)
+                py = ay + u * (by - ay)
+                if x0 <= px <= x1 and y0 <= py <= y1:
+                    hits += 1
+            if hits >= 2:
+                overlap_mm = round(seg_l * (hits - 1) / 20.0, 2)
+                shielded = has_inner_plane and (t_layer != ind_layer)
+                findings.append(dict(
+                    inductor=ref, net=nn, layer=t_layer, inductor_layer=ind_layer,
+                    overlap_mm=overlap_mm,
+                    severity='warning' if shielded else 'error',
+                    message=(f"Net '{nn}' on {t_layer} runs {overlap_mm:.2f} mm beneath inductor {ref} "
+                             f"({ind_layer}); keep high-Z/sensitive traces outside inductor core keepout."),
+                ))
+    return dict(
+        ok=(not any(f['severity'] == 'error' for f in findings)),
+        inductors_checked=len(inductors),
+        findings=findings,
+    )
+
+
 def main():
     """python3 -m gpuroute.physroute problem.json solution.json out.json: (re)apply the post-route passes to a
     solution (earlier physics additions are dropped first)."""

@@ -185,7 +185,11 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         z.SetLocalClearance(FM(float(pp.get('clearance', 0.15))))
         z.SetMinThickness(FM(float(pp.get('min_width', 0.12))))
         if hasattr(z, 'SetPadConnection'):
-            z.SetPadConnection(getattr(pcbnew, 'ZONE_CONNECTION_FULL', 2))
+            solid = bool(pp.get('solid_pads', True))
+            z.SetPadConnection(getattr(pcbnew, 'ZONE_CONNECTION_FULL', 2) if solid
+                               else getattr(pcbnew, 'ZONE_CONNECTION_THERMAL', 1))
+        if hasattr(z, 'SetIslandRemovalMode') and hasattr(pcbnew, 'ISLAND_REMOVAL_MODE_ALWAYS'):
+            z.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_ALWAYS)
         ol = z.Outline()
         idx_o = ol.NewOutline()
         for q in pts:

@@ -359,12 +359,132 @@ def test_prune_dangling_vias_and_stubs():
         print('  PASS test_prune_dangling_vias_and_stubs (1 unused via + 1 orphaned stub pruned, GND preserved, 0 dangling DRC)')
 
 
+def test_star_ground_island_and_inductor_keepout():
+    """Verify synthesize_star_ground_island builds a tight pad-aligned star-GND copper island +
+    paste-clear stitching via cluster, and audit_inductor_keepout flags unshielded traces under L*."""
+    from gpuroute.physroute import synthesize_star_ground_island, audit_inductor_keepout
+
+    prob_d = dict(
+        layers=[dict(name='F.Cu', id=0), dict(name='In1.Cu', id=1), dict(name='In2.Cu', id=2), dict(name='B.Cu', id=3)],
+        nets=[dict(id=1, name='GND'), dict(id=2, name='VSTOR'), dict(id=3, name='LX'),
+              dict(id=4, name='+3V0'), dict(id=5, name='EN')],
+        pads=[
+            dict(ref='U3', num='3', net=1, pos=[16.95, 8.95], layers=['F.Cu'], shape=dict(w=0.68, h=0.34)),
+            dict(ref='U3', num='2', net=3, pos=[16.95, 9.60], layers=['F.Cu'], shape=dict(w=0.68, h=0.34)),
+            dict(ref='C8', num='2', net=1, pos=[16.78, 7.50], layers=['F.Cu'], shape=dict(w=0.80, h=0.95)),
+            dict(ref='C9', num='1', net=1, pos=[18.75, 9.07], layers=['F.Cu'], shape=dict(w=0.62, h=0.56)),
+            dict(ref='C11', num='2', net=1, pos=[20.45, 8.78], layers=['F.Cu'], shape=dict(w=0.95, h=0.80)),
+            dict(ref='L2', num='1', net=2, pos=[15.05, 12.25], layers=['F.Cu'], shape=dict(w=0.90, h=1.35)),
+            dict(ref='L2', num='2', net=3, pos=[16.95, 12.25], layers=['F.Cu'], shape=dict(w=0.90, h=1.35)),
+        ],
+        vias=[],
+    )
+    sol = dict(tracks=[], vias=[])
+    rep = synthesize_star_ground_island(
+        prob_d, sol, refs=('U3', 'C8', 'C9', 'C11'),
+        net_name='GND', layer='F.Cu', target_plane='In1.Cu',
+        pad_margin_mm=0.35, via_pitch_mm=1.0,
+    )
+    assert rep['ok'], rep
+    assert set(rep['refs']) == {'U3', 'C8', 'C9', 'C11'}, rep
+    assert rep['vias_added'] >= 2, f'expected clustered stitching vias inside star-GND island, got {rep}'
+    assert len(sol.get('power_pours', [])) == 1
+    assert sol['power_pours'][0]['solid_pads'] is True
+    assert sol['power_pours'][0]['kind'] == 'star_ground_island'
+
+    # Audit inductor keepout: 1) clean trace beside L2 -> 0 findings; 2) EN under L2 on 2L -> error; 3) 4L opposite side -> warning
+    sol_clean = dict(tracks=[dict(net_name='EN', layer='F.Cu', a=[13.2, 10.7], b=[15.0, 10.25], width=0.18)])
+    a_clean = audit_inductor_keepout(prob_d, sol_clean, sensitive_nets=('EN',))
+    assert a_clean['ok'] and len(a_clean['findings']) == 0, a_clean
+
+    sol_bad = dict(tracks=[dict(net_name='EN', layer='B.Cu', a=[16.0, 11.2], b=[16.0, 13.5], width=0.18)])
+    prob_2l = dict(prob_d, layers=[dict(name='F.Cu', id=0), dict(name='B.Cu', id=1)])
+    a_2l = audit_inductor_keepout(prob_2l, sol_bad, sensitive_nets=('EN',))
+    assert not a_2l['ok'] and a_2l['findings'][0]['severity'] == 'error', a_2l
+
+    a_4l = audit_inductor_keepout(prob_d, sol_bad, sensitive_nets=('EN',))
+    assert a_4l['ok'] and len(a_4l['findings']) == 1 and a_4l['findings'][0]['severity'] == 'warning', a_4l
+    print(f"  PASS test_star_ground_island_and_inductor_keepout (island={rep['island_mm2']} mm2, {rep['vias_added']} vias, keepout audit ok)")
+
+
+def test_dfm_rotated_silk_pin1_and_fiducial_clearance():
+    """Verify dfm_polish compensates rotated footprints for true 0-deg world horizontal silkscreen,
+    places Pin-1 dots on 6-pin U* regulators, and sets 0.65 mm fiducial clearance (0 solder_mask_bridge with F.Cu pour)."""
+    try:
+        import pcbnew
+    except ImportError:
+        print('  SKIP test_dfm_rotated_silk_pin1_and_fiducial_clearance (pcbnew not installed)')
+        return
+    from gpuroute.kicad import dfm_polish
+
+    with tempfile.TemporaryDirectory(prefix='gpuroute-dfm-fix-') as td:
+        td = Path(td)
+        board = pcbnew.BOARD()
+        board.SetCopperLayerCount(2)
+        ds = board.GetDesignSettings()
+        ds.m_SolderMaskMinWidth = int(0.08 * 1e6)
+        ni_g = pcbnew.NETINFO_ITEM(board, 'GND', 1)
+        board.Add(ni_g)
+        for a, b in [((0, 0), (30, 0)), ((30, 0), (30, 20)), ((30, 20), (0, 20)), ((0, 20), (0, 0))]:
+            sh = pcbnew.PCB_SHAPE(board); sh.SetShape(pcbnew.SHAPE_T_SEGMENT); sh.SetLayer(pcbnew.Edge_Cuts)
+            sh.SetStart(pcbnew.VECTOR2I(int(a[0] * 1e6), int(a[1] * 1e6)))
+            sh.SetEnd(pcbnew.VECTOR2I(int(b[0] * 1e6), int(b[1] * 1e6)))
+            sh.SetWidth(int(0.12 * 1e6)); board.Add(sh)
+
+        # 6-pin regulator U3 rotated -90 deg
+        fp = pcbnew.FOOTPRINT(board)
+        fp.SetReference('U3')
+        fp.SetPosition(pcbnew.VECTOR2I(int(15.0 * 1e6), int(10.0 * 1e6)))
+        for idx, (dx, dy) in enumerate([(-0.95, -0.65), (-0.95, 0.0), (-0.95, 0.65), (0.95, 0.65), (0.95, 0.0), (0.95, -0.65)], 1):
+            p = pcbnew.PAD(fp); p.SetNumber(str(idx)); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetSize(pcbnew.VECTOR2I(int(0.6 * 1e6), int(0.32 * 1e6)))
+            p.SetPos0(pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
+            p.SetPosition(pcbnew.VECTOR2I(int((15.0 + dx) * 1e6), int((10.0 + dy) * 1e6)))
+            p.SetLayerSet(p.SMDMask()); fp.Add(p)
+        fp.SetOrientationDegrees(-90.0)
+        board.Add(fp)
+
+        # Full F.Cu GND pour so fiducial clearance is tested against solder_mask_bridge DRC!
+        z = pcbnew.ZONE(board); z.SetNet(ni_g); z.SetLayer(pcbnew.F_Cu)
+        z.SetLocalClearance(int(0.20 * 1e6))
+        ol = z.Outline(); i0 = ol.NewOutline()
+        for qx, qy in ((1, 1), (29, 1), (29, 19), (1, 19)):
+            ol.Append(int(qx * 1e6), int(qy * 1e6), i0)
+        board.Add(z)
+
+        p_in = td / 'rot.kicad_pcb'
+        pcbnew.SaveBoard(str(p_in), board)
+        pstats = dfm_polish.polish_board(p_in, p_in, silk_mode='all')
+        assert pstats['pin1_markers'] >= 1, f'expected Pin-1 dot on 6-pin U3, got {pstats}'
+        assert pstats['fiducials'] == 3, pstats
+
+        b2 = pcbnew.LoadBoard(str(p_in))
+        pcbnew.ZONE_FILLER(b2).Fill(b2.Zones())
+        pcbnew.SaveBoard(str(p_in), b2)
+
+        b3 = pcbnew.LoadBoard(str(p_in))
+        u3 = b3.FindFootprintByReference('U3')
+        # World angle = (fp_orientation + local_text_angle) % 180 should be 0 (horizontal)!
+        fp_ang = float(u3.GetOrientationDegrees())
+        txt_ang = float(u3.Reference().GetTextAngleDegrees())
+        world_ang = (fp_ang + txt_ang) % 180.0
+        assert min(world_ang, 180.0 - world_ang) < 1.0, f'expected horizontal world angle, got fp={fp_ang}, txt={txt_ang}, world={world_ang}'
+
+        drc_p = td / 'drc.rpt'
+        pcbnew.WriteDRCReport(b3, str(drc_p), pcbnew.EDA_UNITS_MILLIMETRES, True)
+        dtxt = drc_p.read_text()
+        assert '[solder_mask_bridge]' not in dtxt, dtxt
+        print(f'  PASS test_dfm_rotated_silk_pin1_and_fiducial_clearance (world_ang={world_ang:.1f} deg, pin1={pstats["pin1_markers"]}, 0 solder_mask_bridge)')
+
+
 def main():
     test_tapered_neckdowns()
     test_power_polygon_ir_drop()
     test_kicad_teardrops_and_dfm_polish()
     test_silkscreen_modes_all_ics_none()
     test_prune_dangling_vias_and_stubs()
+    test_star_ground_island_and_inductor_keepout()
+    test_dfm_rotated_silk_pin1_and_fiducial_clearance()
     print('ALL DFM & PDN POLISH TESTS PASSED')
 
 
