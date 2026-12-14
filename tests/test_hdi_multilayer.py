@@ -307,6 +307,12 @@ def test_jlc_hdi_staggered_bga_fanout():
     assert not fails, f'jlc_hdi DFM fails: {fails}'
     uv_rows = [r for r in rep.rows if r['check'] == 'microvia aspect ratio']
     assert uv_rows and uv_rows[0]['status'] == 'PASS', uv_rows
+    # Also verify signals='all' on fine-pitch 0.5mm jlc_hdi keeps Ring 0 on F.Cu (no inner via wall!) and uses VIPPO first
+    fo_all = fanout.Fanout(copy.deepcopy(raw), rules.load('fanout'), fab='jlc_hdi', signals='all', log=lambda s: None)
+    fo_all.run(['U1'])
+    st_all = fo_all.summary()['parts']['U1']
+    assert st_all['need'].get('top', 0) >= 14 and st_all['result'].get('failed', 0) == 0, st_all
+    assert st_all['result'].get('via-in-pad', 0) > 0 and st_all['result'].get('dogbone', 0) == 0, st_all
     print(f'jlc_hdi staggered 8L 0.5mm BGA ({len(fo.vias)} blind/micro vias, {len(sol["tracks"])} tracks, 0 DFM fails): PASS')
 
 

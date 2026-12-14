@@ -734,11 +734,41 @@ class Fanout:
         n_s = max(0, int(math.floor((part.pitch - pad_d - cl + 1e-9) / (self.neck_w + cl))))
         part.surface_rings = 1 + n_s if n_s >= 1 else 1
         part.channel_traces = n_s
+        # On fine-pitch HDI BGAs (<= 0.65 mm), keep ring 0 on the outer layer even with signals='all'
+        # so ring-0 vias never form an impassable inner-layer via wall blocking ring 1 / ring 2 escapes.
+        fine_hdi = bool(self.prof.get('hdi')) and part.pitch <= 0.65
         for k, rg in g['ring'].items():
-            if need[k] == 'top' and (rg >= part.surface_rings or self.signals == 'all'):
-                need[k] = 'via'
+            if need[k] == 'top':
+                if rg >= part.surface_rings or (self.signals == 'all' and not (fine_hdi and rg == 0)):
+                    need[k] = 'via'
 
     # ------------------------------------------------------------ via placement per class
+    def _try_bga_vip(self, part, p, net, c, ring_idx):
+        vip = self.prof.get('vip')
+        if not (vip and vip.get('allowed')):
+            return None
+        land = min(pad_extent(p)[1:3])
+        probe_span = self._target_span(net, part.layer, 'vip-type-vii', {'microvia': True}, ring_idx=ring_idx)[1]
+        # Allow laser microvia on 1-2 dielectric spans (<= 3 layers) and stacked 2+N+2 microvias (<= 4 layers)
+        short_span = len(probe_span) <= 3 and len(probe_span) < len(self.layers)
+        stacked_span = bool(self.prof.get('hdi')) and len(probe_span) <= 4 and len(probe_span) < len(self.layers)
+        vv = sorted(vip['vias'], key=lambda o: (
+            o['pad'] > land + 1e-6,
+            not (o.get('microvia') and short_span),
+            -o['pad'] if o['pad'] <= land + 1e-6 else o['pad'],
+            o['drill'],
+        ))
+        pos = tuple(c)
+        for opt in vv:
+            if opt.get('microvia') and not (short_span or stacked_span):
+                continue
+            _, vlays, _ = self._target_span(net, part.layer, 'vip-type-vii', opt, ring_idx=ring_idx)
+            if self.via_ok(net, pos, opt, part.ref, vip=True, span_layers=vlays):
+                self.commit(part.ref, p['num'], net, part.layer, [pos], pos, opt, 'vip-type-vii',
+                            ring_idx=ring_idx)
+                return dict(status='via-in-pad', option=opt['name'], floor=False)
+        return None
+
     def place_bga(self, part, k, need_k):
         p = part.pads[k]
         net = p['net']
@@ -751,6 +781,11 @@ class Fanout:
         dirs = [(sx, sy), (sx, -sy), (-sx, sy), (-sx, -sy)]
         h = part.pitch / 2
         ring_idx = None if need_k == 'plane' else max(0, part.grid['ring'][k] - part.surface_rings)
+        # On fine-pitch HDI BGAs (<= 0.60 mm), try concentric VIPPO first to keep routing channels clear
+        if bool(self.prof.get('hdi')) and part.pitch <= 0.60:
+            res = self._try_bga_vip(part, p, net, c, ring_idx)
+            if res is not None:
+                return res
         for floor in (False, True):
             for opt in self.options():
                 _, vlays, _ = self._target_span(net, part.layer, 'through', opt, ring_idx=ring_idx)
@@ -761,28 +796,9 @@ class Fanout:
                         self.commit(part.ref, p['num'], net, part.layer, [tuple(c), pos], pos, opt, 'through',
                                     ring_idx=ring_idx)
                         return dict(status='dogbone', option=opt['name'], floor=floor, dir=(dx, dy))
-        vip = self.prof.get('vip')
-        if vip and vip.get('allowed'):
-            # the largest via of the profile whose pad fits inside the land, else the smallest that is legal
-            # (preferring laser microvias for shallow 1-2 dielectric blind spans, mechanical POFV for deeper spans)
-            land = min(pad_extent(p)[1:3])
-            probe_span = self._target_span(net, part.layer, 'vip-type-vii', {'microvia': True}, ring_idx=ring_idx)[1]
-            short_span = len(probe_span) <= 3 and len(probe_span) < len(self.layers)
-            vv = sorted(vip['vias'], key=lambda o: (
-                o['pad'] > land + 1e-6,
-                not (o.get('microvia') and short_span),
-                -o['pad'] if o['pad'] <= land + 1e-6 else o['pad'],
-                o['drill'],
-            ))
-            pos = tuple(c)
-            for opt in vv:
-                if opt.get('microvia') and not short_span:
-                    continue
-                _, vlays, _ = self._target_span(net, part.layer, 'vip-type-vii', opt, ring_idx=ring_idx)
-                if self.via_ok(net, pos, opt, part.ref, vip=True, span_layers=vlays):
-                    self.commit(part.ref, p['num'], net, part.layer, [pos], pos, opt, 'vip-type-vii',
-                                ring_idx=ring_idx)
-                    return dict(status='via-in-pad', option=opt['name'], floor=False)
+        res = self._try_bga_vip(part, p, net, c, ring_idx)
+        if res is not None:
+            return res
         return dict(status='failed')
 
     def row_tiers(self, part, row, need):

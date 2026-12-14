@@ -9,8 +9,10 @@ Nets are matched by name. Zone fill runs on a saved and reloaded board (filling 
 segfault in KiCad 7). DRC report: out_dir/drc.rpt; a summary is printed and written to out_dir/drc.json.
 """
 import argparse
+from collections import defaultdict
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -290,6 +292,146 @@ def add_native_teardrops(board, max_track_ratio=0.72, length_mult=1.15, min_clea
     return added
 
 
+def _pt_seg_dist_mm(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    if l2 < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def prune_dangling_vias_and_stubs(board):
+    """Remove unused pre-placed signal vias (< 2 distinct connected copper layers) and orphaned
+    outer-layer fanout stubs left unconnected after routing, skipping all power/GND plane nets.
+
+    Returns `(pruned_vias, pruned_stubs)`.
+    """
+    # Collect ordered copper layer IDs on this board (top -> bottom)
+    cu_ids = []
+    for lid in range(pcbnew.PCB_LAYER_ID_COUNT):
+        if board.IsLayerEnabled(lid) and pcbnew.IsCopperLayer(lid):
+            cu_ids.append(lid)
+    if not cu_ids:
+        return 0, 0
+    id2idx = {lid: i for i, lid in enumerate(cu_ids)}
+
+    # Protect all GND and zone-owning power nets
+    pwr_nets = {'', 'GND', 'DGND', 'AGND', 'PGND', 'VSS', 'GND_CHASSIS'}
+    for z in board.Zones():
+        if not z.GetIsRuleArea():
+            zn = z.GetNetname()
+            if zn:
+                pwr_nets.add(zn)
+
+    def _is_pwr(nm):
+        u = nm.upper().lstrip('/')
+        return nm in pwr_nets or u.startswith(('GND', 'PGND', 'AGND', 'DGND', 'VSS'))
+
+    # Index tracks/arcs by (net_name, layer_id) and pads by (net_name, layer_id)
+    trk_segs = defaultdict(list)
+    for item in board.GetTracks():
+        if isinstance(item, pcbnew.PCB_VIA):
+            continue
+        nm = item.GetNetname()
+        lid = item.GetLayer()
+        a, b = item.GetStart(), item.GetEnd()
+        hw = 0.5 * item.GetWidth() / 1e6
+        trk_segs[(nm, lid)].append((a.x / 1e6, a.y / 1e6, b.x / 1e6, b.y / 1e6, hw))
+
+    pad_pts = defaultdict(list)
+    for fp in board.GetFootprints():
+        for p in fp.Pads():
+            nm = p.GetNetname()
+            pos, sz = p.GetPosition(), p.GetSize()
+            px, py = pos.x / 1e6, pos.y / 1e6
+            pr = 0.5 * max(sz.x, sz.y) / 1e6
+            lset = p.GetLayerSet()
+            for lid in cu_ids:
+                if lset.Contains(lid):
+                    pad_pts[(nm, lid)].append((px, py, pr))
+
+    pruned_vias = 0
+    for item in list(board.GetTracks()):
+        if not isinstance(item, pcbnew.PCB_VIA):
+            continue
+        nm = item.GetNetname()
+        if _is_pwr(nm):
+            continue
+        tl, bl = item.TopLayer(), item.BottomLayer()
+        if tl not in id2idx or bl not in id2idx:
+            continue
+        lo, hi = min(id2idx[tl], id2idx[bl]), max(id2idx[tl], id2idx[bl])
+        vp = item.GetPosition()
+        vx, vy = vp.x / 1e6, vp.y / 1e6
+        vr = 0.5 * item.GetWidth() / 1e6
+        used = []
+        for li in range(lo, hi + 1):
+            lid = cu_ids[li]
+            has_t = any(_pt_seg_dist_mm(vx, vy, ax, ay, bx, by) <= vr + hw + 0.03
+                        for ax, ay, bx, by, hw in trk_segs[(nm, lid)])
+            has_p = any(math.hypot(px - vx, py - vy) <= vr + pr + 0.03
+                        for px, py, pr in pad_pts[(nm, lid)])
+            if has_t or has_p:
+                used.append(li)
+        if len(used) < 2:
+            board.Delete(item)
+            pruned_vias += 1
+        elif min(used) > lo or max(used) < hi:
+            item.SetLayerPair(cu_ids[min(used)], cu_ids[max(used)])
+
+    # Prune orphaned outer-layer fanout stubs whose endpoint lost its via and has no other connection
+    via_pts = defaultdict(list)
+    for item in board.GetTracks():
+        if not isinstance(item, pcbnew.PCB_VIA):
+            continue
+        nm = item.GetNetname()
+        tl, bl = item.TopLayer(), item.BottomLayer()
+        if tl not in id2idx or bl not in id2idx:
+            continue
+        vp = item.GetPosition()
+        vx, vy, vr = vp.x / 1e6, vp.y / 1e6, 0.5 * item.GetWidth() / 1e6
+        for li in range(min(id2idx[tl], id2idx[bl]), max(id2idx[tl], id2idx[bl]) + 1):
+            via_pts[(nm, cu_ids[li])].append((vx, vy, vr))
+
+    pruned_stubs = 0
+    for outer_lid in (pcbnew.F_Cu, pcbnew.B_Cu):
+        outer_trks = [t for t in board.GetTracks()
+                      if not isinstance(t, pcbnew.PCB_VIA) and t.GetLayer() == outer_lid]
+        changed = True
+        while changed:
+            changed = False
+            for tr in list(outer_trks):
+                nm = tr.GetNetname()
+                if _is_pwr(nm):
+                    continue
+                ax, ay = tr.GetStart().x / 1e6, tr.GetStart().y / 1e6
+                bx, by = tr.GetEnd().x / 1e6, tr.GetEnd().y / 1e6
+                hw = 0.5 * tr.GetWidth() / 1e6
+
+                def _pt_ok(px, py):
+                    if any(math.hypot(px - vx, py - vy) <= vr + hw + 0.03 for vx, vy, vr in via_pts[(nm, outer_lid)]):
+                        return True
+                    if any(math.hypot(px - qx, py - qy) <= pr + hw + 0.03 for qx, qy, pr in pad_pts[(nm, outer_lid)]):
+                        return True
+                    for ot in outer_trks:
+                        if ot is tr or ot.GetNetname() != nm:
+                            continue
+                        ox1, oy1 = ot.GetStart().x / 1e6, ot.GetStart().y / 1e6
+                        ox2, oy2 = ot.GetEnd().x / 1e6, ot.GetEnd().y / 1e6
+                        if _pt_seg_dist_mm(px, py, ox1, oy1, ox2, oy2) <= hw + 0.5 * ot.GetWidth() / 1e6 + 0.02:
+                            return True
+                    return False
+
+                if not _pt_ok(ax, ay) or not _pt_ok(bx, by):
+                    board.Delete(tr)
+                    outer_trks.remove(tr)
+                    pruned_stubs += 1
+                    changed = True
+
+    return pruned_vias, pruned_stubs
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('pcb', help='input .kicad_pcb file')
@@ -309,6 +451,8 @@ def main():
     ap.add_argument('--no-backup', action='store_true', help='with --in-place, do not write a .kicad_pcb.bak backup')
     ap.add_argument('--teardrops', action='store_true',
                     help='add native KiCad teardrop zones at fine-pitch via/pad entries before zone fill')
+    ap.add_argument('--prune-dangling', action='store_true',
+                    help='prune unused pre-placed signal vias (< 2 connected layers) and orphaned outer-layer fanout stubs')
     a = ap.parse_args()
     if not a.in_place and not a.outdir:
         ap.error('outdir is required unless --in-place is passed')
@@ -353,6 +497,9 @@ def main():
     )
     if missing:
         print('warning: nets not on board:', missing, file=sys.stderr)
+    if a.prune_dangling:
+        pv, ps = prune_dangling_vias_and_stubs(board)
+        print(f'pruned {pv} dangling signal vias and {ps} orphaned fanout stubs')
     if a.teardrops:
         n_td = add_native_teardrops(board)
         print(f'added {n_td} native teardrop zones')

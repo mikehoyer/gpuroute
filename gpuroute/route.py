@@ -240,6 +240,22 @@ def main():
                     help='with --pin-swap auto/ddr, restrict bit swaps within 4-bit nibbles (DQ0..3, DQ4..7)')
     ap.add_argument('--swaps-out', default=None,
                     help='write pin-swap manifest JSON (for kicad/backannotate_swaps.py)')
+    ap.add_argument('--exact-span', action='store_true',
+                    help='shrink signal via spans to exact [min_layer, max_layer] connected layers (eliminates stubs)')
+    ap.add_argument('--antipads', action='store_true',
+                    help='generate GND-safe reference-plane pad antipads and shared diff-via antipads')
+    ap.add_argument('--antipad-ref', action='append', default=[],
+                    help='with --antipads, restrict pad antipads to these component ref(s) (repeatable)')
+    ap.add_argument('--antipad-merge-gap', type=float, default=0.18,
+                    help='with --antipads, max gap (mm) to merge adjacent signal-pad voids without swallowing GND (default: 0.18)')
+    ap.add_argument('--gssg', action='store_true',
+                    help='place symmetric twin GND return vias straddling differential layer-transition via pairs')
+    ap.add_argument('--neckdowns', action='store_true',
+                    help='add symmetric stepped tapered neckdowns where narrow traces enter wider pads')
+    ap.add_argument('--backdrill-out', default=None,
+                    help='export IPC-4761 backdrill table (.csv or .json) for remaining through-via stubs')
+    ap.add_argument('--f-nyquist', type=float, default=16.0,
+                    help='with --backdrill-out, Nyquist frequency in GHz for stub resonance check (default: 16.0)')
     ap.add_argument('--progress-json', action='store_true',
                     help='emit NDJSON progress events to stdout for GUI/plugin integration')
     ap.add_argument('--param', action='append', default=[], help='override router parameter name=value (repeatable)')
@@ -351,6 +367,35 @@ def main():
             st.update(phys_thermal_vias=c['added'], phys_t_before_c=c['t_before_c'],
                       phys_t_after_c=c['t_after_c'], phys_t_target_c=c['target_c'])
         sol['stats'].update(st)
+    if a.exact_span or a.antipads or a.gssg or a.neckdowns or a.backdrill_out:
+        from . import antipad, optimize
+        si_st = {}
+        if a.exact_span:
+            mr = antipad.minimize_via_spans(prob_d, sol, exact=True)
+            si_st.update(exact_span_shrunk=mr['vias_shrunk'], max_stub_mm=mr['max_stub_after_mm'])
+        if a.neckdowns:
+            si_st['neckdowns_added'] = optimize.add_tapered_neckdowns(prob_d, sol)
+        if a.antipads:
+            pad_aps = antipad.generate_pad_antipads(
+                prob_d, pad_refs=a.antipad_ref or None,
+                exclude_power_gnd=True, merge_gap_mm=a.antipad_merge_gap,
+            )
+            via_aps = antipad.generate_diff_via_antipads(prob_d, sol)
+            sol.setdefault('antipads', []).extend(pad_aps + via_aps)
+            si_st['antipads_added'] = len(pad_aps) + len(via_aps)
+        if a.gssg:
+            _, gst = antipad.add_gssg_return_vias(prob_d, sol)
+            si_st.update(gssg_twins=gst['twins_placed'], gssg_added=gst['total_added'])
+        if a.backdrill_out:
+            bd_csv = a.backdrill_out if a.backdrill_out.lower().endswith('.csv') else None
+            bd_json = a.backdrill_out if a.backdrill_out.lower().endswith('.json') else None
+            if bd_csv is None and bd_json is None:
+                bd_csv = a.backdrill_out
+            rows = antipad.export_backdrill_table(
+                prob_d, sol, f_nyquist_ghz=a.f_nyquist, csv_path=bd_csv, json_path=bd_json,
+            )
+            si_st['backdrill_vias'] = len(rows)
+        sol['stats'].update(si_st)
     t2 = time.perf_counter()
     sol['stats'].update(backend=backend, pitch=a.pitch)
     timing = split_timing(sol)

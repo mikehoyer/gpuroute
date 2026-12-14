@@ -226,9 +226,88 @@ def test_kicad_antipad_zone_fill_roundtrip(prob_d, sol):
         print(f'  PASS test_kicad_antipad_zone_fill_roundtrip ({len(rule_areas)} In1.Cu antipad voids verified in filled pour, 0 clearance DRC)')
 
 
+def test_arc_aware_gssg_and_gnd_safe_antipad_merge():
+    """Verify (1) add_gssg_return_vias avoids curved PCB_ARC bulges, and (2) generate_pad_antipads
+    excludes GND pads/vias and refuses to merge two signal antipads across an intervening GND pad."""
+    prob_d = _build_6l_problem()
+    # Add a B2B connector J1 with signal pair TX0_P/TX0_N + adjacent GND pad + second signal pad separated by GND
+    prob_d['nets'].append(dict(id=4, name='RX0_P'))
+    prob_d['pads'].extend([
+        _pad('J1', '1', 1, 10.0, 2.5, 0.35, 0.80, 'F.Cu'),  # TX0_P
+        _pad('J1', '2', 2, 10.5, 2.5, 0.35, 0.80, 'F.Cu'),  # TX0_N (gap 0.15 mm -> SHOULD merge with TX0_P!)
+        _pad('J1', '3', 3, 11.0, 2.5, 0.35, 0.80, 'F.Cu'),  # GND (MUST NOT be voided or swallowed!)
+        _pad('J1', '4', 4, 11.5, 2.5, 0.35, 0.80, 'F.Cu'),  # RX0_P (separate from TX0_N across GND!)
+    ])
+    aps = antipad.generate_pad_antipads(prob_d, pad_refs=['J1'], margin_mm=0.04, merge_gap_mm=0.25)
+    # TX0_P + TX0_N merge into 1 window; GND excluded; RX0_P stays separate -> exactly 2 windows!
+    assert len(aps) == 2, f'expected 2 GND-safe antipad windows on J1, got {len(aps)}: {aps}'
+    for ap in aps:
+        xs = [q[0] for q in ap['polygon']]
+        assert not (min(xs) <= 11.0 <= max(xs)), f'antipad swallowed GND pad at x=11.0: {ap}'
+
+    # Test curved PCB_ARC avoidance in add_gssg_return_vias:
+    # Diff via pair at (12.0, 8.0) and (12.0, 8.8); inline candidate at (12.0, 7.45) sits right on an arc bulge!
+    sol_arc = dict(
+        format='gpuroute-solution', version=1,
+        tracks=[
+            # Curved arc whose straight chord (10, 8.2)-(14, 8.2) is far from (12.0, 7.45),
+            # but whose arc midpoint bulges directly through (12.0, 7.45)!
+            dict(net_name='RX0_P', layer='In2.Cu', a=[10.0, 8.2], mid=[12.0, 7.45], b=[14.0, 8.2], width=0.10, arc=True),
+        ],
+        vias=[
+            dict(net_name='TX0_P', pos=[12.0, 8.0], diameter=0.25, drill=0.10, span=['F.Cu', 'In2.Cu']),
+            dict(net_name='TX0_N', pos=[12.0, 8.8], diameter=0.25, drill=0.10, span=['F.Cu', 'In2.Cu']),
+        ],
+    )
+    added, stats = antipad.add_gssg_return_vias(prob_d, sol_arc, offsets=(0.55, 0.90))
+    assert len(added) >= 1, stats
+    for gv in added:
+        gx, gy = gv['pos']
+        assert math.hypot(gx - 12.0, gy - 7.45) > 0.30, f'GSSG via clipped curved PCB_ARC bulge at (12.0, 7.45): {gv}'
+    print(f'  PASS test_arc_aware_gssg_and_gnd_safe_antipad_merge ({len(aps)} GND-safe windows, {len(added)} arc-clear GSSG vias)')
+
+
+def test_route_cli_tier1_flags():
+    """Verify --exact-span, --antipads, --gssg, --neckdowns, and --backdrill-out on gpuroute.route CLI."""
+    prob_d = _build_6l_problem()
+    prob_d['rules'].update(
+        min_track_width=0.075, edge_clearance=0.3, hole_clearance=0.15,
+        hole_to_hole=0.15, min_clearance=0.10, max_error=0.005, dru=None,
+    )
+    prob_d['clearance'] = dict(signatures=[['Default', '']], matrix=[[0.10]], matrix_pad=[[0.10]])
+    prob_d['netclasses'] = dict(Default=dict(name='Default', clearance=0.10, track_width=0.10, via_diameter=0.30, via_drill=0.15))
+    for n in prob_d['nets']:
+        n.update(netclass='Default', cclass=0, track_width=0.10, via_diameter=0.30, via_drill=0.15, clearance=0.10, matched=False)
+    for p in prob_d['pads']:
+        p.update(shapes=None, hole=None, plated=False, zone_conn=-1, spoke_angle=0.0, local_clearance=0.0, mask_margin=0.04, fp_value='')
+    prob_d.update(keepouts=[], graphics=[])
+    repo = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory(prefix='gpuroute-cli-si-') as td:
+        td = Path(td)
+        prob_p = td / 'p.json'
+        sol_p = td / 's.json'
+        bd_p = td / 'bd.csv'
+        prob_p.write_text(json.dumps(prob_d))
+        r = subprocess.run([
+            sys.executable, '-m', 'gpuroute.route', str(prob_p), str(sol_p),
+            '--backend', 'cpu', '--threads', '2', '--pitch', '0.1',
+            '--exact-span', '--antipads', '--antipad-ref', 'C101', '--antipad-ref', 'C102',
+            '--gssg', '--neckdowns', '--backdrill-out', str(bd_p), '--f-nyquist', '16.0',
+            '--param', 'max_iter=20',
+        ], cwd=str(repo), capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        sol = json.loads(sol_p.read_text())
+        assert sol['stats'].get('antipads_added', 0) >= 1, sol['stats']
+        assert 'exact_span_shrunk' in sol['stats'] and 'gssg_added' in sol['stats'], sol['stats']
+        assert bd_p.exists(), 'expected backdrill CSV to be created'
+        print(f'  PASS test_route_cli_tier1_flags (antipads={sol["stats"]["antipads_added"]}, backdrill={bd_p.name})')
+
+
 def main():
     prob_d, sol = test_pad_and_via_antipads_and_gssg()
     test_kicad_antipad_zone_fill_roundtrip(prob_d, sol)
+    test_arc_aware_gssg_and_gnd_safe_antipad_merge()
+    test_route_cli_tier1_flags()
     print('ALL ANTIPAD & GSSG TESTS PASSED')
 
 

@@ -39,6 +39,14 @@ gpuroute problem.json solution.json [options]
 | `--lock-dq0` | `false` | With `--pin-swap auto`/`ddr`, keep bit 0 (`DQ0`/`DQ8`/...) fixed for DDR training/MPR |
 | `--keep-nibble` | `false` | With `--pin-swap auto`/`ddr`, keep bit swaps inside 4-bit nibbles (`DQ0..3`, `DQ4..7`) |
 | `--swaps-out FILE.json` | *(none)* | Write standalone pin-swap manifest JSON (for `kicad/backannotate_swaps.py`) |
+| `--exact-span` | `false` | Shrink signal via spans to exact `[min_layer, max_layer]` connected layers (eliminates stubs) |
+| `--antipads` | `false` | Generate GND-safe reference-plane pad antipads and shared differential-via antipads |
+| `--antipad-ref REF` | *(diff pairs)* | With `--antipads`, restrict pad antipads to specific component reference(s) (repeatable) |
+| `--antipad-merge-gap MM` | `0.18` | With `--antipads`, maximum gap (mm) to merge adjacent signal-pad voids without swallowing GND |
+| `--gssg` | `false` | Place arc-aware symmetric twin GND return vias straddling differential layer-transition via pairs |
+| `--neckdowns` | `false` | Add symmetric stepped tapered neckdowns where narrow traces enter wider pads |
+| `--backdrill-out FILE` | *(none)* | Export IPC-4761 backdrill table (`.csv` or `.json`) for remaining through-via stubs |
+| `--f-nyquist GHZ` | `16.0` | With `--backdrill-out`, Nyquist frequency in GHz for stub resonance check |
 | `--progress-json` | `false` | Emit NDJSON progress events to stdout for GUI/plugin integration |
 | `--param KEY=VAL` | *(none)* | Override a `Params` router parameter (repeatable; see table below) |
 | `--save-routes FILE.npz` | *(none)* | Save route checkpoint after octilinear smoothing |
@@ -170,8 +178,8 @@ Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
 | Script | Usage | Purpose |
 |---|---|---|
 | `kicad/export.py` | `python3 kicad/export.py board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
-| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps`, write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, and optional teardrops into the board, refill zones, run DRC |
-| `kicad/dfm_polish.py` | `python3 kicad/dfm_polish.py in.kicad_pcb [out.kicad_pcb] [--title ...] [--note ...]` | De-conflict refdes silkscreen, add Pin-1 dots, global optical fiducials, and a `User.Drawings` stackup/impedance fabrication table |
+| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into the board, refill zones, run DRC |
+| `kicad/dfm_polish.py` | `python3 kicad/dfm_polish.py in.kicad_pcb [out.kicad_pcb] [--silk-mode all\|ics\|none] [--title ...] [--note ...]` | De-conflict 3D-body-aware refdes silkscreen (`all`, `ics`, or `none`), add Pin-1 dots, global optical fiducials inside non-rectangular outlines, and a `User.Drawings` stackup/impedance fabrication table |
 | `kicad/backannotate_swaps.py` | `python3 kicad/backannotate_swaps.py swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
 | `kicad/drc_diff.py` | `python3 kicad/drc_diff.py baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
 

@@ -115,15 +115,115 @@ def _extract_stackup(problem_d, stackup=None):
     )
 
 
+def _sample_arc_chords(seg, n=6):
+    """Sample a curved PCB_ARC segment `(a, mid, b)` into `n` chord tuples `(ax, ay, bx, by)`."""
+    a, m, b = seg['a'], seg.get('mid'), seg['b']
+    if m is None:
+        return [(float(a[0]), float(a[1]), float(b[0]), float(b[1]))]
+    ax, ay = float(a[0]), float(a[1])
+    mx, my = float(m[0]), float(m[1])
+    bx, by = float(b[0]), float(b[1])
+    d = 2.0 * (ax * (my - by) + mx * (by - ay) + bx * (ay - my))
+    if abs(d) < 1e-10:
+        return [(ax, ay, mx, my), (mx, my, bx, by)]
+    a2, m2, b2 = ax * ax + ay * ay, mx * mx + my * my, bx * bx + by * by
+    ux = (a2 * (my - by) + m2 * (by - ay) + b2 * (ay - my)) / d
+    uy = (a2 * (bx - mx) + m2 * (ax - bx) + b2 * (mx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    ta = math.atan2(ay - uy, ax - ux)
+    tm = math.atan2(my - uy, mx - ux)
+    tb = math.atan2(by - uy, bx - ux)
+
+    def _norm(ang):
+        while ang <= -math.pi:
+            ang += 2.0 * math.pi
+        while ang > math.pi:
+            ang -= 2.0 * math.pi
+        return ang
+
+    dab = _norm(tb - ta)
+    dam = _norm(tm - ta)
+    if (dab >= 0.0 and not (0.0 <= dam <= dab)) or (dab < 0.0 and not (dab <= dam <= 0.0)):
+        dab = dab - 2.0 * math.pi if dab > 0.0 else dab + 2.0 * math.pi
+
+    pts = [(ux + r * math.cos(ta + dab * k / n), uy + r * math.sin(ta + dab * k / n)) for k in range(n + 1)]
+    return [(pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]) for k in range(n)]
+
+
+def merge_rect_antipads(antipads, gap_merge=0.18, avoid_pts=None):
+    """Merge adjacent rectangular pad antipads on the same layer whose gap <= `gap_merge`,
+    refusing any merge that would swallow a point in `avoid_pts` (e.g. GND/power microvias or pads)."""
+    if not antipads or gap_merge <= 0.0:
+        return list(antipads)
+    avoid_pts = list(avoid_pts or ())
+
+    def _contains_avoid(x0, y0, x1, y1, pad=0.08):
+        for px, py in avoid_pts:
+            if (x0 - pad) <= px <= (x1 + pad) and (y0 - pad) <= py <= (y1 + pad):
+                return True
+        return False
+
+    by_layer = defaultdict(list)
+    other = []
+    for ap in antipads:
+        poly = ap.get('polygon') or ()
+        if ap.get('kind') == 'pad_antipad' and len(poly) == 4:
+            xs = [q[0] for q in poly]
+            ys = [q[1] for q in poly]
+            by_layer[ap['layer']].append([min(xs), min(ys), max(xs), max(ys), dict(ap)])
+        else:
+            other.append(ap)
+
+    merged_out = list(other)
+    for layer in sorted(by_layer):
+        rects = by_layer[layer]
+        changed = True
+        while changed:
+            changed = False
+            out = []
+            used = [False] * len(rects)
+            for i in range(len(rects)):
+                if used[i]:
+                    continue
+                x0, y0, x1, y1, meta = rects[i]
+                used[i] = True
+                for j in range(i + 1, len(rects)):
+                    if used[j]:
+                        continue
+                    ax0, ay0, ax1, ay1, _ = rects[j]
+                    gx = max(0.0, max(x0, ax0) - min(x1, ax1))
+                    gy = max(0.0, max(y0, ay0) - min(y1, ay1))
+                    if gx <= gap_merge and gy <= gap_merge:
+                        nx0, ny0, nx1, ny1 = min(x0, ax0), min(y0, ay0), max(x1, ax1), max(y1, ay1)
+                        if not _contains_avoid(nx0, ny0, nx1, ny1):
+                            x0, y0, x1, y1 = nx0, ny0, nx1, ny1
+                            used[j] = True
+                            changed = True
+                out.append([x0, y0, x1, y1, meta])
+            rects = out
+        for k, (x0, y0, x1, y1, meta) in enumerate(rects):
+            m = dict(meta)
+            m['polygon'] = _rect_poly(x0, y0, x1, y1)
+            m['name'] = f"{meta.get('name', 'antipad')}_m{k}"
+            merged_out.append(m)
+    return merged_out
+
+
 def generate_pad_antipads(problem_d, pad_refs=None, pad_nets=None, margin_mm=0.08,
-                          stackup=None, target_z_ohm=42.5):
+                          stackup=None, target_z_ohm=42.5, exclude_power_gnd=True,
+                          merge_gap_mm=0.0):
     """Generate reference-plane copper-pour keepout voids under high-speed outer-layer SMT pads.
 
     Selects pads matching `pad_refs` (set/list of component refs, e.g. `['C101', ..., 'J1']`),
     `pad_nets` (set/list of net names), or all pads belonging to `problem_d['diff_pairs']` when
     both are None. Places keepout cutouts on the immediately adjacent inner plane layer
     (`In1.Cu` for `F.Cu` pads, second-from-bottom layer for `B.Cu` pads) whenever the pad's
-    native impedance over `h_outer` drops below `0.85 * target_z_ohm` (verified via `gpuroute.fieldsolve`).
+    native impedance over `h_outer` drops below `0.90 * target_z_ohm` (verified via `gpuroute.fieldsolve`).
+
+    When `exclude_power_gnd=True` (default), pads on GND or inner power-plane nets are never voided
+    so connector GND microvias remain solidly stitched to the reference plane. When `merge_gap_mm > 0`,
+    adjacent signal-pad antipads within `merge_gap_mm` are safely merged without swallowing any
+    GND/power pad or via.
 
     Returns list of antipad dicts:
       `dict(name, layer, polygon, kind='pad_antipad', ref, net_name, z_before_ohm, z_after_ohm)`
@@ -136,6 +236,15 @@ def generate_pad_antipads(problem_d, pad_refs=None, pad_nets=None, margin_mm=0.0
     st = _extract_stackup(problem_d, stackup)
     id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
 
+    # Identify GND / plane power nets so antipads never disconnect plane-stitching microvias
+    plane_set = _plane_layers(problem_d)
+    pwr_gnd_nets = {'GND', 'DGND', 'AGND', 'PGND', 'VSS', 'GND_CHASSIS'}
+    for z in problem_d.get('zones', ()):
+        if z.get('layer') in plane_set:
+            zn = id2nm.get(z.get('net', 0), '')
+            if zn:
+                pwr_gnd_nets.add(zn)
+
     ref_set = set(pad_refs) if pad_refs is not None else None
     net_set = set(pad_nets) if pad_nets is not None else None
     if ref_set is None and net_set is None:
@@ -147,6 +256,17 @@ def generate_pad_antipads(problem_d, pad_refs=None, pad_nets=None, margin_mm=0.0
     # Deep reference depth when immediately adjacent plane is voided: h_outer + t_inner + h_inner + t_inner + h_inner
     h_deep = st['h_outer'] + st['t_inner'] + st['h_inner'] + st['t_inner'] + st['h_inner']
 
+    avoid_pts = []
+    if exclude_power_gnd:
+        for p in problem_d.get('pads', ()):
+            nm = id2nm.get(p.get('net', 0), '')
+            if nm in pwr_gnd_nets or nm.upper().lstrip('/').startswith(('GND', 'PGND', 'AGND', 'DGND')):
+                avoid_pts.append((float(p['pos'][0]), float(p['pos'][1])))
+        for v in problem_d.get('vias', ()):
+            nm = v.get('net_name') or id2nm.get(v.get('net', 0), '')
+            if nm in pwr_gnd_nets or nm.upper().lstrip('/').startswith(('GND', 'PGND', 'AGND', 'DGND')):
+                avoid_pts.append((float(v['pos'][0]), float(v['pos'][1])))
+
     antipads = []
     for p in problem_d.get('pads', ()):
         if p.get('kind', p.get('type', 'smd')) != 'smd':
@@ -154,6 +274,8 @@ def generate_pad_antipads(problem_d, pad_refs=None, pad_nets=None, margin_mm=0.0
         nm = id2nm.get(p.get('net', 0), '')
         ref = p.get('ref', '')
         if not nm:
+            continue
+        if exclude_power_gnd and (nm in pwr_gnd_nets or nm.upper().lstrip('/').startswith(('GND', 'PGND', 'AGND', 'DGND'))):
             continue
         if ref_set is not None and ref not in ref_set:
             continue
@@ -184,6 +306,8 @@ def generate_pad_antipads(problem_d, pad_refs=None, pad_nets=None, margin_mm=0.0
                 z_before_ohm=round(z_before, 2),
                 z_after_ohm=round(z_after, 2),
             ))
+    if merge_gap_mm and merge_gap_mm > 0.0:
+        antipads = merge_rect_antipads(antipads, gap_merge=merge_gap_mm, avoid_pts=avoid_pts)
     return antipads
 
 
@@ -283,14 +407,20 @@ def add_gssg_return_vias(problem_d, solution_d, gnd_net='GND', via_d=0.35, via_d
     if bx0 >= bx1:
         bx0, by0, bx1, by1 = 0.0, 0.0, 200.0, 200.0
 
-    # Collect obstacle tracks, vias, and pads
+    # Collect obstacle tracks (including sampled PCB_ARC curved chords), vias, and pads
     obs_tracks = []
     for src in (problem_d.get('tracks', ()), solution_d.get('tracks', ())):
         for t in src:
             nm = t.get('net_name') or id2nm.get(t.get('net'), '')
-            if nm != gnd_net:
+            if nm == gnd_net:
+                continue
+            w_t = float(t['width'])
+            if t.get('arc') and 'mid' in t:
+                for (cx0, cy0, cx1, cy1) in _sample_arc_chords(t, n=6):
+                    obs_tracks.append((t['layer'], cx0, cy0, cx1, cy1, w_t))
+            else:
                 obs_tracks.append((t['layer'], float(t['a'][0]), float(t['a'][1]),
-                                   float(t['b'][0]), float(t['b'][1]), float(t['width'])))
+                                   float(t['b'][0]), float(t['b'][1]), w_t))
 
     obs_vias = []
     gnd_vias = []

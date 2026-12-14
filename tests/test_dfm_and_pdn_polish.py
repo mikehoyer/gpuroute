@@ -280,11 +280,91 @@ def test_silkscreen_modes_all_ics_none():
         print(f'  PASS test_silkscreen_modes_all_ics_none (all={st_all["refdes_placed"]}/9, ics=1/9, none=0/9, 0 silk DRC)')
 
 
+def test_prune_dangling_vias_and_stubs():
+    """Verify import_solution.py --prune-dangling removes unused pre-placed signal vias and orphaned
+    F.Cu fanout stubs while preserving active signal vias and GND/power vias (0 DRC warnings)."""
+    try:
+        import pcbnew
+    except ImportError:
+        print('  SKIP test_prune_dangling_vias_and_stubs (pcbnew not installed)')
+        return
+    repo = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory(prefix='gpuroute-prune-') as td:
+        td = Path(td)
+        board = pcbnew.BOARD()
+        board.SetCopperLayerCount(4)
+        ds = board.GetDesignSettings()
+        ds.m_TrackMinWidth = int(0.05 * 1e6)
+        ds.m_MinClearance = int(0.095 * 1e6)
+        ds.m_ViasMinSize = int(0.20 * 1e6)
+        ds.m_ViasMinDrill = int(0.08 * 1e6)
+        ds.m_BlindBuriedViaAllowed = True
+        for a, b in [((0, 0), (30, 0)), ((30, 0), (30, 20)), ((30, 20), (0, 20)), ((0, 20), (0, 0))]:
+            sh = pcbnew.PCB_SHAPE(board)
+            sh.SetShape(pcbnew.SHAPE_T_SEGMENT); sh.SetLayer(pcbnew.Edge_Cuts)
+            sh.SetStart(pcbnew.VECTOR2I(int(a[0] * 1e6), int(a[1] * 1e6)))
+            sh.SetEnd(pcbnew.VECTOR2I(int(b[0] * 1e6), int(b[1] * 1e6)))
+            sh.SetWidth(int(0.1 * 1e6)); board.Add(sh)
+        ni_s = pcbnew.NETINFO_ITEM(board, 'SIG0', 1); board.Add(ni_s)
+        ni_g = pcbnew.NETINFO_ITEM(board, 'GND', 2); board.Add(ni_g)
+        for ref, x, y in (('U1', 8.0, 10.0), ('U2', 22.0, 10.0)):
+            fp = pcbnew.FOOTPRINT(board); fp.SetReference(ref)
+            fp.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
+            p = pcbnew.PAD(fp); p.SetNumber('1'); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetSize(pcbnew.VECTOR2I(int(0.5 * 1e6), int(0.5 * 1e6)))
+            p.SetPos0(pcbnew.VECTOR2I(0, 0)); p.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
+            p.SetLayerSet(p.SMDMask()); p.SetNet(ni_s); fp.Add(p); board.Add(fp)
+        # Pre-placed unused fanout stub + unused blind via north of U1 pad (router won't use them!)
+        tr_stub = pcbnew.PCB_TRACK(board)
+        tr_stub.SetStart(pcbnew.VECTOR2I(int(8.0 * 1e6), int(10.0 * 1e6)))
+        tr_stub.SetEnd(pcbnew.VECTOR2I(int(8.0 * 1e6), int(8.5 * 1e6)))
+        tr_stub.SetWidth(int(0.12 * 1e6)); tr_stub.SetLayer(pcbnew.F_Cu); tr_stub.SetNet(ni_s)
+        board.Add(tr_stub)
+        v_unused = pcbnew.PCB_VIA(board)
+        v_unused.SetPosition(pcbnew.VECTOR2I(int(8.0 * 1e6), int(8.5 * 1e6)))
+        v_unused.SetWidth(int(0.30 * 1e6)); v_unused.SetDrill(int(0.15 * 1e6))
+        v_unused.SetViaType(pcbnew.VIATYPE_BLIND_BURIED); v_unused.SetLayerPair(pcbnew.F_Cu, pcbnew.In1_Cu)
+        v_unused.SetNet(ni_s); board.Add(v_unused)
+        # Add GND planes on In1.Cu & In2.Cu so the GND stitching via connects two real planes (0 via_dangling!)
+        for zlay in (pcbnew.In1_Cu, pcbnew.In2_Cu):
+            z = pcbnew.ZONE(board); z.SetNet(ni_g); z.SetLayer(zlay)
+            ol = z.Outline(); i0 = ol.NewOutline()
+            for qx, qy in ((1, 1), (29, 1), (29, 19), (1, 19)):
+                ol.Append(int(qx * 1e6), int(qy * 1e6), i0)
+            board.Add(z)
+        # GND stitching via (MUST be preserved!)
+        v_gnd = pcbnew.PCB_VIA(board)
+        v_gnd.SetPosition(pcbnew.VECTOR2I(int(15.0 * 1e6), int(5.0 * 1e6)))
+        v_gnd.SetWidth(int(0.60 * 1e6)); v_gnd.SetDrill(int(0.30 * 1e6))
+        v_gnd.SetNet(ni_g); board.Add(v_gnd)
+
+        in_pcb = td / 'p.kicad_pcb'
+        pcbnew.SaveBoard(str(in_pcb), board)
+        sol = dict(format='gpuroute-solution', version=1,
+                   tracks=[dict(net_name='SIG0', layer='F.Cu', a=[8.0, 10.0], b=[22.0, 10.0], width=0.15)],
+                   vias=[])
+        sol_p = td / 'sol.json'; sol_p.write_text(json.dumps(sol))
+        out_dir = td / 'out'
+        r = subprocess.run([
+            sys.executable, str(repo / 'kicad' / 'import_solution.py'),
+            str(in_pcb), str(sol_p), str(out_dir), '--prune-dangling',
+        ], env=dict(os.environ, XDG_CONFIG_HOME='/tmp'), capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert 'pruned 1 dangling signal vias and 1 orphaned fanout stubs' in r.stdout, r.stdout
+        b2 = pcbnew.LoadBoard(str(out_dir / 'p.kicad_pcb'))
+        vias_left = [t for t in b2.GetTracks() if isinstance(t, pcbnew.PCB_VIA)]
+        assert len(vias_left) == 1 and vias_left[0].GetNetname() == 'GND', vias_left
+        dtxt = (out_dir / 'drc.rpt').read_text()
+        assert '[via_dangling]' not in dtxt and '[track_dangling]' not in dtxt and 'Found 0 unconnected pads' in dtxt, dtxt
+        print('  PASS test_prune_dangling_vias_and_stubs (1 unused via + 1 orphaned stub pruned, GND preserved, 0 dangling DRC)')
+
+
 def main():
     test_tapered_neckdowns()
     test_power_polygon_ir_drop()
     test_kicad_teardrops_and_dfm_polish()
     test_silkscreen_modes_all_ics_none()
+    test_prune_dangling_vias_and_stubs()
     print('ALL DFM & PDN POLISH TESTS PASSED')
 
 
