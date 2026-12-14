@@ -69,11 +69,12 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
                 missing.add(nm)
         return nets[nm]
 
-    # Apply any pre-route pin/bit/byte swaps to footprint pads before adding tracks/vias
+    # Apply any pre-route pin/bit/byte swaps to footprint pads (and concentric VIPPO vias) before adding tracks/vias
     ps = sol.get('pin_swaps')
     swaps_list = ps.get('swaps', []) if isinstance(ps, dict) else (ps if isinstance(ps, list) else [])
     if swaps_list:
         by_ref_pin = {(s['ref'], str(s['pin'])): s['new_net'] for s in swaps_list}
+        swapped_pad_vias = []
         for fp in board.GetFootprints():
             ref = fp.GetReference()
             for pad in fp.Pads():
@@ -81,7 +82,21 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
                 if key in by_ref_pin:
                     n = net(by_ref_pin[key])
                     if n is not None:
+                        old_nm = pad.GetNetname()
+                        pos = pad.GetPosition()
+                        swapped_pad_vias.append((pos.x / 1e6, pos.y / 1e6, old_nm, n))
                         pad.SetNet(n)
+        if swapped_pad_vias:
+            for item in board.GetTracks():
+                if not isinstance(item, pcbnew.PCB_VIA):
+                    continue
+                vp = item.GetPosition()
+                vx, vy = vp.x / 1e6, vp.y / 1e6
+                vnm = item.GetNetname()
+                for px, py, old_nm, new_n in swapped_pad_vias:
+                    if vnm == old_nm and (vx - px) ** 2 + (vy - py) ** 2 <= 0.05 ** 2:
+                        item.SetNet(new_n)
+                        break
 
     nt = nv = 0
     for t in sol.get('tracks', ()):

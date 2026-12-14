@@ -113,6 +113,33 @@ def _pad_index(prob_d):
     return by_ref_num, by_net
 
 
+def _sync_concentric_vias(prob_d, pad_changes, net_name, tol_mm=0.05):
+    """Keep pre-placed via-in-pad (VIPPO) microvias synchronized when their host pad swaps nets.
+
+    Only updates vias concentric with a swapped pad (within `tol_mm`) whose existing net matches the
+    pad's previous net, so unrelated neighboring vias are never modified.
+    """
+    vias = prob_d.get('vias')
+    if not vias or not pad_changes:
+        return 0
+    tol2 = tol_mm * tol_mm
+    updated = 0
+    for v in vias:
+        vp = v.get('pos')
+        if not vp or len(vp) < 2:
+            continue
+        vx, vy = float(vp[0]), float(vp[1])
+        vn = v.get('net', 0)
+        for px, py, old_id, new_id in pad_changes:
+            if vn == old_id and (vx - px) ** 2 + (vy - py) ** 2 <= tol2:
+                v['net'] = new_id
+                if 'net_name' in v:
+                    v['net_name'] = net_name.get(new_id, '')
+                updated += 1
+                break
+    return updated
+
+
 def _pin_pos(prob_d, by_ref_num, ref, num):
     idxs = by_ref_num.get((ref, str(num)))
     if not idxs:
@@ -529,14 +556,19 @@ def optimize_swaps(prob_d, swap_groups=None, mode='auto', refs=None,
 
     # Build canonical swap manifest by diffing final pad nets against original pad nets
     swaps = []
+    pad_changes = []
     seen = set()
     for p in work.get('pads', ()):
         key = (p['ref'], str(p['num']))
+        old_id = orig_pin_net.get(key, 0)
+        new_id = p.get('net', 0)
+        if old_id != new_id:
+            pos = p.get('pos')
+            if pos and len(pos) >= 2:
+                pad_changes.append((float(pos[0]), float(pos[1]), old_id, new_id))
         if key in seen:
             continue
         seen.add(key)
-        old_id = orig_pin_net.get(key, 0)
-        new_id = p.get('net', 0)
         if old_id != new_id:
             gname, kind = pin_group_tag.get(key, ('swap', 'bits'))
             swaps.append(dict(
@@ -548,6 +580,8 @@ def optimize_swaps(prob_d, swap_groups=None, mode='auto', refs=None,
                 kind=kind,
             ))
     swaps.sort(key=lambda s: (s['ref'], s['pin']))
+    if apply and pad_changes:
+        _sync_concentric_vias(work, pad_changes, net_name)
 
     manifest = dict(
         format='gpuroute-pin-swaps',
@@ -573,12 +607,22 @@ def apply_swap_manifest(prob_d, manifest):
     """Apply an existing `gpuroute-pin-swaps` manifest to a problem dict (returns a new copy)."""
     out = copy.deepcopy(prob_d)
     name_to_id = {n['name']: n['id'] for n in out.get('nets', ()) if n.get('id', 0) > 0}
+    net_name = {n['id']: n['name'] for n in out.get('nets', ()) if n.get('id', 0) > 0}
     swap_map = {(s['ref'], str(s['pin'])): s['new_net'] for s in manifest.get('swaps', ())}
+    pad_changes = []
     for p in out.get('pads', ()):
         key = (p['ref'], str(p['num']))
         if key in swap_map:
             new_nm = swap_map[key]
             if new_nm not in name_to_id:
                 raise ValueError(f"swap net {new_nm!r} not found in problem nets")
-            p['net'] = name_to_id[new_nm]
+            old_id = p.get('net', 0)
+            new_id = name_to_id[new_nm]
+            if old_id != new_id:
+                pos = p.get('pos')
+                if pos and len(pos) >= 2:
+                    pad_changes.append((float(pos[0]), float(pos[1]), old_id, new_id))
+            p['net'] = new_id
+    if pad_changes:
+        _sync_concentric_vias(out, pad_changes, net_name)
     return out

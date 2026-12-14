@@ -430,9 +430,42 @@ def test_kicad_pcb_roundtrip_with_pinswap():
         print(f"KiCad .kicad_pcb pin-swap round-trip ({sw['stats']['swaps_count']} swaps, 0 vias, 0 DRC errors, 0 unconnected): PASS")
 
 
+def test_vippo_concentric_via_sync():
+    """Verify pre-placed VIPPO microvias inside swapped pads track their host pad's new net."""
+    d = _make_ddr_x16_problem(scramble_bytes=False, scramble_bits=True)
+    net_by_id = {n['id']: n['name'] for n in d['nets']}
+    # Place a concentric VIPPO microvia inside every U2 DQ0..DQ7 pad, plus one nearby non-concentric GND via
+    vias = []
+    for p in d['pads']:
+        if p['ref'] == 'U2' and net_by_id[p['net']].startswith('/DQ') and net_by_id[p['net']][3:].isdigit() and int(net_by_id[p['net']][3:]) < 8:
+            vias.append(dict(
+                net=p['net'], net_name=net_by_id[p['net']], pos=list(p['pos']),
+                diameter=0.20, drill=0.10, span=['F.Cu', 'B.Cu'], locked=True,
+            ))
+    gnd_id = next(n['id'] for n in d['nets'] if n['name'] == '/GND')
+    vias.append(dict(net=gnd_id, net_name='/GND', pos=[36.30, 4.0], diameter=0.20, drill=0.10, span=['F.Cu', 'B.Cu'], locked=True))
+    d['vias'] = vias
+
+    d_opt, man = pinswap.optimize_swaps(d, mode='auto', allow_byte_swap=False, log=lambda *a: None)
+    assert man['stats']['swaps_count'] >= 4, man['stats']
+    # Every concentric VIPPO via on U2 must now match the swapped pad at that exact coordinate!
+    pad_net_at = {tuple(p['pos']): p['net'] for p in d_opt['pads'] if p['ref'] == 'U2'}
+    for v in d_opt['vias'][:-1]:
+        pt = tuple(v['pos'])
+        assert v['net'] == pad_net_at[pt], f'VIPPO via at {pt} stayed on net {v["net"]} != pad net {pad_net_at[pt]}'
+        assert v['net_name'] == net_by_id[pad_net_at[pt]]
+    assert d_opt['vias'][-1]['net'] == gnd_id, 'unrelated GND via must remain untouched'
+
+    # apply_swap_manifest must reproduce identical VIPPO via net assignments
+    d_rep = pinswap.apply_swap_manifest(d, man)
+    assert [v['net'] for v in d_rep['vias']] == [v['net'] for v in d_opt['vias']]
+    print(f"VIPPO concentric via net-sync ({len(vias) - 1} microvias tracked through swap): PASS")
+
+
 if __name__ == '__main__':
     test_ddr_bit_and_byte_swap_and_constraints()
     test_fpga_diffpair_and_bank_swap()
+    test_vippo_concentric_via_sync()
     test_routing_ab_improvement()
     test_kicad_sch_backannotation()
     test_kicad_pcb_roundtrip_with_pinswap()
