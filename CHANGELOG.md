@@ -3,7 +3,7 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-13
 
 ### Added
 - **2-D EM stripline &amp; multi-conductor crosstalk field solver (`gpuroute/fieldsolve.py`)**: Added `stripline_impedance()`, `stripline_width_for()`, `pitch=` locked-centerline bisection, `prop_delay_ps_per_mm()`, and `multiconductor_matrix()` solving exact $N \times N$ Maxwell $\mathbf{C}, \mathbf{L}$ matrices for saturated NEXT/FEXT (dB) crosstalk.

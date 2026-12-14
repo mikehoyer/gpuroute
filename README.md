@@ -8,9 +8,9 @@
 **GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9).**
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/carrier-4layer.png" alt="4-layer Compute Module carrier board routed with gpuroute" width="880">
+  <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/pcie5-20layer.jpg" alt="20-layer PCIe Gen5 x16 AI accelerator card routed with gpuroute" width="880">
   <br>
-  <em>4-layer Compute Module carrier board (127 &times; 41 mm, 88 nets, 404 pads) routed to 0 unrouted islands, 0 conflicts, and 0 new KiCad DRC errors — part of a suite validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (1.44 s/board mean on RTX 5060 Ti).</em>
+  <em>20-layer HHHL PCIe Gen5 &times;16 AI accelerator card (167.65 &times; 68.90 mm, 400-ball FPGA BGA, 4&times; DDR5, dual QSFP28, 4-phase VRM) routed with concentric <code>PCB_ARC</code> differential pairs, bank-aligned meanders, reference-plane antipads, GSSG twin return vias, and exact-span stub-free vias — <strong>0 KiCad post-repour DRC violations</strong> and <strong>100% PASS on 16 GHz Nyquist SI audit</strong>. Validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (1.44 s/board mean on RTX 5060 Ti).</em>
 </p>
 
 `gpuroute` compiles a single C++17 / CUDA / HIP native core on demand and pairs it with a pure-Python (`numpy`-only for core routing) driver. It enforces **exact-geometry clearances** (including KiCad `.kicad_dru` custom rules), guarantees **byte-identical deterministic output**, and produces clean 45-degree octilinear routing with direction-aware polish, staircase/jog removal, bus spacing, pour guards, and post-route physics sign-off.
