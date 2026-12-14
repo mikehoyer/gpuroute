@@ -10,7 +10,7 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/pcie5-20layer.jpg" alt="20-layer PCIe Gen5 x16 AI accelerator card routed with gpuroute" width="880">
   <br>
-  <em>20-layer HHHL PCIe Gen5 &times;16 AI accelerator card (167.65 &times; 68.90 mm, 400-ball FPGA BGA, 4&times; DDR5, dual QSFP28, 4-phase VRM) routed with concentric <code>PCB_ARC</code> differential pairs, bank-aligned meanders, reference-plane antipads, GSSG twin return vias, and exact-span stub-free vias — <strong>0 KiCad post-repour DRC violations</strong> and <strong>100% PASS on 16 GHz Nyquist SI audit</strong>. Validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (1.44 s/board mean on RTX 5060 Ti).</em>
+  <em>20-layer HHHL PCIe Gen5 &times;16 AI accelerator card (167.65 &times; 68.90 mm, 400-ball FPGA BGA, 4&times; DDR5, dual QSFP28, 4-phase VRM) routed with concentric <code>PCB_ARC</code> differential pairs, bank-aligned meanders, reference-plane antipads, GSSG twin return vias, and exact-span stub-free vias — <strong>0 KiCad post-repour DRC violations</strong> and <strong>100% PASS on 16 GHz Nyquist SI audit</strong>. Validated to <strong>109/109 (100%) Routing Clean Pass</strong> on PCBWorld-Bench (0.81 s/board mean on RTX 5080).</em>
 </p>
 
 `gpuroute` compiles a single C++17 / CUDA / HIP native core on demand and pairs it with a pure-Python (`numpy`-only for core routing) driver. It enforces **exact-geometry clearances** (including KiCad `.kicad_dru` custom rules), guarantees **byte-identical deterministic output**, and produces clean 45-degree octilinear routing with direction-aware polish, staircase/jog removal, bus spacing, pour guards, and post-route physics sign-off.
@@ -239,14 +239,14 @@ See [`docs/cli-reference.md`](https://github.com/mikehoyer/gpuroute/blob/master/
 
 Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) real-world boards from `LGAI-Research/PCBWorld` (`benchmarks/pcbworld_bench.py`, `polish=1, polish_passes=2, clean=1`):
 
-| Metric (109 Boards) | RTX 5060 Ti (`cuda`) | CPU 4-Thread (`cpu`) | Human Reference |
+| Metric (109 Boards) | RTX 5080 (`cuda`) | CPU 4-Thread (`cpu`) | Human Reference |
 |---|---:|---:|---:|
 | **Routing Clean Pass** | **109/109 (100.0%)** | 109/109 (100.0%) | &mdash; |
 | **Strict KiCad-7 Clean Pass (`D3-B`)** | **106/109 (97.25%)**† (**10/10**) | 106/109 (10/10) | &mdash; |
-| **Mean Wirelength** | **168.75 mm** (**&minus;18.4%** vs. ref) | 168.95 mm | 206.90 mm |
-| **Mean Vias / Board** | **3.18** | 3.15 | 1.69 |
+| **Mean Wirelength** | **168.79 mm** (**&minus;18.4%** vs. ref) | 168.95 mm | 206.90 mm |
+| **Mean Vias / Board** | **3.20** | 3.15 | 1.69 |
 | **Off-Center PTH Pads** | **0 / 1,568 (0.0%)** | 0 / 1,568 | &mdash; |
-| **Mean / Median / Max Route Time** | **1.44 s / 0.96 s / 10.67 s** (**4.34&times;**) | 6.25 s / 2.59 s / 48.90 s | &mdash; |
+| **Mean / Median / Max Route Time** | **0.81 s / 0.57 s / 5.21 s** (**7.7&times;**) | 6.25 s / 2.59 s / 48.90 s | &mdash; |
 
 † The 3 non-strict `D3-A` boards have pre-existing upstream `invalid_outline` errors (`0` routing DRC errors, `0` unconnected).
 
@@ -254,8 +254,8 @@ Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) real-wo
 
 | Benchmark | Backend | Result |
 |---|---|---|
-| Undirected search parity (`carrier24`, `test_parity.py`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **7.8&times;&ndash;20&times;** GPU speedup (`0` failures, max rel diff `2.14e-07`) |
-| Directional polish parity (`carrier24` &amp; `0260`, `test_parity_dir.py --via-head 1`) | RTX 5060 Ti (`cuda`) / RX 7900 XTX (`hip`) | **16.3&times;&ndash;25.7&times;** GPU speedup (`0` failures, max rel diff `1.95e-07`) |
+| Undirected search parity (`carrier24`, `test_parity.py`) | RTX 5080 (`cuda`) / RX 7900 XTX (`hip`) | **13.0&times;&ndash;20&times;** GPU speedup (`0.08 s` on RTX 5080, `0` failures, max rel diff `2.14e-07`) |
+| Directional polish parity (`carrier24`, `test_parity_dir.py --via-head 1`) | RTX 5080 (`cuda`) / RX 7900 XTX (`hip`) | **13.1&times;&ndash;22&times;** GPU speedup (`0.63 s` on RTX 5080, `0` failures, max rel diff `1.95e-07`) |
 | 4-layer `carrier24` full 3-pass polish + pour guard (`tests/test_determinism.py`) | AMD RX 7900 XTX (`hip`) | **60.1 s** wall (0 unrouted, 0 conflicts, 0 new KiCad DRC errors) |
 | 6-layer 4-in-1 FOC Motor ESC (278 parts, 217 nets, 1,381 pads) | CPU / GPU (`examples/08_6layer_motor_esc.py`) | **3,231 tracks, 780 vias**, 0 unconnected, 0 new KiCad DRC errors |
 

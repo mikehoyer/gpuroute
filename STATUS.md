@@ -23,12 +23,12 @@ Evaluated end-to-end across all 99 small (`D3-A`) and 10 medium (`D3-B`) boards 
 |---|---:|---:|---:|---:|---:|
 | Routing Clean Pass | 99/99 (100.0%) | 10/10 (100.0%) | **109/109 (100.0%)** | 109/109 (100.0%) | — |
 | Strict KiCad-7 Clean Pass | 96/99 (96.97%)† | 10/10 (100.0%) | **106/109 (97.25%)** | 106/109 (97.25%) | — |
-| Mean Wirelength | 136.89 mm | 484.07 mm | **168.75 mm (−18.4%)** | 168.95 mm | 206.90 mm |
-| Mean Vias / Board | 2.40 | 10.90 | **3.18** | 3.15 | 1.69 |
+| Mean Wirelength | 136.89 mm | 484.51 mm | **168.79 mm (−18.4%)** | 168.95 mm | 206.90 mm |
+| Mean Vias / Board | 2.40 | 11.10 | **3.20** | 3.15 | 1.69 |
 | Off-Center PTH Pads | — | — | **0 / 1,568 (0.0%)** | 0 / 1,568 (0.0%) | — |
-| Mean / Median / Max Route Time | 1.18 / 0.95 / 7.05 s | 3.93 / 2.90 / 10.67 s | **1.44 / 0.96 / 10.67 s** | 6.25 / 2.59 / 48.90 s | — |
+| Mean / Median / Max Route Time | 0.66 / 0.54 / 2.96 s | 2.27 / 1.84 / 5.21 s | **0.81 / 0.57 / 5.21 s** | 6.25 / 2.59 / 48.90 s | — |
 
-† The 3 non-strict `D3-A` boards (`0001`, `0002`, `0030`) carry pre-existing upstream `invalid_outline` errors (`0` routing DRC errors, `0` unconnected). CUDA timings measured sequentially on a single NVIDIA GeForce RTX 5060 Ti (`sm_120`, 156.6 s total wall time for all 109 boards).
+† The 3 non-strict `D3-A` boards (`0001`, `0002`, `0030`) carry pre-existing upstream `invalid_outline` errors (`0` routing DRC errors, `0` unconnected). CUDA timings measured sequentially on a single NVIDIA GeForce RTX 5080 (`sm_120`, 87.9 s total wall time for all 109 boards).
 
 ## Representative Benchmarks (`tests/carrier24`, 4-layer board, 60 nets, 271 islands, 0.05 mm grid)
 

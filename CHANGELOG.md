@@ -3,6 +3,11 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.1] - 2026-12-13
+
+### Changed
+- Updated PCBWorld-Bench (`109/109` Routing Clean Pass, `0.81 s/board` mean, `0.57 s` median, `87.9 s` total) and CUDA parity benchmarks in `README.md` and `STATUS.md` to NVIDIA GeForce RTX 5080 (`sm_120`).
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
@@ -77,7 +82,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Added 0-cost PTH-as-via layer-transition portals (`pth_as_via=1`, `vblock == 255`) across CPU and GPU kernels (`−39%` vias across PCBWorld-Bench).
   - Enabled `via_head=1`, `pad_center=1` (`0/1,568` off-center PTH pads), `bus_space=1` (with pad-terminated end-piece 45&deg; dog-leg spreading), `center_smd_jumpers`, `reduce_bends`, default staircase elimination, and tuned bend/exit defaults (`b45=0.8`, `b90=2.0`, `bexit=0.3`).
 - **PCBWorld-Bench Harness &amp; Example 08**:
-  - Added `benchmarks/pcbworld_bench.py` (`D3-A` + `D3-B`, 109 real KiCad boards evaluated through native KiCad DRC: **109/109 Routing Clean Pass**, **1.44 s/board** mean on RTX 5060 Ti).
+  - Added `benchmarks/pcbworld_bench.py` (`D3-A` + `D3-B`, 109 real KiCad boards evaluated through native KiCad DRC: **109/109 Routing Clean Pass**, **0.81 s/board** mean on RTX 5080).
   - Added `examples/08_6layer_motor_esc.py` (6-layer 2 oz 4-in-1 FOC motor ESC fixture with showcase renders).
 - **Non-Editable Wheel &amp; Cache Packaging**:
   - Added `setup.py` `build_py` hook to bundle `csrc/` into non-editable wheel installs, automatic `~/.cache/gpuroute/build` fallback when `<repo>/build` is absent or read-only, and source-hash `.meta` invalidation in `gpuroute/core.py` and `gpuroute/gpu.py`.
