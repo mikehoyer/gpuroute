@@ -69,12 +69,21 @@ def gap_of(prob_d):
 def smd_pads(prob_d):
     """[(pad index, layer, pts, r)] of SMD pads (kind smd / conn)."""
     out = []
-    for k, p in enumerate(prob_d['pads']):
-        if p['kind'] not in ('smd', 'conn'):
+    for k, p in enumerate(prob_d.get('pads', ())):
+        kind = p.get('kind') or ('smd' if not p.get('hole') else 'thru')
+        if kind not in ('smd', 'conn'):
             continue
-        for L in p['layers']:
-            s = p['shape'] or p['shapes'][L]
-            out.append((k, L, np.asarray(s['pts'], float), float(s['r'])))
+        for L in p.get('layers', ()):
+            s = p.get('shape') or (p.get('shapes') or {}).get(L)
+            if not s:
+                continue
+            if 'pts' in s and s['pts']:
+                out.append((k, L, np.asarray(s['pts'], float), float(s.get('r', 0.0))))
+            elif 'w' in s:
+                px, py = float(p['pos'][0]), float(p['pos'][1])
+                hw, hh = 0.5 * float(s['w']), 0.5 * float(s.get('h', s['w']))
+                pts = [[px - hw, py - hh], [px + hw, py - hh], [px + hw, py + hh], [px - hw, py + hh]]
+                out.append((k, L, np.asarray(pts, float), 0.0))
     return out
 
 
@@ -143,3 +152,74 @@ def block_mask(grid, prob_d, rv, gap, layers=None):
         X, Y = grid.coords(i0, j0, i1, j1)
         m[j0:j1, i0:i1] |= geom.prim_dist(X, Y, pts, r) < rv + gap
     return m
+
+
+def audit_solder_wicking(prob_d, sol_d=None, gap=None, allow_microvia=True):
+    """Audit all fixed + routed non-VIPPO vias against every SMD pad (own net included) for
+    solder-wicking clearance (`>= gap`, default FO-CLR-2 = 0.25 mm).
+
+    Returns a structured dict:
+        dict(ok, gap_mm, min_gap_mm, checked_vias, violations, exempt)
+    where each violation records via position, net, offending pad, and copper-to-pad edge gap (mm).
+    """
+    gap_mm = gap_of(prob_d) if gap is None else float(gap)
+    layers = [l['name'] for l in prob_d.get('layers', ())]
+    outer = {layers[0], layers[-1]} if len(layers) >= 2 else (set(layers) or {'F.Cu', 'B.Cu'})
+    id2nm = {n['id']: n['name'] for n in prob_d.get('nets', ())}
+
+    all_vias = []
+    for routed, src in ((False, prob_d.get('vias', ())), (True, (sol_d or {}).get('vias', ()))):
+        for v in src:
+            vtype = v.get('via_type', 'through')
+            if allow_microvia and vtype == 'microvia':
+                continue
+            vlays = _via_layer_set(prob_d, v) or set(outer)
+            outer_lays = [L for L in vlays if L in outer]
+            if not outer_lays:
+                continue
+            all_vias.append(dict(
+                pos=list(v['pos']),
+                diameter=float(v.get('diameter', 0.4)),
+                layers=outer_lays,
+                via_type=vtype,
+                net_name=v.get('net_name') or id2nm.get(v.get('net', 0), ''),
+                routed=routed,
+            ))
+
+    raw = violations(prob_d, all_vias, gap=gap_mm)
+    viol_out = []
+    exempt_out = []
+    min_gap = None
+    for (vi, k, d_edge, is_vip) in raw:
+        v = all_vias[vi]
+        p = prob_d['pads'][k]
+        rec = dict(
+            via_pos=v['pos'],
+            via_net=v['net_name'],
+            routed=v['routed'],
+            pad=f"{p.get('ref', '')}.{p.get('num', '')}",
+            pad_net=id2nm.get(p.get('net', 0), ''),
+            edge_gap_mm=round(float(d_edge), 4),
+            vip=bool(is_vip),
+        )
+        if is_vip:
+            rec['reason'] = 'via-in-pad (centre inside pad)'
+            exempt_out.append(rec)
+            continue
+        why = exempt(prob_d, v['pos'], d_edge)
+        if why is not None:
+            rec['reason'] = why
+            exempt_out.append(rec)
+            continue
+        viol_out.append(rec)
+        if min_gap is None or d_edge < min_gap:
+            min_gap = float(d_edge)
+
+    return dict(
+        ok=(len(viol_out) == 0),
+        gap_mm=round(gap_mm, 4),
+        min_gap_mm=round(min_gap, 4) if min_gap is not None else None,
+        checked_vias=len(all_vias),
+        violations=sorted(viol_out, key=lambda r: r['edge_gap_mm']),
+        exempt=exempt_out,
+    )

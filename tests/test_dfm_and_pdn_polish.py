@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from gpuroute import optimize, physroute
+from gpuroute import antipad, optimize, physroute, viapad
 
 
 def _rect(x0, y0, x1, y1):
@@ -477,6 +477,96 @@ def test_dfm_rotated_silk_pin1_and_fiducial_clearance():
         print(f'  PASS test_dfm_rotated_silk_pin1_and_fiducial_clearance (world_ang={world_ang:.1f} deg, pin1={pstats["pin1_markers"]}, 0 solder_mask_bridge)')
 
 
+def test_via_pad_solder_wicking_enforcement():
+    """Verify FO-CLR-2 non-VIPPO solder-mask dam enforcement (>= 0.25 mm from EVERY SMD pad,
+    own net included) across synthesize_power_polygon, synthesize_star_ground_island (both outer
+    layers), add_gssg_return_vias (avoiding same-net GND SMD pads), and viapad.audit_solder_wicking."""
+    # 1. audit_solder_wicking catches a same-net via crowding an SMD pad and passes once pulled onto a dog-bone
+    prob_a = dict(
+        layers=[dict(name='F.Cu'), dict(name='In1.Cu'), dict(name='In2.Cu'), dict(name='B.Cu')],
+        nets=[dict(id=0, name=''), dict(id=1, name='EN')],
+        pads=[_pad('U3', '6', 1, 16.35, 9.05, 0.34, 0.68, 'F.Cu')],
+        vias=[],
+    )
+    sol_bad = dict(vias=[dict(net_name='EN', pos=[16.05, 8.70], diameter=0.50, drill=0.25, span=['F.Cu', 'B.Cu'])])
+    aud_bad = viapad.audit_solder_wicking(prob_a, sol_bad)
+    assert not aud_bad['ok'] and len(aud_bad['violations']) == 1, aud_bad
+    assert aud_bad['violations'][0]['pad'] == 'U3.6' and aud_bad['violations'][0]['edge_gap_mm'] < 0.0
+
+    sol_ok = dict(vias=[dict(net_name='EN', pos=[15.60, 8.35], diameter=0.50, drill=0.25, span=['F.Cu', 'B.Cu'])])
+    aud_ok = viapad.audit_solder_wicking(prob_a, sol_ok)
+    assert aud_ok['ok'] and len(aud_ok['violations']) == 0, aud_ok
+
+    # 2. synthesize_power_polygon never places stitched vias inside or < 0.25 mm from same-net SMD pads
+    prob_p = dict(
+        layers=[dict(name='F.Cu'), dict(name='In1.Cu'), dict(name='In2.Cu'), dict(name='B.Cu')],
+        nets=[dict(id=0, name=''), dict(id=1, name='SW_PH0')],
+        pads=[
+            _pad('U10', '1', 1, 6.0, 8.0, 2.5, 3.0, 'F.Cu'),
+            _pad('L1', '1', 1, 14.0, 8.0, 2.5, 3.0, 'F.Cu'),
+        ],
+        vias=[],
+    )
+    sol_p = dict(tracks=[], vias=[])
+    rep_p = physroute.synthesize_power_polygon(
+        prob_p, sol_p, 'SW_PH0', layer='F.Cu', current_a=15.0,
+        t_cu_mm=0.070, pad_margin_mm=0.8, target_plane='In2.Cu',
+        via_pitch_mm=1.2, max_ir_drop_mv=10.0, max_j_a_mm2=75.0, backend='numpy',
+    )
+    assert rep_p['vias_added'] >= 10, rep_p
+    aud_p = viapad.audit_solder_wicking(prob_p, sol_p)
+    assert aud_p['ok'], f'power polygon stitched vias violated FO-CLR-2: {aud_p}'
+
+    # 3. synthesize_star_ground_island avoids BOTH F.Cu and B.Cu SMD pads for through-vias
+    prob_g = dict(
+        layers=[dict(name='F.Cu'), dict(name='In1.Cu'), dict(name='In2.Cu'), dict(name='B.Cu')],
+        nets=[dict(id=0, name=''), dict(id=1, name='GND')],
+        pads=[
+            _pad('U3', '3', 1, 10.0, 10.0, 0.8, 0.8, 'F.Cu'),
+            _pad('C8', '2', 1, 15.0, 10.0, 0.8, 0.8, 'F.Cu'),
+            _pad('C11', '2', 1, 12.5, 14.0, 0.8, 0.8, 'F.Cu'),
+            _pad('R99', '1', 1, 12.5, 11.5, 1.2, 1.2, 'B.Cu'),  # bottom-side GND SMD pad under island!
+        ],
+        vias=[],
+    )
+    sol_g = dict(tracks=[], vias=[])
+    rep_g = physroute.synthesize_star_ground_island(prob_g, sol_g, refs=['U3', 'C8', 'C11'])
+    assert rep_g['ok'] and rep_g['vias_added'] >= 1, rep_g
+    aud_g = viapad.audit_solder_wicking(prob_g, sol_g)
+    assert aud_g['ok'], f'star-GND through-vias violated FO-CLR-2 against F.Cu/B.Cu SMD pads: {aud_g}'
+
+    # 4. add_gssg_return_vias refuses to place GND twin via within < 0.25 mm of a same-net GND SMD pad
+    prob_gs = dict(
+        layers=[
+            dict(name='F.Cu', id=0, type='signal', routable=True),
+            dict(name='In1.Cu', id=1, type='plane', routable=False),
+            dict(name='In2.Cu', id=2, type='signal', routable=True),
+            dict(name='B.Cu', id=31, type='signal', routable=True),
+        ],
+        outline=[dict(outer=_rect(0, 0, 28, 16), holes=[])],
+        nets=[dict(id=0, name=''), dict(id=1, name='TX_P'), dict(id=2, name='TX_N'), dict(id=3, name='GND')],
+        diff_pairs=[dict(name='TX0', p='TX_P', n='TX_N', width=0.075, gap=0.125)],
+        pads=[
+            # Same-net GND SMD pad placed directly at the first inline GSSG candidate (12.0, 7.45),
+            # while remaining >= 0.30 mm clear of TX_P via at (12.0, 8.0)!
+            _pad('C1', '2', 3, 12.0, 7.35, 0.50, 0.40, 'F.Cu'),
+        ],
+        tracks=[], vias=[],
+    )
+    sol_gs = dict(
+        tracks=[],
+        vias=[
+            dict(net_name='TX_P', pos=[12.0, 8.0], diameter=0.25, drill=0.10, span=['F.Cu', 'In2.Cu']),
+            dict(net_name='TX_N', pos=[12.0, 8.8], diameter=0.25, drill=0.10, span=['F.Cu', 'In2.Cu']),
+        ],
+    )
+    added_gs, stats_gs = antipad.add_gssg_return_vias(prob_gs, sol_gs)
+    assert stats_gs['twins_placed'] == 1 and len(added_gs) == 2, stats_gs
+    aud_gs = viapad.audit_solder_wicking(prob_gs, sol_gs)
+    assert aud_gs['ok'], f'GSSG twin GND vias violated FO-CLR-2 against same-net GND SMD pad: {aud_gs}'
+    print(f'  PASS test_via_pad_solder_wicking_enforcement (audit, power_pour={rep_p["vias_added"]}v, star_gnd={rep_g["vias_added"]}v, gssg={len(added_gs)}v: 0 wicking)')
+
+
 def main():
     test_tapered_neckdowns()
     test_power_polygon_ir_drop()
@@ -485,6 +575,7 @@ def main():
     test_prune_dangling_vias_and_stubs()
     test_star_ground_island_and_inductor_keepout()
     test_dfm_rotated_silk_pin1_and_fiducial_clearance()
+    test_via_pad_solder_wicking_enforcement()
     print('ALL DFM & PDN POLISH TESTS PASSED')
 
 

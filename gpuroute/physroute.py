@@ -1078,16 +1078,19 @@ def add_thermal_vias(prob_d, sol, max_board_c=None, backend='auto', th_pitch=0.5
 def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', current_a=15.0,
                              t_cu_mm=0.035, pad_margin_mm=0.45, clearance_mm=0.18,
                              target_plane=None, via_pitch_mm=1.0, via_d=0.40, via_drill=0.20,
-                             max_ir_drop_mv=10.0, max_j_a_mm2=40.0, grid_mm=0.15, backend='numpy'):
+                             max_ir_drop_mv=10.0, max_j_a_mm2=40.0, grid_mm=0.15, backend='numpy',
+                             via_pad_gap=None):
     """Synthesize an IR-drop-verified copper pour polygon and stitched current via farm bridging
     all pads of high-current power net `net_name` on `layer`.
 
     Solves the 2-D copper sheet PDE (`gpuroute.sheet.solve`) across the synthesized pour polygon
     (from source pad(s) to sink pad(s)) to verify peak IR drop (mV) and current density (A/mm^2),
-    appends the pour into `solution_d['power_pours']` and stitched vias into `solution_d['vias']`,
-    and returns a structured report dict.
+    enforces FO-CLR-2 non-VIPPO solder-mask dam clearance (`via_pad_gap`, default 0.25 mm from
+    `viapad.gap_of`) against all SMD pads (own net included) on spanned layers, appends the pour
+    into `solution_d['power_pours']` and stitched vias into `solution_d['vias']`, and returns a
+    structured report dict.
     """
-    from . import sheet as _sheet
+    from . import sheet as _sheet, viapad as _viapad
 
     id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
     pads = []
@@ -1164,9 +1167,22 @@ def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', curr
     peak_j = float(max(np.max(jx) if jx.size else 0.0, np.max(jy) if jy.size else 0.0))
 
     # Optional stitched via farm connecting pour to `target_plane`
+    # Enforces FO-CLR-2 solder-mask dam (`via_pad_gap`) against ALL SMD pads (own net included)
+    # on spanned layers so reflow solder paste never wicks down stitched vias.
     stitched_vias = []
     if target_plane is not None:
+        vp_gap = _viapad.gap_of(problem_d) if via_pad_gap is None else float(via_pad_gap)
+        lnames = [l['name'] for l in problem_d.get('layers', ())]
+        if layer in lnames and target_plane in lnames:
+            i0, i1 = lnames.index(layer), lnames.index(target_plane)
+            via_lays = set(lnames[min(i0, i1):max(i0, i1) + 1])
+        else:
+            via_lays = {layer, target_plane}
         obs_pads = [p for p in problem_d.get('pads', ()) if id2nm.get(p.get('net', 0), '') != net_name]
+        smd_obs = []
+        for (_k, L, pts, r) in _viapad.smd_pads(problem_d):
+            if L in via_lays:
+                smd_obs.append((pts.tolist(), r, geom.bbox(pts, r)))
         existing_v = list(problem_d.get('vias', ())) + list(solution_d.get('vias', ()))
         r_v = 0.5 * via_d
         vx = x0 + 0.5 * via_pitch_mm
@@ -1178,6 +1194,14 @@ def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', curr
                     if math.hypot(vx - float(op['pos'][0]), vy - float(op['pos'][1])) < r_v + 0.55 + clearance_mm:
                         ok_v = False
                         break
+                if ok_v and vp_gap > 0.0:
+                    for pts, pr, bb in smd_obs:
+                        if vx < bb[0] - r_v - vp_gap or vx > bb[2] + r_v + vp_gap or \
+                           vy < bb[1] - r_v - vp_gap or vy > bb[3] + r_v + vp_gap:
+                            continue
+                        if _viapad._pt_prim_dist(vx, vy, pts, pr) - r_v < vp_gap - 1e-6:
+                            ok_v = False
+                            break
                 if ok_v:
                     for ev in existing_v + stitched_vias:
                         if math.hypot(vx - float(ev['pos'][0]), vy - float(ev['pos'][1])) < via_d + clearance_mm:
@@ -1211,15 +1235,18 @@ def synthesize_power_polygon(problem_d, solution_d, net_name, layer='F.Cu', curr
 def synthesize_star_ground_island(problem_d, solution_d, refs, net_name='GND', layer='F.Cu',
                                   target_plane='In1.Cu', pad_margin_mm=0.28, clearance_mm=0.20,
                                   via_pitch_mm=1.05, via_d=0.45, via_drill=0.20,
-                                  pad_via_clearance_mm=0.22):
+                                  pad_via_clearance_mm=None):
     """Synthesize a tight, pad-aligned top-layer star-ground copper island uniting the ground pads
     of a switching power stage's high-di/dt components (`refs`, e.g. IC + input/output bypass caps)
     together with a clustered stitching-via farm into `target_plane`.
 
-    Keeps vias strictly clear of non-GND obstacles AND SMD solder-paste pads (preventing solder
-    wicking during reflow unless vias are tented/plugged). Appends the star-GND pour into
-    `solution_d['power_pours']` (with `solid_pads=True`) and vias into `solution_d['vias']`.
+    Keeps through-vias strictly clear of non-GND obstacles AND every SMD pad on both outer layers
+    (`pad_via_clearance_mm`, defaulting to FO-CLR-2 = `viapad.gap_of(problem_d)`, 0.25 mm) to
+    prevent solder wicking during reflow. Appends the star-GND pour into `solution_d['power_pours']`
+    (with `solid_pads=True`) and vias into `solution_d['vias']`.
     """
+    from . import viapad as _viapad
+    vp_gap = _viapad.gap_of(problem_d) if pad_via_clearance_mm is None else float(pad_via_clearance_mm)
     ref_set = set(refs or ())
     id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
 
@@ -1236,14 +1263,12 @@ def synthesize_star_ground_island(problem_d, solution_d, refs, net_name='GND', l
         return (px - 0.3, py - 0.3, px + 0.3, py + 0.3)
 
     gnd_pads = []
-    all_layer_pads = []
+    all_pads = []
     for p in problem_d.get('pads', ()):
-        if layer not in p.get('layers', ()):
-            continue
         bb = _pad_bbox(p)
         nn = id2nm.get(p.get('net', 0), '')
-        all_layer_pads.append((nn, p.get('ref', ''), bb, p.get('pos')))
-        if nn == net_name and (not ref_set or p.get('ref', '') in ref_set):
+        all_pads.append((nn, p.get('ref', ''), bb, p.get('pos')))
+        if layer in p.get('layers', ()) and nn == net_name and (not ref_set or p.get('ref', '') in ref_set):
             gnd_pads.append(dict(ref=p.get('ref', ''), pos=(float(p['pos'][0]), float(p['pos'][1])), bbox=bb))
 
     if len(gnd_pads) < 2:
@@ -1261,23 +1286,32 @@ def synthesize_star_ground_island(problem_d, solution_d, refs, net_name='GND', l
         for i, a in enumerate(gnd_pads) for b in gnd_pads[i + 1:]
     )
 
-    # Place clean aligned stitching-via cluster inside the star-GND island, avoiding all SMD pads (no paste wicking)
-    # and all non-GND copper obstacles.
+    # Place clean aligned stitching-via cluster inside the star-GND island, avoiding all SMD pads
+    # on BOTH outer layers (since via_type='through') and all non-GND copper obstacles.
     stitched_vias = []
     if target_plane is not None:
         existing_v = list(problem_d.get('vias', ())) + list(solution_d.get('vias', ()))
+        smd_obs = [(pts.tolist(), pr, geom.bbox(pts, pr)) for (_k, _L, pts, pr) in _viapad.smd_pads(problem_d)]
         r_v = 0.5 * via_d
         vx = x0 + max(0.35, r_v + 0.12)
         while vx <= x1 - max(0.35, r_v + 0.12) + 1e-6:
             vy = y0 + max(0.35, r_v + 0.12)
             while vy <= y1 - max(0.35, r_v + 0.12) + 1e-6:
                 ok_v = True
-                for nn, _ref, (bx0, by0, bx1, by1), _pos in all_layer_pads:
-                    pad_clr = clearance_mm if nn != net_name else pad_via_clearance_mm
+                for nn, _ref, (bx0, by0, bx1, by1), _pos in all_pads:
+                    pad_clr = max(clearance_mm, vp_gap) if nn != net_name else vp_gap
                     if (bx0 - r_v - pad_clr) <= vx <= (bx1 + r_v + pad_clr) and \
                        (by0 - r_v - pad_clr) <= vy <= (by1 + r_v + pad_clr):
                         ok_v = False
                         break
+                if ok_v and vp_gap > 0.0:
+                    for pts, pr, bb in smd_obs:
+                        if vx < bb[0] - r_v - vp_gap or vx > bb[2] + r_v + vp_gap or \
+                           vy < bb[1] - r_v - vp_gap or vy > bb[3] + r_v + vp_gap:
+                            continue
+                        if _viapad._pt_prim_dist(vx, vy, pts, pr) - r_v < vp_gap - 1e-6:
+                            ok_v = False
+                            break
                 if ok_v:
                     for ev in existing_v + stitched_vias:
                         ep = ev.get('pos', (0.0, 0.0))

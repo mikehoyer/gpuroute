@@ -385,15 +385,19 @@ def generate_diff_via_antipads(problem_d, solution_d, margin_mm=0.14):
 
 
 def add_gssg_return_vias(problem_d, solution_d, gnd_net='GND', via_d=0.35, via_drill=0.15,
-                         offsets=(0.55, 0.70, 0.85, 1.05), cu_cl=0.115, hole_cl=0.195):
+                         offsets=(0.55, 0.70, 0.85, 1.05), cu_cl=0.115, hole_cl=0.195,
+                         via_pad_gap=None):
     """Place symmetric twin GND stitching vias straddling every differential layer-transition via pair.
 
     Tries inline GSSG (`vp - off*u, vn + off*u`) and broadside coplanar (`mid +/- off*n`) twin placements
     at ascending `offsets`, committing symmetric twin pairs whenever both sites pass exact clearance
-    against all tracks, vias, pads, and board edges.
+    against all tracks, vias, pads (including FO-CLR-2 solder-mask dam `via_pad_gap` against same-net
+    GND SMD pads), and board edges.
 
     Mutates `solution_d['vias']` by appending the placed GND vias and returns `(added_vias, stats)`.
     """
+    from . import viapad as _viapad
+    vp_gap = _viapad.gap_of(problem_d) if via_pad_gap is None else float(via_pad_gap)
     lnames = _layer_names(problem_d)
     l_idx = {nm: i for i, nm in enumerate(lnames)}
     id2nm = {n['id']: n['name'] for n in problem_d.get('nets', ())}
@@ -438,11 +442,15 @@ def add_gssg_return_vias(problem_d, solution_d, gnd_net='GND', via_d=0.35, via_d
                 obs_vias.append(rec)
 
     obs_pads = []
+    smd_pads = []
     for p in problem_d.get('pads', ()):
         nm = id2nm.get(p.get('net', 0), '')
+        x0, y0, x1, y1 = _pad_bbox(p)
+        kind = p.get('kind') or ('smd' if not p.get('hole') else 'thru')
+        if kind in ('smd', 'conn'):
+            smd_pads.append((x0, y0, x1, y1))
         if nm == gnd_net:
             continue
-        x0, y0, x1, y1 = _pad_bbox(p)
         obs_pads.append((x0, y0, x1, y1, set(p.get('layers', ()))))
 
     r_cu, r_dr = 0.5 * via_d, 0.5 * via_drill
@@ -468,6 +476,12 @@ def add_gssg_return_vias(problem_d, solution_d, gnd_net='GND', via_d=0.35, via_d
             d = math.hypot(dx, dy)
             if d < r_cu + cu_cl or d < r_dr + hole_cl:
                 return False
+        if vp_gap > 0.0:
+            for (x0, y0, x1, y1) in smd_pads:
+                dx = max(x0 - vx, 0.0, vx - x1)
+                dy = max(y0 - vy, 0.0, vy - y1)
+                if math.hypot(dx, dy) < r_cu + vp_gap - 1e-6:
+                    return False
         return True
 
     pairs = _find_diff_via_pairs(problem_d, solution_d)
