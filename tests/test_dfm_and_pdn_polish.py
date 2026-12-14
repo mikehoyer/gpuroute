@@ -185,6 +185,7 @@ def test_kicad_teardrops_and_dfm_polish():
         assert pstats['fiducials'] == 3, f'expected 3 global fiducials, got {pstats}'
         assert pstats['pin1_markers'] >= 1, f'expected >= 1 Pin-1 marker, got {pstats}'
         assert pstats['fab_lines'] >= 4, f'expected >= 4 fab drawing lines, got {pstats}'
+        assert pstats['refdes_hidden'] == 0 and pstats['refdes_placed'] == 2, f'expected 100% refdes placed, got {pstats}'
 
         b2 = pcbnew.LoadBoard(str(out_pcb))
         td_zones = [
@@ -200,10 +201,90 @@ def test_kicad_teardrops_and_dfm_polish():
         print(f'  PASS test_kicad_teardrops_and_dfm_polish ({len(td_zones)} teardrops, {pstats}, 0 clearance/silk/unconnected DRC)')
 
 
+def test_silkscreen_modes_all_ics_none():
+    """Verify dfm_polish never half-labels passive arrays: all (100% placed even over masked F.Cu tracks),
+    ics (100% ICs/connectors, 0% passives), and none (0% refdes)."""
+    try:
+        import pcbnew
+    except ImportError:
+        print('  SKIP test_silkscreen_modes_all_ics_none (pcbnew not installed)')
+        return
+    repo = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(repo / 'kicad'))
+    import dfm_polish
+
+    with tempfile.TemporaryDirectory(prefix='gpuroute-silk-') as td:
+        td = Path(td)
+        board = pcbnew.BOARD()
+        board.SetCopperLayerCount(2)
+        for a, b in [((0, 0), (45, 0)), ((45, 0), (45, 25)), ((45, 25), (0, 25)), ((0, 25), (0, 0))]:
+            sh = pcbnew.PCB_SHAPE(board)
+            sh.SetShape(pcbnew.SHAPE_T_SEGMENT)
+            sh.SetLayer(pcbnew.Edge_Cuts)
+            sh.SetStart(pcbnew.VECTOR2I(int(a[0] * 1e6), int(a[1] * 1e6)))
+            sh.SetEnd(pcbnew.VECTOR2I(int(b[0] * 1e6), int(b[1] * 1e6)))
+            sh.SetWidth(int(0.1 * 1e6))
+            board.Add(sh)
+        # Major IC U1 + tight row of 8 0402 caps C101..C108 with F.Cu masked tracks running beside them
+        fp_u = pcbnew.FOOTPRINT(board)
+        fp_u.SetReference('U1')
+        fp_u.SetPosition(pcbnew.VECTOR2I(int(10.0 * 1e6), int(10.0 * 1e6)))
+        for k in range(8):
+            p = pcbnew.PAD(fp_u)
+            p.SetNumber(str(k + 1)); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD); p.SetShape(pcbnew.PAD_SHAPE_RECT)
+            p.SetSize(pcbnew.VECTOR2I(int(0.4 * 1e6), int(0.4 * 1e6)))
+            dx, dy = -1.5 + (k % 4) * 1.0, (-1.0 if k < 4 else 1.0)
+            p.SetPos0(pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
+            p.SetPosition(pcbnew.VECTOR2I(int((10.0 + dx) * 1e6), int((10.0 + dy) * 1e6)))
+            p.SetLayerSet(p.SMDMask())
+            fp_u.Add(p)
+        board.Add(fp_u)
+        for i in range(8):
+            cx = 16.0 + (i // 2) * 4.5 + (i % 2) * 1.1
+            cy = 18.0
+            fp_c = pcbnew.FOOTPRINT(board)
+            fp_c.SetReference(f'C{101 + i}')
+            fp_c.SetPosition(pcbnew.VECTOR2I(int(cx * 1e6), int(cy * 1e6)))
+            for sgn, num in ((-0.45, '1'), (0.45, '2')):
+                p = pcbnew.PAD(fp_c)
+                p.SetNumber(num); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD); p.SetShape(pcbnew.PAD_SHAPE_RECT)
+                p.SetSize(pcbnew.VECTOR2I(int(0.48 * 1e6), int(0.50 * 1e6)))
+                p.SetPos0(pcbnew.VECTOR2I(0, int(sgn * 1e6)))
+                p.SetPosition(pcbnew.VECTOR2I(int(cx * 1e6), int((cy + sgn) * 1e6)))
+                p.SetLayerSet(p.SMDMask())
+                fp_c.Add(p)
+            board.Add(fp_c)
+            # Masked F.Cu track running straight north from each cap (must NOT hide its refdes!)
+            tr = pcbnew.PCB_TRACK(board)
+            tr.SetStart(pcbnew.VECTOR2I(int(cx * 1e6), int((cy - 0.5) * 1e6)))
+            tr.SetEnd(pcbnew.VECTOR2I(int(cx * 1e6), int(12.0 * 1e6)))
+            tr.SetWidth(int(0.10 * 1e6)); tr.SetLayer(pcbnew.F_Cu)
+            board.Add(tr)
+
+        base_pcb = td / 'silk.kicad_pcb'
+        pcbnew.SaveBoard(str(base_pcb), board)
+
+        st_all = dfm_polish.polish_board(base_pcb, td / 'all.kicad_pcb', add_fids=False, add_fab=False, silk_mode='all')
+        assert st_all['refdes_placed'] == 9 and st_all['refdes_hidden'] == 0, st_all
+        b_all = pcbnew.LoadBoard(str(td / 'all.kicad_pcb'))
+        rpt = td / 'drc_all.rpt'
+        pcbnew.WriteDRCReport(b_all, str(rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
+        dtxt = rpt.read_text()
+        assert '[silk_overlap]' not in dtxt and '[silk_over_copper]' not in dtxt, dtxt
+
+        st_ics = dfm_polish.polish_board(base_pcb, td / 'ics.kicad_pcb', add_fids=False, add_fab=False, silk_mode='ics')
+        assert st_ics['refdes_placed'] == 1 and st_ics['refdes_hidden'] == 8, st_ics
+
+        st_none = dfm_polish.polish_board(base_pcb, td / 'none.kicad_pcb', add_fids=False, add_fab=False, silk_mode='none')
+        assert st_none['refdes_placed'] == 0 and st_none['refdes_hidden'] == 9, st_none
+        print(f'  PASS test_silkscreen_modes_all_ics_none (all={st_all["refdes_placed"]}/9, ics=1/9, none=0/9, 0 silk DRC)')
+
+
 def main():
     test_tapered_neckdowns()
     test_power_polygon_ir_drop()
     test_kicad_teardrops_and_dfm_polish()
+    test_silkscreen_modes_all_ics_none()
     print('ALL DFM & PDN POLISH TESTS PASSED')
 
 
