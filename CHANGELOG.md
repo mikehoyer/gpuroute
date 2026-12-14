@@ -3,6 +3,11 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.2] - 2026-12-13
+
+### Added
+- Published the self-contained 20-layer PCIe Gen5 ×16 AI accelerator showcase board (`examples/pcie5_20l_accelerator/` with full IPC-7351 QFN-24/QFN-16 footprints on `U17`/`U14`/`U15`, 0-DRC report, and 16 GHz SI audit) and refreshed the high-resolution `README.md` hero render with direct GitHub and KiCanvas inspect links.
+
 ## [0.4.1] - 2026-12-13
 
 ### Changed

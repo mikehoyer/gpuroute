@@ -1,0 +1,3527 @@
+{
+  "ok": true,
+  "failures": [],
+  "stackup": {
+    "er": 3.25,
+    "tan_d": 0.002,
+    "board_t": 1.66,
+    "h_outer": 0.06,
+    "h_inner1": 0.065,
+    "h_inner2": 0.065,
+    "t_outer": 0.035,
+    "t_inner": 0.018,
+    "tm": 0.015,
+    "er_m": 3.4
+  },
+  "impedance": [],
+  "diff_pairs": [
+    {
+      "name": "PCIE_TX0_AC",
+      "skew_mm": 0.011,
+      "skew_ps": 0.058,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX2_AC",
+      "skew_mm": 0.011,
+      "skew_ps": 0.058,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX4_AC",
+      "skew_mm": 0.0196,
+      "skew_ps": 0.103,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX6_AC",
+      "skew_mm": 0.0154,
+      "skew_ps": 0.081,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX8_AC",
+      "skew_mm": 0.005,
+      "skew_ps": 0.026,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX10_AC",
+      "skew_mm": 0.005,
+      "skew_ps": 0.026,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX12_AC",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX14_AC",
+      "skew_mm": 0.019,
+      "skew_ps": 0.1,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX7_AC",
+      "skew_mm": 0.0157,
+      "skew_ps": 0.095,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX5_AC",
+      "skew_mm": 0.0238,
+      "skew_ps": 0.143,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX3_AC",
+      "skew_mm": 0.0389,
+      "skew_ps": 0.234,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX1_AC",
+      "skew_mm": 0.0304,
+      "skew_ps": 0.183,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX9_AC",
+      "skew_mm": 0.0152,
+      "skew_ps": 0.091,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX11_AC",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX13_AC",
+      "skew_mm": 0.0115,
+      "skew_ps": 0.069,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX15_AC",
+      "skew_mm": 0.0402,
+      "skew_ps": 0.242,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "CLK_FPGA",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH0_DQS",
+      "skew_mm": 0.0132,
+      "skew_ps": 0.07,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH1_DQS",
+      "skew_mm": 0.0033,
+      "skew_ps": 0.017,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH2_DQS",
+      "skew_mm": 0.005,
+      "skew_ps": 0.026,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH3_DQS",
+      "skew_mm": 0.0094,
+      "skew_ps": 0.049,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_REFCLK",
+      "skew_mm": 0.0185,
+      "skew_ps": 0.111,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX0",
+      "skew_mm": 0.0152,
+      "skew_ps": 0.092,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX1",
+      "skew_mm": 0.1346,
+      "skew_ps": 0.81,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX10",
+      "skew_mm": 0.0266,
+      "skew_ps": 0.16,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX11",
+      "skew_mm": 0.0266,
+      "skew_ps": 0.16,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX12",
+      "skew_mm": 0.0204,
+      "skew_ps": 0.123,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX13",
+      "skew_mm": 0.0204,
+      "skew_ps": 0.123,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX14",
+      "skew_mm": 0.0207,
+      "skew_ps": 0.124,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX15",
+      "skew_mm": 0.0188,
+      "skew_ps": 0.113,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX2",
+      "skew_mm": 0.0082,
+      "skew_ps": 0.049,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX3",
+      "skew_mm": 0.0019,
+      "skew_ps": 0.011,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX4",
+      "skew_mm": 0.0266,
+      "skew_ps": 0.16,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX5",
+      "skew_mm": 0.0049,
+      "skew_ps": 0.03,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX6",
+      "skew_mm": 0.0049,
+      "skew_ps": 0.03,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX7",
+      "skew_mm": 0.0049,
+      "skew_ps": 0.03,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX8",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_RX9",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX0_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX10_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX11_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX12_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX13_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX14_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX15_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX1_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX2_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX3_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX4_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX5_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX6_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX7_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX8_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "PCIE_TX9_FGR",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_RX0",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_RX1",
+      "skew_mm": 0.0197,
+      "skew_ps": 0.118,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_RX2",
+      "skew_mm": 0.0524,
+      "skew_ps": 0.315,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_RX3",
+      "skew_mm": 0.0091,
+      "skew_ps": 0.055,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_TX0",
+      "skew_mm": 0.0314,
+      "skew_ps": 0.165,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_TX1",
+      "skew_mm": 0.0467,
+      "skew_ps": 0.245,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_TX2",
+      "skew_mm": 0.0269,
+      "skew_ps": 0.142,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP0_TX3",
+      "skew_mm": 0.0266,
+      "skew_ps": 0.14,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_RX0",
+      "skew_mm": 0.0049,
+      "skew_ps": 0.03,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_RX1",
+      "skew_mm": 0.0026,
+      "skew_ps": 0.015,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_RX2",
+      "skew_mm": 0.02,
+      "skew_ps": 0.12,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_RX3",
+      "skew_mm": 0.0366,
+      "skew_ps": 0.22,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_TX0",
+      "skew_mm": 0.049,
+      "skew_ps": 0.257,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_TX1",
+      "skew_mm": 0.0066,
+      "skew_ps": 0.035,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_TX2",
+      "skew_mm": 0.0099,
+      "skew_ps": 0.052,
+      "max_skew_mm": 0.15,
+      "ok": true
+    },
+    {
+      "name": "QSFP1_TX3",
+      "skew_mm": 0.0,
+      "skew_ps": 0.0,
+      "max_skew_mm": 0.15,
+      "ok": true
+    }
+  ],
+  "length_groups": [
+    {
+      "name": "DDR5_CH0_BYTE",
+      "nets": 8,
+      "skew_mm": 0.5017,
+      "skew_ps": 2.322,
+      "min_ps": 221.3,
+      "max_ps": 223.63,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH1_BYTE",
+      "nets": 8,
+      "skew_mm": 0.4538,
+      "skew_ps": 2.729,
+      "min_ps": 153.49,
+      "max_ps": 156.22,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH2_BYTE",
+      "nets": 8,
+      "skew_mm": 0.4369,
+      "skew_ps": 1.335,
+      "min_ps": 150.73,
+      "max_ps": 152.06,
+      "ok": true
+    },
+    {
+      "name": "DDR5_CH3_BYTE",
+      "nets": 8,
+      "skew_mm": 0.3121,
+      "skew_ps": 2.643,
+      "min_ps": 225.52,
+      "max_ps": 228.17,
+      "ok": true
+    },
+    {
+      "name": "DDR5_FLYBY_CA",
+      "nets": 6,
+      "skew_mm": 2.3871,
+      "skew_ps": 3.434,
+      "min_ps": 803.4,
+      "max_ps": 806.84,
+      "ok": true
+    }
+  ],
+  "via_stubs": [
+    {
+      "net": "DDR5_CA0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA0",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA1",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA1",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA1",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA1",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA1",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA2",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA2",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA2",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA2",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA2",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA3",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA3",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA3",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA3",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA3",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA4",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA4",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA4",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA4",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA4",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA5",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CA5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ1",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ3",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ3",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ6",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ7",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH0_DQ7",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ3",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ6",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ6",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ7",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH1_DQ7",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ3",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ6",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ6",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH2_DQ7",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ0",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ2",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ3",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ4",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ5",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ6",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ6",
+      "span": [
+        "F.Cu",
+        "In2.Cu"
+      ],
+      "stub_mm": 0.175,
+      "f_res_ghz": 237.92,
+      "ok": true
+    },
+    {
+      "net": "DDR5_CH3_DQ7",
+      "span": [
+        "F.Cu",
+        "In4.Cu"
+      ],
+      "stub_mm": 0.349,
+      "f_res_ghz": 118.96,
+      "ok": true
+    }
+  ],
+  "return_vias": {
+    "count": 328,
+    "median_mm": 0.806,
+    "p90_mm": 3.0,
+    "max_mm": 3.162,
+    "within_limit": 250,
+    "limit_mm": 1.5,
+    "ok": true
+  },
+  "crosstalk": {
+    "F.Cu": {
+      "min_gap_mm": 0.2,
+      "rule_3h_mm": 0.18,
+      "pairs_below_3h": 0,
+      "aggressor": "PCIE_TX0_AC_N",
+      "victim": "PCIE_TX2_AC_P",
+      "next_db": -30.71,
+      "fext_db": -21.31,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In2.Cu": {
+      "min_gap_mm": 0.3811,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 0,
+      "aggressor": "PCIE_TX1_AC_N",
+      "victim": "PCIE_TX3_AC_P",
+      "next_db": -83.3,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In4.Cu": {
+      "min_gap_mm": 0.2786,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 0,
+      "aggressor": "DDR5_CA1",
+      "victim": "DDR5_CH1_DQ6",
+      "next_db": -64.59,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In6.Cu": {
+      "min_gap_mm": 0.125,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 9,
+      "aggressor": "DDR5_CH0_DQ0",
+      "victim": "DDR5_CH0_DQ2",
+      "next_db": -36.39,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In8.Cu": {
+      "min_gap_mm": 0.125,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 11,
+      "aggressor": "DDR5_CA3",
+      "victim": "DDR5_CA4",
+      "next_db": -36.39,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In11.Cu": {
+      "min_gap_mm": 0.125,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 6,
+      "aggressor": "DDR5_CH2_DQ2",
+      "victim": "DDR5_CH2_DQ6",
+      "next_db": -36.39,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In13.Cu": {
+      "min_gap_mm": 0.125,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 10,
+      "aggressor": "DDR5_CH3_DQ1",
+      "victim": "DDR5_CH3_DQ3",
+      "next_db": -36.39,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In15.Cu": {
+      "min_gap_mm": 0.5571,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 0,
+      "aggressor": "PCIE_RX0_P",
+      "victim": "PCIE_REFCLK_N",
+      "next_db": -115.33,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    },
+    "In17.Cu": {
+      "min_gap_mm": 4.7455,
+      "rule_3h_mm": 0.195,
+      "pairs_below_3h": 0,
+      "aggressor": "PCIE_RX13_N",
+      "victim": "PCIE_RX15_P",
+      "next_db": -240.0,
+      "fext_db": -240.0,
+      "max_next_db": -24.0,
+      "ok": true
+    }
+  },
+  "tdr_profiles": [
+    {
+      "name": "PCIE_TX0_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C101",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 39.78,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX2_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C105",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 32.38,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX4_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C109",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 24.0,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX6_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C113",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 24.03,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX8_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C117",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 23.88,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX10_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C121",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 23.8,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX12_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C125",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 24.01,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX14_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C129",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 23.85,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX7_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C115",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 26.6,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX5_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C111",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 33.09,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX3_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C107",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 33.34,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX1_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C103",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 34.95,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX9_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C119",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 25.27,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX11_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C123",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 26.44,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX13_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C127",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 26.53,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX15_AC",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C131",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 1.39,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 26.81,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "CLK_FPGA",
+      "min_z_ohm": 37.5,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U15",
+          "antipad": false,
+          "z_ohm": 37.5
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 17.79,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "DDR5_CH0_DQS",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 42.39,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "DDR5_CH1_DQS",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 29.54,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "DDR5_CH2_DQS",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U4",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 28.94,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "DDR5_CH3_DQS",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U5",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 43.08,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_REFCLK",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 41.87,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX0",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 41.76,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX1",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 36.76,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX10",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 32.29,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX11",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 34.75,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX12",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 32.49,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX13",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 34.95,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX14",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 32.63,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX15",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 35.09,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX2",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 34.97,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX3",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 36.23,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX4",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 34.9,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX5",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 36.2,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX6",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 34.4,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX7",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 36.28,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX8",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In15.Cu",
+          "length_mm": 26.13,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_RX9",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 86.8,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "B.Cu",
+          "length_mm": 1.3,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.57,
+          "z_ohm": 86.8
+        },
+        {
+          "kind": "trace",
+          "layer": "In17.Cu",
+          "length_mm": 27.18,
+          "z_ohm": 83.3
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX0_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C101",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX10_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C121",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX11_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C123",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX12_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C125",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX13_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C127",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX14_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C129",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX15_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C131",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX1_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C103",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX2_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C105",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX3_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C107",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX4_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C109",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX5_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C111",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX6_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C113",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX7_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C115",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX8_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C117",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "PCIE_TX9_FGR",
+      "min_z_ohm": 82.8,
+      "max_z_ohm": 98.0,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "C119",
+          "antipad": true,
+          "z_ohm": 98.0
+        },
+        {
+          "kind": "pad",
+          "ref": "J1",
+          "antipad": true,
+          "z_ohm": 82.8
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 10.74,
+          "z_ohm": 86.8
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_RX0",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 41.99,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_RX1",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 41.82,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_RX2",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 41.61,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_RX3",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In2.Cu",
+          "length_mm": 42.0,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_TX0",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 44.26,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_TX1",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 44.19,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_TX2",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 44.16,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP0_TX3",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J2",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 44.26,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_RX0",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 39.16,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_RX1",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 38.78,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_RX2",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 38.96,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_RX3",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 2.47,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "In4.Cu",
+          "length_mm": 39.19,
+          "z_ohm": 95.1
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_TX0",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 39.59,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_TX1",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 39.29,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_TX2",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 39.46,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    },
+    {
+      "name": "QSFP1_TX3",
+      "min_z_ohm": 46.1,
+      "max_z_ohm": 95.6,
+      "sections": [
+        {
+          "kind": "pad",
+          "ref": "J3",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "pad",
+          "ref": "U1",
+          "antipad": false,
+          "z_ohm": 46.1
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 39.63,
+          "z_ohm": 95.6
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 87.2
+        },
+        {
+          "kind": "trace",
+          "layer": "F.Cu",
+          "length_mm": 0.14,
+          "z_ohm": 80.4
+        }
+      ]
+    }
+  ],
+  "insertion_loss": [
+    {
+      "net": "QSFP0_RX0_N",
+      "length_mm": 44.46,
+      "width_mm": 0.055,
+      "f_nyquist_ghz": 12.89,
+      "loss_db": 6.54,
+      "budget_db": 9.5,
+      "ok": true
+    }
+  ]
+}

@@ -8,5 +8,5 @@ include setup.py
 recursive-include csrc *.cpp *.cu *.h
 recursive-include gpuroute/rules *.json
 recursive-include kicad *.py
-recursive-include docs *.md *.png
+recursive-include docs *.md *.png *.jpg
 recursive-include examples *.py *.sh *.json *.md
