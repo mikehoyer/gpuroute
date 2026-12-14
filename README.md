@@ -93,30 +93,30 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 ## Requirements
 
 - **OS**: **Linux** (POSIX; native cores compile to shared `.so` libraries on demand).
-- **Python** &ge; 3.10 with `numpy` (`scipy` optional for physics sign-off / field solver, `matplotlib` optional for congestion plots).
-- **C++17 compiler** (`g++` or `$CXX`) for the CPU core (`csrc/cpu_core.cpp`).
+- **Python** &ge; 3.10 with `numpy` and `scipy` (installed automatically by `pip install gpuroute`; `matplotlib` optional for congestion plots).
+- **C++17 compiler** (`g++` or `$CXX`) when building from source (precompiled CPU wheels require no compiler).
 - **Optional GPU toolchain** (auto-detected on first use and cached automatically):
   - **NVIDIA CUDA**: `nvcc` (`$NVCC` or on `PATH`; architecture auto-detected or override via `GPUROUTE_CUDA_ARCH=sm_89`).
   - **AMD ROCm / HIP**: `hipcc` (`$HIPCC`, `$ROCM_PATH/bin/hipcc`, `/opt/rocm/bin/hipcc`, or on `PATH`; architecture auto-detected or override via `GPUROUTE_HIP_ARCH=gfx1100`).
-- **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9) for exporting `.kicad_pcb` boards and importing routed solutions. Core routing, placement, fanout, rendering, and all Python examples run **without** KiCad installed.
+- **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9 / 10) for exporting `.kicad_pcb` boards and importing routed solutions via `gpuroute-kicad-export` / `gpuroute-kicad-import`. Core routing, placement, fanout, 2-D EM/thermal sign-off, rendering, and all Python examples run **without** KiCad installed.
 
 ---
 
 ## Installation
 
-Install directly from GitHub or a local checkout (both wheel and editable installs bundle `csrc/` for automatic on-demand compilation):
+A single `pip install gpuroute` installs the complete routing, placement, fanout, 2-D EM signal-integrity, thermal/PDN sign-off, and KiCad bridge suite (`gpuroute`, `gpuroute-signoff`, `gpuroute-sicheck`, `gpuroute-physroute`, `gpuroute-kicad-export`, `gpuroute-kicad-import`, `gpuroute-dfm-polish`, `gpuroute-backannotate`, `gpuroute-drc-diff`):
 
 ```bash
-# Install directly from GitHub
-pip install "git+https://github.com/mikehoyer/gpuroute.git"
+# Install the full suite from PyPI
+pip install gpuroute
 
 # Or clone and install in editable mode for development / running examples & tests
 git clone https://github.com/mikehoyer/gpuroute.git
 cd gpuroute
 pip install -e .
 
-# Optional: add scipy (physics sign-off & 2-D Laplace field solver) and matplotlib (congestion plots)
-pip install -e ".[physics,plot]"
+# Optional: add matplotlib for congestion plots
+pip install "gpuroute[plot]"
 ```
 
 Native shared libraries (`libgpuroute_cpu.so`, and `libgpuroute_cuda.so` / `libgpuroute_hip.so` when a GPU backend is used) compile automatically on first run and cache in `<repo>/build` for editable checkouts or `~/.cache/gpuroute/build` for wheel installs (override via `GPUROUTE_BUILD`).

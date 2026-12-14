@@ -3,6 +3,12 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.3] - 2026-12-13
+
+### Changed
+- **Complete batteries-included `pip install gpuroute`**: Moved `scipy>=1.9` into base dependencies (keeping `[physics]` as a backward-compatible no-op extra) so the full 2-D EM field solver, crosstalk/TDR SI audit, thermal PDE, IR drop, placement, and pin-swapping suite works immediately after `pip install gpuroute`.
+- **Packaged KiCad bridge (`gpuroute.kicad`) &amp; CLI commands**: Shipped the KiCad 7/8/9/10 bridge inside the wheel with `gpuroute-kicad-export`, `gpuroute-kicad-import`, `gpuroute-dfm-polish`, `gpuroute-backannotate`, and `gpuroute-drc-diff` entry points while keeping `kicad/*.py` backward-compatible in repo checkouts.
+
 ## [0.4.2] - 2026-12-13
 
 ### Added

@@ -171,17 +171,17 @@ gpuroute-render problem.json out.png [--solution solution.json] [--px-per-mm 20]
 
 ---
 
-## KiCad Bridge Scripts (`kicad/`)
+## KiCad Bridge Commands (`gpuroute.kicad` / `kicad/`)
 
-Require KiCad 7 / 8 / 9 Python bindings (`pcbnew`).
+Installed automatically with `pip install gpuroute` (also runnable as `python3 kicad/<script>.py` from a repo checkout). Commands that read/write `.kicad_pcb` files require KiCad 7 / 8 / 9 / 10 Python bindings (`pcbnew`); `gpuroute-backannotate` and `gpuroute-drc-diff` are pure Python.
 
-| Script | Usage | Purpose |
+| Command | Usage | Purpose |
 |---|---|---|
-| `kicad/export.py` | `python3 kicad/export.py board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
-| `kicad/import_solution.py` | `python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into the board, refill zones, run DRC |
-| `kicad/dfm_polish.py` | `python3 kicad/dfm_polish.py in.kicad_pcb [out.kicad_pcb] [--silk-mode all\|ics\|none] [--title ...] [--note ...]` | De-conflict 3D-body-aware refdes silkscreen (`all`, `ics`, or `none`), add Pin-1 dots, global optical fiducials inside non-rectangular outlines, and a `User.Drawings` stackup/impedance fabrication table |
-| `kicad/backannotate_swaps.py` | `python3 kicad/backannotate_swaps.py swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
-| `kicad/drc_diff.py` | `python3 kicad/drc_diff.py baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
+| `gpuroute-kicad-export` (`kicad/export.py`) | `gpuroute-kicad-export board.kicad_pcb problem.json [--pro ...] [--dru ...] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` |
+| `gpuroute-kicad-import` (`kicad/import_solution.py`) | `gpuroute-kicad-import board.kicad_pcb solution.json out_dir/ [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into the board, refill zones, run DRC |
+| `gpuroute-dfm-polish` (`kicad/dfm_polish.py`) | `gpuroute-dfm-polish in.kicad_pcb [out.kicad_pcb] [--silk-mode all\|ics\|none] [--title ...] [--note ...]` | De-conflict 3D-body-aware refdes silkscreen (`all`, `ics`, or `none`), add Pin-1 dots, global optical fiducials inside non-rectangular outlines, and a `User.Drawings` stackup/impedance fabrication table |
+| `gpuroute-backannotate` (`kicad/backannotate_swaps.py`) | `gpuroute-backannotate swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
+| `gpuroute-drc-diff` (`kicad/drc_diff.py`) | `gpuroute-drc-diff baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |
 
 ---
 

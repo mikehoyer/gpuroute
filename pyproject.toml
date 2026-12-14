@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gpuroute"
-version = "0.4.2"
+version = "0.4.3"
 description = "GPU-accelerated PCB autorouter, placer, fanout generator, and physics sign-off toolkit for KiCad"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,6 +12,7 @@ authors = [{ name = "Michael Hoyer" }]
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.22",
+    "scipy>=1.9",
 ]
 keywords = ["pcb", "autorouter", "kicad", "cuda", "rocm", "hip", "gpu", "eda"]
 classifiers = [
@@ -28,9 +29,9 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-physics = ["scipy>=1.9"]
+physics = []
 plot = ["matplotlib>=3.6"]
-dev = ["pytest>=7.0", "scipy>=1.9", "matplotlib>=3.6"]
+dev = ["pytest>=7.0", "matplotlib>=3.6"]
 
 [project.scripts]
 gpuroute = "gpuroute.route:main"
@@ -42,6 +43,11 @@ gpuroute-sicheck = "gpuroute.si_check:main"
 gpuroute-render = "gpuroute.render:main"
 gpuroute-physroute = "gpuroute.physroute:main"
 gpuroute-dsn = "gpuroute.dsn:main"
+gpuroute-kicad-export = "gpuroute.kicad.export:main"
+gpuroute-kicad-import = "gpuroute.kicad.import_solution:main"
+gpuroute-dfm-polish = "gpuroute.kicad.dfm_polish:main"
+gpuroute-backannotate = "gpuroute.kicad.backannotate_swaps:main"
+gpuroute-drc-diff = "gpuroute.kicad.drc_diff:main"
 
 [project.urls]
 Homepage = "https://github.com/mikehoyer/gpuroute"
