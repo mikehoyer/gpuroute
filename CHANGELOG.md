@@ -3,6 +3,20 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.4] - 2026-12-24
+
+### Added
+- **Full KiCad 7 / 8 / 9 / 10 / 11 compatibility &amp; pure-Python S-expression backend (`gpuroute/kicad/_compat.py`, `gpuroute/kicad/sexpr_pcb.py`)**:
+  - Added `--backend {auto,pcbnew,sexpr}` to `gpuroute-kicad-export` and `gpuroute-kicad-import`, automatically falling back to pure-Python `.kicad_pcb` S-expression I/O when SWIG `pcbnew` is absent (future-proof for KiCad 11).
+  - Auto-dispatches headless DRC to `kicad-cli pcb drc` on KiCad 8/9/10/11 (falling back to `pcbnew.WriteDRCReport` on KiCad 7) and handles KiCad 8/9/10 SWIG API changes (`PCB_VIA` layer-indexed padstack overloads, `VIATYPE_BLIND`/`VIATYPE_BURIED`/`VIATYPE_THROUGH` enum changes, `BOARD.GetBoardPolygonOutlines`, `ZONE.Get/SetDoNotAllowZoneFills`, `GetLocalZoneConnection`, `std::optional` clearance/mask margins, and `PAD.SetPos0` removal).
+  - Added containerized multi-version KiCad test suite (`docker/Dockerfile.kicad-test`, `tools/test_kicad_matrix.sh`, `tests/test_kicad10_compat.py`) verified 44/44 PASS across KiCad `7.0.11`, `8.0.9`, `9.0.9`, and `10.0.9`.
+- **Power-stage star-ground synthesis &amp; FO-CLR-2 solder-wicking enforcement (`gpuroute/physroute.py`, `gpuroute/viapad.py`, `gpuroute/antipad.py`)**:
+  - Added `synthesize_star_ground_island()` for compact switching-regulator ground islands with stitched return vias and `audit_inductor_keepout()` for under-inductor copper audits.
+  - Enforced the `0.25 mm` via-to-SMD solder-mask dam (`FO-CLR-2`) across power-polygon, star-ground, and GSSG return-via synthesizers, plus standalone `viapad.audit_solder_wicking()`.
+
+### Fixed
+- **DFM silkscreen, Pin-1 &amp; fiducial polish (`gpuroute/kicad/dfm_polish.py`)**: Fixed rotated footprint reference-designator world-angle orientation, improved Pin-1 marker placement on 6-pin+ ICs, and enforced solder-mask-bridge clearance around global fiducials near copper pours.
+
 ## [0.4.3] - 2026-12-13
 
 ### Changed
