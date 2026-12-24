@@ -513,6 +513,41 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
     outline = _extract_edge_cuts(root, max_err)
 
     # ---------------- nets ----------------
+    # KiCad 7/8/9 declare top-level `(net <id> "<name>")` and reference numeric IDs on items;
+    # KiCad 10+ (version >= 20260000) omits top-level `(net ...)` declarations and uses
+    # name-only `(net "<name>")` directly on pads, segments, arcs, vias, and zones.
+    ver_node = _child(root, 'version')
+    file_version = int(_flt(ver_node[1], 0)) if ver_node and len(ver_node) >= 2 else 0
+
+    def _collect_item_net_names(root_node):
+        found = set()
+        for fp in _children(root_node, 'footprint'):
+            for pad in _children(fp, 'pad'):
+                nn = _child(pad, 'net')
+                if nn:
+                    if len(nn) >= 3:
+                        found.add(str(nn[2]))
+                    elif len(nn) == 2 and isinstance(nn[1], str):
+                        found.add(str(nn[1]))
+            for z in _children(fp, 'zone'):
+                nn = _child(z, 'net')
+                zn = _child(z, 'net_name')
+                if zn and len(zn) >= 2:
+                    found.add(str(zn[1]))
+                elif nn and len(nn) == 2 and isinstance(nn[1], str):
+                    found.add(str(nn[1]))
+        for tag in ('segment', 'arc', 'via', 'zone'):
+            for item in _children(root_node, tag):
+                nn = _child(item, 'net')
+                zn = _child(item, 'net_name') if tag == 'zone' else None
+                if zn and len(zn) >= 2:
+                    found.add(str(zn[1]))
+                elif nn and len(nn) >= 3:
+                    found.add(str(nn[2]))
+                elif nn and len(nn) == 2 and isinstance(nn[1], str):
+                    found.add(str(nn[1]))
+        return found
+
     names_in_rules = set()
     for r in rules:
         if r['condition']:
@@ -521,18 +556,66 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
             )
     nets = []
     seen_net_ids = set()
+    name_to_id = {'': 0}
+    has_numeric_top_nets = False
     for item in _children(root, 'net'):
         if len(item) >= 3:
-            code = int(item[1])
+            try:
+                code = int(item[1])
+            except ValueError:
+                continue
+            has_numeric_top_nets = True
             name = str(item[2])
             if code in seen_net_ids:
                 continue
             seen_net_ids.add(code)
+            name_to_id[name] = code
             ncn = _exp.netclass_for(name, classes, patterns, assignments) if code else 'Default'
             nets.append(dict(id=code, name=name, netclass=ncn))
     if 0 not in seen_net_ids:
+        seen_net_ids.add(0)
         nets.insert(0, dict(id=0, name='', netclass='Default'))
+
+    # KiCad 10 name-only mode (or hybrid): synthesize deterministic internal IDs for any net
+    # referenced by name that was not declared via top-level `(net <id> "<name>")`.
+    name_only_mode = (file_version >= 20260000) or (not has_numeric_top_nets)
+    if name_only_mode:
+        next_id = (max(seen_net_ids) + 1) if seen_net_ids else 1
+        for nm in sorted(_collect_item_net_names(root)):
+            if not nm or nm in name_to_id:
+                continue
+            # Guard against legacy numeric token slipping in when a hybrid board mixes forms
+            if has_numeric_top_nets and nm.isdigit() and int(nm) in seen_net_ids:
+                continue
+            name_to_id[nm] = next_id
+            seen_net_ids.add(next_id)
+            ncn = _exp.netclass_for(nm, classes, patterns, assignments)
+            nets.append(dict(id=next_id, name=nm, netclass=ncn))
+            next_id += 1
     nets.sort(key=lambda n: n['id'])
+
+    def _resolve_net_id(net_node, net_name_node=None):
+        """Resolve `(net <id> ["<name>"])` (KiCad 7/8/9) or `(net "<name>")` (KiCad 10+) -> int ID."""
+        if not net_node or len(net_node) < 2:
+            if net_name_node and len(net_name_node) >= 2:
+                return name_to_id.get(str(net_name_node[1]), 0)
+            return 0
+        tok = str(net_node[1])
+        if len(net_node) >= 3:
+            try:
+                return int(tok)
+            except ValueError:
+                return name_to_id.get(str(net_node[2]), 0)
+        # 2-token `(net X)`: in KiCad 10+ (or when no numeric top-level nets exist) X is a net name;
+        # in KiCad 7/8/9 X is a numeric ID. Check name_only_mode first so purely numeric net names work!
+        if name_only_mode:
+            if tok in name_to_id:
+                return name_to_id[tok]
+            return 0
+        try:
+            return int(tok)
+        except ValueError:
+            return name_to_id.get(tok, 0)
 
     def sig(n):
         return (n['netclass'], n['name'] if n['name'] in names_in_rules else '')
@@ -689,7 +772,7 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
                         lays = [c for c in lays if c in (cu_names[0], cu_names[-1])]
 
             pnet_node = _child(pad, 'net')
-            pnet = int(pnet_node[1]) if pnet_node and len(pnet_node) >= 2 else 0
+            pnet = _resolve_net_id(pnet_node)
             if pnet > 0:
                 fp_pad_nets.add(pnet)
 
@@ -813,7 +896,7 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
         if lname not in cu_idx:
             continue
         tracks.append(dict(
-            net=int(n_n[1]) if n_n and len(n_n) >= 2 else 0,
+            net=_resolve_net_id(n_n),
             layer=lname,
             a=_xy(_flt(s[1]), _flt(s[2])),
             b=_xy(_flt(e[1]), _flt(e[2])),
@@ -838,7 +921,7 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
             max_err,
         )
         aw = _r6(_flt(w_n[1]) + 2.0 * max_err)
-        anet = int(n_n[1]) if n_n and len(n_n) >= 2 else 0
+        anet = _resolve_net_id(n_n)
         alock = _has_flag(arc, 'locked')
         for p0, p1 in zip(pts, pts[1:]):
             tracks.append(dict(
@@ -863,16 +946,18 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
             span = cu_names[i0:i1 + 1]
         else:
             span = list(cu_names)
-        # Check via type token (`(via blind ...)` / `(via micro ...)`)
+        # Check via type token (`(via blind ...)` / `(via buried ...)` / `(via micro ...)`)
         raw_kind = via[1] if len(via) >= 2 and isinstance(via[1], str) else None
         if raw_kind == 'micro':
             vkind = 'microvia'
+        elif raw_kind == 'buried':
+            vkind = 'buried'
         elif raw_kind == 'blind' or (span[0] != cu_names[0] or span[-1] != cu_names[-1]):
             vkind = 'blind' if (span[0] == cu_names[0] or span[-1] == cu_names[-1]) else 'buried'
         else:
             vkind = 'through'
         vrec = dict(
-            net=int(nn[1]) if nn and len(nn) >= 2 else 0,
+            net=_resolve_net_id(nn),
             pos=vpos, diameter=vdia, drill=vdrl,
             layers=list(span), span=list(span),
             locked=_has_flag(via, 'locked'),
@@ -952,7 +1037,7 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
                 if tb and len(tb) >= 2:
                     tbrg = _flt(tb[1])
             zrec = dict(
-                net=int(nnet[1]) if nnet and len(nnet) >= 2 else 0,
+                net=_resolve_net_id(nnet, _child(z, 'net_name')),
                 layers=zl,
                 priority=int(_flt(prio[1], 0)) if prio and len(prio) >= 2 else 0,
                 clearance=_r6(zcl),
@@ -1171,7 +1256,7 @@ def _block_is_locked(snippet):
     return bool(re.search(r'(?:\(\s*locked(?:\s+yes)?\s*\)|\blocked\b)', snippet))
 
 
-def _apply_pin_swaps_text(text, swaps_list, name_to_id):
+def _apply_pin_swaps_text(text, swaps_list, name_to_id, name_only_nets=False):
     """Update `(net ...)` inside swapped footprint pads in raw `.kicad_pcb` text."""
     if not swaps_list:
         return text
@@ -1225,9 +1310,11 @@ def _apply_pin_swaps_text(text, swaps_list, name_to_id):
             if not new_nm or new_nm not in name_to_id:
                 continue
             new_id = name_to_id[new_nm]
-            nm_m = re.search(r'\(\s*net\s+\d+\s+"(?:\\.|[^"\\])*"\s*\)', pad_txt)
+            nm_m = (re.search(r'\(\s*net\s+\d+\s+"(?:\\.|[^"\\])*"\s*\)', pad_txt)
+                    or re.search(r'\(\s*net\s+"(?:\\.|[^"\\])*"\s*\)', pad_txt))
             if nm_m:
-                edits.append((bs + k + nm_m.start(), bs + k + nm_m.end(), f'(net {new_id} {_quote(new_nm)})'))
+                rep = f'(net {_quote(new_nm)})' if name_only_nets else f'(net {new_id} {_quote(new_nm)})'
+                edits.append((bs + k + nm_m.start(), bs + k + nm_m.end(), rep))
     if not edits:
         return text
     edits.sort(key=lambda e: e[0], reverse=True)
@@ -1240,7 +1327,8 @@ def _apply_pin_swaps_text(text, swaps_list, name_to_id):
 def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_bytes=None):
     """Apply a gpuroute solution dict directly to a `.kicad_pcb` S-expression file without `pcbnew`.
 
-    Preserves all existing board content, formatting, and KiCad 7/8/9/10/11 version semantics.
+    Preserves all existing board content, formatting, and KiCad 7/8/9/10/11 version semantics
+    (including KiCad 10+ `(version 20260206)` name-only `(net "NAME")` references and `(via buried ...)`).
     Returns `(n_removed, n_tracks_added, n_vias_added, missing_nets)`.
     """
     with open(pcb_path, 'r', encoding='utf-8') as f:
@@ -1277,15 +1365,55 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
     cu_set = set(cu_names)
 
     name_to_id = {}
+    has_numeric_top_nets = False
     for item in _children(root, 'net'):
         if len(item) >= 3:
-            name_to_id[str(item[2])] = int(item[1])
+            try:
+                name_to_id[str(item[2])] = int(item[1])
+                has_numeric_top_nets = True
+            except ValueError:
+                pass
+
+    # Detect KiCad 10+ name-only `(net "NAME")` schema (version >= 20260000 or no top-level numeric `(net id name)`)
+    name_only_nets = (version >= 20260000) or (not has_numeric_top_nets)
+    if name_only_nets:
+        # Collect all net names referenced on footprints/pads, zones, and existing tracks/vias
+        item_names = set()
+        for fp in _children(root, 'footprint'):
+            for pad in _children(fp, 'pad'):
+                nn = _child(pad, 'net')
+                if nn and len(nn) >= 3:
+                    item_names.add(str(nn[2]))
+                elif nn and len(nn) == 2:
+                    item_names.add(str(nn[1]))
+            for z in _children(fp, 'zone'):
+                nn = _child(z, 'net')
+                zn = _child(z, 'net_name')
+                if zn and len(zn) >= 2:
+                    item_names.add(str(zn[1]))
+                elif nn and len(nn) == 2:
+                    item_names.add(str(nn[1]))
+        for tag in ('segment', 'arc', 'via', 'zone'):
+            for item in _children(root, tag):
+                nn = _child(item, 'net')
+                zn = _child(item, 'net_name') if tag == 'zone' else None
+                if zn and len(zn) >= 2:
+                    item_names.add(str(zn[1]))
+                elif nn and len(nn) >= 3:
+                    item_names.add(str(nn[2]))
+                elif nn and len(nn) == 2:
+                    item_names.add(str(nn[1]))
+        next_id = (max(name_to_id.values()) + 1) if name_to_id else 1
+        for nm in sorted(item_names):
+            if nm and nm not in name_to_id:
+                name_to_id[nm] = next_id
+                next_id += 1
 
     # Optional pin swaps on pads
     ps = sol.get('pin_swaps')
     swaps_list = ps.get('swaps', []) if isinstance(ps, dict) else (ps if isinstance(ps, list) else [])
     if swaps_list:
-        text = _apply_pin_swaps_text(text, swaps_list, name_to_id)
+        text = _apply_pin_swaps_text(text, swaps_list, name_to_id, name_only_nets=name_only_nets)
 
     blocks, root_end = _top_level_blocks(text)
     if root_end < 0:
@@ -1329,6 +1457,11 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
         u = _det_uuid(base_seed, uid_counter)
         return f'(uuid {_quote(u)})' if use_uuid else f'(tstamp {u})'
 
+    def net_tok(nm):
+        if name_only_nets:
+            return f'(net {_quote(nm)})'
+        return f'(net {name_to_id[nm]})'
+
     missing = set()
     lines = []
     nt = nv = 0
@@ -1338,7 +1471,6 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
         if nm not in name_to_id:
             missing.add(nm)
             continue
-        nid = name_to_id[nm]
         lay = t['layer']
         w = _fmt_num(t['width'])
         ax, ay = _fmt_num(t['a'][0]), _fmt_num(t['a'][1])
@@ -1347,12 +1479,12 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
             mx, my = _fmt_num(t['mid'][0]), _fmt_num(t['mid'][1])
             lines.append(
                 f'  (arc (start {ax} {ay}) (mid {mx} {my}) (end {bx} {by}) '
-                f'(width {w}) (layer {_quote(lay)}) (net {nid}) {next_uid_token()})'
+                f'(width {w}) (layer {_quote(lay)}) {net_tok(nm)} {next_uid_token()})'
             )
         else:
             lines.append(
                 f'  (segment (start {ax} {ay}) (end {bx} {by}) '
-                f'(width {w}) (layer {_quote(lay)}) (net {nid}) {next_uid_token()})'
+                f'(width {w}) (layer {_quote(lay)}) {net_tok(nm)} {next_uid_token()})'
             )
         nt += 1
 
@@ -1361,7 +1493,6 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
         if nm not in name_to_id:
             missing.add(nm)
             continue
-        nid = name_to_id[nm]
         vx, vy = _fmt_num(v['pos'][0]), _fmt_num(v['pos'][1])
         vd = _fmt_num(v['diameter'])
         vdr = _fmt_num(v['drill'])
@@ -1372,11 +1503,13 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
             kind_tok = ' micro'
         elif (s0, s1) == (f_name, b_name) and vkind in (None, 'through'):
             kind_tok = ''
+        elif name_only_nets and (vkind == 'buried' or (s0 != f_name and s1 != b_name)):
+            kind_tok = ' buried'
         else:
             kind_tok = ' blind'
         lines.append(
             f'  (via{kind_tok} (at {vx} {vy}) (size {vd}) (drill {vdr}) '
-            f'(layers {_quote(s0)} {_quote(s1)}) (net {nid}) {next_uid_token()})'
+            f'(layers {_quote(s0)} {_quote(s1)}) {net_tok(nm)} {next_uid_token()})'
         )
         nv += 1
 
@@ -1387,8 +1520,9 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
             continue
         zname = f' (name {_quote(ap_item["name"])})' if ap_item.get('name') else ''
         pts_s = ' '.join(f'(xy {_fmt_num(q[0])} {_fmt_num(q[1])})' for q in pts)
+        z_head = f'(layer {_quote(lname)})' if name_only_nets else f'(net 0) (net_name "") (layer {_quote(lname)})'
         lines.append(
-            f'  (zone (net 0) (net_name "") (layer {_quote(lname)}) {next_uid_token()}{zname}\n'
+            f'  (zone {z_head} {next_uid_token()}{zname}\n'
             f'    (hatch edge 0.5)\n'
             f'    (connect_pads (clearance 0))\n'
             f'    (min_thickness 0.25)\n'
@@ -1405,14 +1539,14 @@ def import_solution_sexpr(pcb_path, sol, out_pcb, replace_unlocked=False, seed_b
         pts = pp.get('polygon') or ()
         if nm not in name_to_id or lname not in cu_set or len(pts) < 3:
             continue
-        nid = name_to_id[nm]
         prio = int(pp.get('priority', 2))
         cl = _fmt_num(float(pp.get('clearance', 0.15)))
         mw = _fmt_num(float(pp.get('min_width', 0.12)))
         cp_mode = ' yes' if bool(pp.get('solid_pads', True)) else ''
         pts_s = ' '.join(f'(xy {_fmt_num(q[0])} {_fmt_num(q[1])})' for q in pts)
+        z_net = f'(net {_quote(nm)})' if name_only_nets else f'(net {name_to_id[nm]}) (net_name {_quote(nm)})'
         lines.append(
-            f'  (zone (net {nid}) (net_name {_quote(nm)}) (layer {_quote(lname)}) {next_uid_token()}\n'
+            f'  (zone {z_net} (layer {_quote(lname)}) {next_uid_token()}\n'
             f'    (hatch edge 0.5)\n'
             f'    (priority {prio})\n'
             f'    (connect_pads{cp_mode} (clearance {cl}))\n'

@@ -32,6 +32,10 @@ gpuroute problem.json solution.json [options]
 | `--reroute-unlocked` | `false` | Keep only locked tracks/vias fixed; rip up and reroute unlocked copper |
 | `--optimize-only` | `false` | Load unlocked tracks/vias and run polish/cleanup without PathFinder rip-up |
 | `--best-effort` | `false` | If conflicts remain after `max_iter` or early stop, drop the minimal conflicting nets for 0-conflict output |
+| `--fast-polish` | `false` | Single-pass GPU-accelerated polish (`polish=1, polish_passes=1, repath=0`) for fast placement-iteration loops |
+| `--plateau-iters N` | `0` | Dump top conflicting net names and `(x_mm, y_mm, layer)` hotspot clusters after `N` flat iterations at `pres_max` |
+| `--plateau-stop` | `false` | Exit negotiation early when `--plateau-iters` triggers (defaults to `15` iterations if `--plateau-iters` is omitted) |
+| `--conflicts-out FILE.json` | *(none)* | Write conflict hotspot cluster diagnostics JSON to `FILE.json` |
 | `--fillets MM` | `0.0` | Tangent-arc corner fillet radius in mm (`0` = off; emits `PCB_ARC` segments) |
 | `--pin-swap {off,auto,ddr,explicit}` | `off` | Pre-route DDR bit/byte and FPGA pin/diff-pair swapping (untangles crossings before routing; writes `pin_swaps` into `solution.json`) |
 | `--pin-swap-ref REF` | *(auto)* | Restrict auto DDR bit/byte swapping to specific component reference(s) (repeatable) |
@@ -178,7 +182,7 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | Command | Usage | Purpose |
 |---|---|---|
 | `gpuroute-kicad-export` (`kicad/export.py`) | `gpuroute-kicad-export board.kicad_pcb problem.json [--pro ...] [--dru ...] [--backend auto\|pcbnew\|sexpr] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` (with `pcbnew` or pure-Python S-expression reader) |
-| `gpuroute-kicad-import` (`kicad/import_solution.py`) | `gpuroute-kicad-import board.kicad_pcb solution.json out_dir/ [--backend auto\|pcbnew\|sexpr] [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into the board, refill zones, run DRC (`kicad-cli pcb drc` on KiCad 8/9/10/11, `pcbnew` fallback on KiCad 7) |
+| `gpuroute-kicad-import` (`kicad/import_solution.py`) | `gpuroute-kicad-import board.kicad_pcb solution.json out_dir_or_pcb [--backend auto\|pcbnew\|sexpr] [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into either an output directory or an explicit `.kicad_pcb` file path, refill zones (automatically via `kicad-cli pcb drc --refill-zones --save-board` in `--backend sexpr` on KiCad 10+), and run DRC |
 | `gpuroute-dfm-polish` (`kicad/dfm_polish.py`) | `gpuroute-dfm-polish in.kicad_pcb [out.kicad_pcb] [--silk-mode all\|ics\|none] [--title ...] [--note ...]` | De-conflict 3D-body-aware refdes silkscreen (`all`, `ics`, or `none`), add Pin-1 dots, global optical fiducials inside non-rectangular outlines, and a `User.Drawings` stackup/impedance fabrication table |
 | `gpuroute-backannotate` (`kicad/backannotate_swaps.py`) | `gpuroute-backannotate swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
 | `gpuroute-drc-diff` (`kicad/drc_diff.py`) | `gpuroute-drc-diff baseline/drc.rpt routed/drc.rpt [--json diff.json] [--show 10]` | Report only violations newly introduced by routing |

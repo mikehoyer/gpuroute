@@ -447,7 +447,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('pcb', help='input .kicad_pcb file')
     ap.add_argument('solution', help='input gpuroute solution.json')
-    ap.add_argument('outdir', nargs='?', default=None, help='output directory (optional with --in-place)')
+    ap.add_argument('outdir', nargs='?', default=None,
+                    help='output directory OR output .kicad_pcb file path (optional with --in-place)')
     ap.add_argument('--no-fill', action='store_true')
     ap.add_argument('--no-drc', action='store_true')
     ap.add_argument('--empty', action='store_true',
@@ -483,12 +484,18 @@ def main():
         work_out = out + '.gpuroute_tmp.kicad_pcb'
         shutil.copy2(a.pcb, work_out)
     else:
-        outdir = a.outdir
+        if a.outdir.lower().endswith('.kicad_pcb') and not os.path.isdir(a.outdir):
+            out = os.path.abspath(a.outdir)
+            outdir = os.path.dirname(out) or '.'
+            out_stem = os.path.splitext(os.path.basename(out))[0]
+        else:
+            outdir = a.outdir
+            out_stem = name
+            out = os.path.join(outdir, out_stem + '.kicad_pcb')
         os.makedirs(outdir, exist_ok=True)
-        out = os.path.join(outdir, name + '.kicad_pcb')
         for ext in ('.kicad_pro', '.kicad_dru', '.kicad_prl'):
             if os.path.exists(base + ext):
-                _copy_if_diff(base + ext, os.path.join(outdir, name + ext))
+                _copy_if_diff(base + ext, os.path.join(outdir, out_stem + ext))
         _copy_if_diff(a.pcb, out)
         work_out = out
 
@@ -522,16 +529,33 @@ def main():
             os.replace(work_out, out)
         rem_s = f'-{n_rem} unlocked, ' if a.replace_unlocked else ''
         print(f'{out}: {rem_s}+{nt} tracks, +{nv} vias (sexpr)')
+        drc_done = False
         if not a.no_fill:
-            if pcbnew is not None and a.backend == 'auto':
+            if _compat.has_kicad_cli_refill_zones():
+                # KiCad 10+: SWIG-free headless zone fill + optional DRC in a single kicad-cli invocation
+                rpt = os.path.join(outdir, 'drc.rpt') if not a.no_drc else (out + '.gpuroute_fill_drc.rpt')
+                _compat.run_drc(out, rpt, refill_zones=True, save_board=True)
+                print('zones filled (kicad-cli)')
+                if not a.no_drc:
+                    s = summarize_drc(rpt)
+                    with open(os.path.join(outdir, 'drc.json'), 'w') as f:
+                        json.dump(s, f, indent=1)
+                    print('DRC:', json.dumps(s))
+                    drc_done = True
+                elif os.path.exists(rpt):
+                    try:
+                        os.remove(rpt)
+                    except OSError:
+                        pass
+            elif pcbnew is not None and a.backend == 'auto':
                 b2 = pcbnew.LoadBoard(out)
                 pcbnew.ZONE_FILLER(b2).Fill(b2.Zones())
                 pcbnew.SaveBoard(out, b2)
                 print('zones filled')
             else:
-                print('note: zone fill skipped in pure-Python sexpr mode (refill zones in KiCad GUI or with pcbnew)',
+                print('note: zone fill skipped in pure-Python sexpr mode (requires KiCad 10+ kicad-cli --refill-zones or pcbnew)',
                       file=sys.stderr)
-        if not a.no_drc:
+        if not a.no_drc and not drc_done:
             rpt = os.path.join(outdir, 'drc.rpt')
             if _compat.has_kicad_cli_drc():
                 _compat.run_drc(out, rpt)

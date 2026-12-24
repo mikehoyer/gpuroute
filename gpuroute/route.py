@@ -222,6 +222,14 @@ def main():
                     help='load unlocked tracks/vias and run post-route polish/cleanup without PathFinder rip-up')
     ap.add_argument('--best-effort', action='store_true',
                     help='if conflicts remain after max_iter (or stop), drop minimal conflicting nets for 0-conflict output')
+    ap.add_argument('--fast-polish', action='store_true',
+                    help='single-pass GPU-accelerated polish (polish=1, polish_passes=1, repath=0) for fast placement loops')
+    ap.add_argument('--plateau-iters', type=int, default=0,
+                    help='dump top conflicting net names & (x, y, layer) hotspots after N flat iterations at pres_max')
+    ap.add_argument('--plateau-stop', action='store_true',
+                    help='exit negotiation early when --plateau-iters triggers')
+    ap.add_argument('--conflicts-out', default=None,
+                    help='write residual/plateau conflict hotspot clusters JSON to this path when conflicts remain')
     ap.add_argument('--fillets', type=float, default=0.0,
                     help='tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC segments)')
     ap.add_argument('--layer-cost', default='',
@@ -275,6 +283,14 @@ def main():
     kw = dict(PRESETS[a.preset]) if a.preset else {}
     if a.best_effort:
         kw['best_effort'] = 1
+    if a.fast_polish:
+        kw.update(polish=1, polish_passes=1, repath=0, polish_gpu=1)
+    if a.plateau_iters > 0:
+        kw['plateau_iters'] = a.plateau_iters
+    if a.plateau_stop:
+        kw['plateau_stop'] = 1
+        if kw.get('plateau_iters', 0) <= 0:
+            kw['plateau_iters'] = 15
     if a.fillets > 0:
         kw['fillet_mm'] = a.fillets
     if a.layer_cost:
@@ -405,6 +421,16 @@ def main():
         json.dump(sol, f)
     with open(timing_path(a.solution), 'w') as f:
         json.dump(timing, f)
+    if a.conflicts_out:
+        rep = getattr(r, 'conflict_report', None) or dict(
+            iter=len(getattr(r, 'history', ())),
+            conflict_nets=len(sol.get('conflicts', ())),
+            total_conflict_cells=0,
+            top_nets=[],
+            hotspots=[],
+        )
+        with open(a.conflicts_out, 'w') as f:
+            json.dump(rep, f, indent=2)
     print(f"{a.solution}: {len(sol['tracks'])} tracks, {len(sol['vias'])} vias, {len(sol['unrouted'])} unrouted "
           f"islands, {len(sol['conflicts'])} nets in conflict; model {t1 - t0:.1f} s, route {t2 - t1:.1f} s "
           f"({r.stats['searches']:.0f} searches, {r.stats['search_s']:.1f} s in search, "

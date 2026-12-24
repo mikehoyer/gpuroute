@@ -247,6 +247,230 @@ def test_kicad10_sexpr_export_route_import_roundtrip():
     print('PASS: test_kicad10_sexpr_export_route_import_roundtrip')
 
 
+# ---------------------------------------------------------------------- 3b. Native KiCad 10 (version 20260206) name-only nets
+_KICAD10_NAME_ONLY_BOARD = """(kicad_pcb
+  (version 20260206)
+  (generator "pcbnew")
+  (generator_version "10.0")
+  (general (thickness 1.6))
+  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" power)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (gr_rect (start 0 0) (end 30 20) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts") (uuid "11111111-1111-4111-8111-111111111111"))
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (uuid "22222222-2222-4222-8222-222222222222")
+    (at 6 10)
+    (property "Reference" "R1" (at 0 -2 0) (layer "F.SilkS") (uuid "22222222-2222-4222-8222-222222222223"))
+    (property "Value" "10k" (at 0 2 0) (layer "F.Fab") (uuid "22222222-2222-4222-8222-222222222224"))
+    (attr smd)
+    (pad "1" smd roundrect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net "/SIG_A") (uuid "22222222-2222-4222-8222-222222222225"))
+    (pad "2" smd roundrect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net "/SIG_B") (uuid "22222222-2222-4222-8222-222222222226"))
+  )
+  (footprint "R_0603"
+    (layer "F.Cu")
+    (uuid "33333333-3333-4333-8333-333333333333")
+    (at 24 10)
+    (property "Reference" "R2" (at 0 -2 0) (layer "F.SilkS") (uuid "33333333-3333-4333-8333-333333333334"))
+    (property "Value" "10k" (at 0 2 0) (layer "F.Fab") (uuid "33333333-3333-4333-8333-333333333335"))
+    (attr smd)
+    (pad "1" smd roundrect (at -0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net "/SIG_A") (uuid "33333333-3333-4333-8333-333333333336"))
+    (pad "2" smd roundrect (at 0.8 0) (size 0.8 0.9) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net "/SIG_B") (uuid "33333333-3333-4333-8333-333333333337"))
+  )
+  (footprint "GND_TP"
+    (layer "F.Cu")
+    (uuid "44444444-4444-4444-8444-444444444444")
+    (at 15 4)
+    (property "Reference" "J1" (at 0 -2 0) (layer "F.SilkS") (uuid "44444444-4444-4444-8444-444444444445"))
+    (property "Value" "GND" (at 0 2 0) (layer "F.Fab") (uuid "44444444-4444-4444-8444-444444444446"))
+    (attr through_hole)
+    (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net "GND") (uuid "44444444-4444-4444-8444-444444444447"))
+  )
+  (zone (net "GND") (layer "In1.Cu") (uuid "66666666-6666-4666-8666-666666666666")
+    (hatch edge 0.5)
+    (connect_pads (clearance 0.2))
+    (min_thickness 0.2)
+    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))
+    (polygon (pts (xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)))
+  )
+)
+"""
+
+
+def test_kicad10_native_20260206_name_only_and_cli_fill():
+    """Verify native KiCad 10 (version 20260206) name-only (net "NAME") export, route, import,
+    direct .kicad_pcb file path argument, and SWIG-free kicad-cli --refill-zones --save-board."""
+    with tempfile.TemporaryDirectory() as td:
+        pcb = os.path.join(td, 'k10_native.kicad_pcb')
+        with open(pcb, 'w', encoding='utf-8') as f:
+            f.write(_KICAD10_NAME_ONLY_BOARD)
+
+        prob = sexpr_pcb.export_problem_sexpr(pcb)
+        net_names = {n['name'] for n in prob['nets']}
+        assert {'', '/SIG_A', '/SIG_B', 'GND'} <= net_names, net_names
+        assert len(prob['pads']) == 5 and len(prob['zones']) == 1
+        assert prob['zones'][0]['net'] > 0
+
+        stats, sol = _route_problem_cpu(prob, pitch=0.2)
+        assert stats['failed'] == 0 and stats['conflicts'] == 0
+
+        sol_path = os.path.join(td, 'sol.json')
+        with open(sol_path, 'w') as f:
+            json.dump(sol, f)
+
+        # Pass a direct `.kicad_pcb` output file path (not a directory!) to import_solution.py
+        out_pcb = os.path.join(td, 'routed_custom.kicad_pcb')
+        env = os.environ.copy()
+        env.setdefault('XDG_CONFIG_HOME', '/tmp/kicad_cfg')
+        cmd = [sys.executable, os.path.join(ROOT, 'kicad', 'import_solution.py'),
+               pcb, sol_path, out_pcb, '--backend', 'sexpr']
+        if not _compat.has_kicad_cli_refill_zones():
+            # KiCad 8/9 kicad-cli cannot load future KiCad 10 (version 20260206) files for DRC
+            cmd.append('--no-drc')
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert os.path.isfile(out_pcb), f'Expected output file at {out_pcb}, got dir/missing'
+        txt = open(out_pcb, encoding='utf-8').read()
+        assert '(net "/SIG_A")' in txt and '(net "/SIG_B")' in txt
+        # Must NOT emit numeric net IDs on native KiCad 10 files
+        assert '(net 1)' not in txt and '(net 2)' not in txt
+
+        # Re-export the imported file cleanly
+        prob2 = sexpr_pcb.export_problem_sexpr(out_pcb)
+        assert len(prob2['tracks']) == len(sol['tracks'])
+
+        # When running inside real KiCad 10 (`kicad-cli pcb drc --refill-zones --save-board`),
+        # verify headless zone fill + DRC ran completely SWIG-free with 0 routing errors!
+        if _compat.has_kicad_cli_refill_zones():
+            assert 'zones filled (kicad-cli)' in r.stdout, r.stdout
+            assert '(filled_polygon' in txt, 'Expected filled_polygon written by kicad-cli --refill-zones --save-board'
+            drc = json.load(open(os.path.join(td, 'drc.json')))
+            real_errs = {k: v for k, v in drc['by_type'].items() if k != 'lib_footprint_issues'}
+            assert not real_errs and drc['unconnected'] == 0, f'Expected 0 routing DRC on KiCad 10 native sexpr, got {drc}'
+    print('PASS: test_kicad10_native_20260206_name_only_and_cli_fill')
+
+
+def test_diagnostics_physics_snr_and_fast_polish():
+    """Verify plateau/hotspot diagnostics, oval PTH thermal spoke metadata, physics sidecar matching & hints,
+    inductor keepout plane-shielding SNR, and --fast-polish CLI."""
+    from gpuroute import physics, physroute
+
+    # 1. Plateau hotspot detector + --conflicts-out on a forced 1-layer crossing
+    prob_x = dict(
+        format='gpuroute-problem', version=1, source='cross.kicad_pcb', units='mm',
+        layers=[dict(name='F.Cu', id=0, type='signal', routable=True)],
+        outline=[dict(outer=[[0.0, 0.0], [12.0, 0.0], [12.0, 12.0], [0.0, 12.0]], holes=[])],
+        rules=dict(min_track_width=0.2, edge_clearance=0.5, via_edge_clearance=0.5,
+                   hole_clearance=0.25, hole_to_hole=0.25, min_clearance=0.2, max_error=0.005),
+        clearance=dict(signatures=[['Default', '']], matrix=[[0.2]], matrix_pad=[[0.2]]),
+        netclasses=dict(Default=dict(name='Default', clearance=0.2, track_width=0.25, via_diameter=0.6, via_drill=0.3)),
+        nets=[
+            dict(id=0, name='', netclass='Default', cclass=0, track_width=0.25, via_diameter=0.6, via_drill=0.3, clearance=0.2, matched=False),
+            dict(id=1, name='/CROSS_A', netclass='Default', cclass=0, track_width=0.25, via_diameter=0.6, via_drill=0.3, clearance=0.2, matched=False),
+            dict(id=2, name='/CROSS_B', netclass='Default', cclass=0, track_width=0.25, via_diameter=0.6, via_drill=0.3, clearance=0.2, matched=False),
+        ],
+        pads=[
+            dict(ref='U1', num='1', net=1, pos=[2.0, 6.0], layers=['F.Cu'], shape=dict(pts=[[1.7, 5.7], [2.3, 5.7], [2.3, 6.3], [1.7, 6.3]], r=0.0), shapes=None, hole=None, plated=False, zone_conn=1, spoke_angle=45.0, kind='smd', local_clearance=0.0, mask_margin=0.0),
+            dict(ref='U2', num='1', net=1, pos=[10.0, 6.0], layers=['F.Cu'], shape=dict(pts=[[9.7, 5.7], [10.3, 5.7], [10.3, 6.3], [9.7, 6.3]], r=0.0), shapes=None, hole=None, plated=False, zone_conn=1, spoke_angle=45.0, kind='smd', local_clearance=0.0, mask_margin=0.0),
+            dict(ref='U3', num='1', net=2, pos=[6.0, 2.0], layers=['F.Cu'], shape=dict(pts=[[5.7, 1.7], [6.3, 1.7], [6.3, 2.3], [5.7, 2.3]], r=0.0), shapes=None, hole=None, plated=False, zone_conn=1, spoke_angle=45.0, kind='smd', local_clearance=0.0, mask_margin=0.0),
+            dict(ref='U4', num='1', net=2, pos=[6.0, 10.0], layers=['F.Cu'], shape=dict(pts=[[5.7, 9.7], [6.3, 9.7], [6.3, 10.3], [5.7, 10.3]], r=0.0), shapes=None, hole=None, plated=False, zone_conn=1, spoke_angle=45.0, kind='smd', local_clearance=0.0, mask_margin=0.0),
+        ],
+        tracks=[], vias=[], zones=[], keepouts=[], graphics=[],
+    )
+    with tempfile.TemporaryDirectory() as td:
+        p_path = os.path.join(td, 'cross.json')
+        s_path = os.path.join(td, 'sol.json')
+        c_path = os.path.join(td, 'conflicts.json')
+        open(p_path, 'w').write(json.dumps(prob_x))
+        rc = subprocess.run(
+            [sys.executable, '-m', 'gpuroute.route', p_path, s_path, '--backend', 'cpu',
+             '--pitch', '0.2', '--plateau-iters', '3', '--plateau-stop',
+             '--conflicts-out', c_path, '--param', 'max_iter=40', '--param', 'pres_max=20'],
+            capture_output=True, text=True,
+        )
+        assert rc.returncode == 1
+        assert 'plateau detected' in rc.stdout and '/CROSS_A' in rc.stdout and '/CROSS_B' in rc.stdout, rc.stdout
+        crep = json.load(open(c_path))
+        assert crep['conflict_nets'] == 2 and len(crep['hotspots']) >= 1
+        h0 = crep['hotspots'][0]
+        assert abs(h0['x_mm'] - 6.0) < 1.5 and abs(h0['y_mm'] - 6.0) < 1.5 and h0['layer'] == 'F.Cu', h0
+
+        # --fast-polish CLI sanity check on a clean routable 2-layer version
+        prob_ok = dict(prob_x, layers=[
+            dict(name='F.Cu', id=0, type='signal', routable=True),
+            dict(name='B.Cu', id=31, type='signal', routable=True),
+        ])
+        p_ok = os.path.join(td, 'ok.json')
+        s_ok = os.path.join(td, 'sol_ok.json')
+        open(p_ok, 'w').write(json.dumps(prob_ok))
+        r_fp = subprocess.run(
+            [sys.executable, '-m', 'gpuroute.route', p_ok, s_ok, '--backend', 'cpu',
+             '--pitch', '0.2', '--preset', 'balanced', '--fast-polish'],
+            capture_output=True, text=True,
+        )
+        assert r_fp.returncode == 0, r_fp.stdout + r_fp.stderr
+        assert 'polish pass 1:' in r_fp.stdout and 'polish pass 2:' not in r_fp.stdout, r_fp.stdout
+
+    # 2. Physics suffix switch inference, leading-slash sidecar matching, and diff_pairs promotion
+    prob_ph = dict(
+        layers=[dict(name='F.Cu', type='signal', routable=True), dict(name='In1.Cu', type='plane', routable=False),
+                dict(name='In2.Cu', type='plane', routable=False), dict(name='B.Cu', type='signal', routable=True)],
+        nets=[
+            dict(id=0, name='', netclass='Default'),
+            dict(id=1, name='/BUCK_SW', netclass='Default'),
+            dict(id=2, name='/3V3_SW', netclass='Default'),
+            dict(id=3, name='/VREG_LX', netclass='Default'),
+            dict(id=4, name='/TX0_P', netclass='Default'),
+            dict(id=5, name='/TX0_N', netclass='Default'),
+            dict(id=6, name='/VPOE_RAW', netclass='Power'),
+            dict(id=7, name='/FB_SENS', netclass='Default'),
+            dict(id=8, name='GND', netclass='Default'),
+            dict(id=9, name='/3V3_OUT', netclass='Power'),
+        ],
+        pads=[
+            dict(ref='L1', num='1', net=1, pos=[10.0, 10.0], layers=['F.Cu']),
+            dict(ref='L1', num='2', net=9, pos=[14.0, 10.0], layers=['F.Cu']),
+        ],
+        zones=[
+            dict(net=8, layers=['In1.Cu'], outline=[dict(outer=[[0, 0], [30, 0], [30, 20], [0, 20]], holes=[])]),
+        ],
+        keepouts=[],
+    )
+    inf = physics.infer(prob_ph)
+    assert inf['/BUCK_SW']['kind'] == 'switch'
+    assert inf['/3V3_SW']['kind'] == 'switch'
+    assert inf['/VREG_LX']['kind'] == 'switch'
+    merged = physics.merge(prob_ph, sidecar=dict(
+        nets={'BUCK_SW': {'current_a': 2.5}, 'DOES_NOT_EXIST': {'kind': 'fast'}},
+        diff_pairs=[{'name': 'TX0', 'p': 'TX0_P', 'n': 'TX0_N', 'zdiff': 90.0}],
+    ))
+    assert merged['nets']['/BUCK_SW']['current_a'] == 2.5
+    assert merged['nets']['/TX0_P']['kind'] == 'diff' and merged['nets']['/TX0_N']['kind'] == 'diff'
+    assert merged['unmatched_nets'] == ['DOES_NOT_EXIST']
+
+    # 3. audit_inductor_keepout plane-shielded SNR (DC power -> info, sensitive -> warning, unshielded -> error)
+    sol_ind = dict(tracks=[
+        dict(net_name='/VPOE_RAW', layer='B.Cu', a=[9.0, 10.0], b=[15.0, 10.0], width=0.4),
+        dict(net_name='/FB_SENS', layer='B.Cu', a=[9.0, 10.2], b=[15.0, 10.2], width=0.15),
+        dict(net_name='/FB_SENS', layer='F.Cu', a=[9.0, 9.8], b=[15.0, 9.8], width=0.15),
+    ])
+    aud = physroute.audit_inductor_keepout(prob_ph, sol_ind)
+    by_key = {(f['net'], f['layer']): f for f in aud['findings']}
+    assert by_key[('/VPOE_RAW', 'B.Cu')]['severity'] == 'info'
+    assert by_key[('/VPOE_RAW', 'B.Cu')]['plane_shielded'] is True
+    assert by_key[('/VPOE_RAW', 'B.Cu')]['shield_layer'] == 'In1.Cu'
+    assert by_key[('/FB_SENS', 'B.Cu')]['severity'] == 'warning'
+    assert by_key[('/FB_SENS', 'F.Cu')]['severity'] == 'error'
+    aud_filt = physroute.audit_inductor_keepout(prob_ph, sol_ind, ignore_plane_shielded=True)
+    assert len(aud_filt['findings']) == 1 and aud_filt['findings'][0]['layer'] == 'F.Cu'
+    print('PASS: test_diagnostics_physics_snr_and_fast_polish')
+
+
 # ---------------------------------------------------------------------- 4. Real-board pcbnew vs sexpr parity & CLI
 def test_carrier_sexpr_vs_pcbnew_parity_and_cli_roundtrip():
     carrier = os.path.join(ROOT, 'tests', 'carrier', 'carrier.kicad_pcb')
@@ -363,5 +587,7 @@ if __name__ == '__main__':
     test_compat_kicad10_via_padstack()
     test_compat_drc_dispatch()
     test_kicad10_sexpr_export_route_import_roundtrip()
+    test_kicad10_native_20260206_name_only_and_cli_fill()
+    test_diagnostics_physics_snr_and_fast_polish()
     test_carrier_sexpr_vs_pcbnew_parity_and_cli_roundtrip()
     print('ALL KiCad 10 compat & sexpr tests PASSED')

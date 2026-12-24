@@ -140,7 +140,11 @@ def _infer_diff_from_name(name, base, names):
     return None
 
 
-_RE_SWITCH = re.compile(r'^(SW\d*|LX\d*|VSW\d*|PHASE\d*|BST\d*|VBST\d*|BOOT_SW\d*|SW_[A-Z0-9]+|LX_[A-Z0-9]+|BST_[A-Z0-9]+)$')
+_RE_SWITCH = re.compile(
+    r'^(SW\d*|LX\d*|VSW\d*|PHASE\d*|BST\d*|VBST\d*|BOOT_SW\d*'
+    r'|SW_[A-Z0-9]+|LX_[A-Z0-9]+|BST_[A-Z0-9]+'
+    r'|[A-Z0-9_]+_(?:SW|LX|VSW|BST|PHASE)\d*)$'
+)
 _RE_FEEDBACK = re.compile(r'^(V?FB\d*|VSENSE\d*|V?FB_[A-Z0-9]+|[A-Z0-9_]+_V?FB)$')
 _RE_CRYSTAL = re.compile(r'^(XTAL\w*|XIN\d*|XOUT\d*|OSC_?(IN|OUT|32|HSE|LSE)\w*|HSE_(IN|OUT)|LSE_(IN|OUT))$')
 _RE_XTAL_REF = re.compile(r'^Y\d+$')
@@ -215,13 +219,59 @@ def merge(prob_d, sidecar=None, stackup=None):
             ph['stackup'] = copy.deepcopy(sidecar['stackup'])
         ph['defaults'].update(sidecar.get('defaults', {}))
         names = [n['name'] for n in prob_d['nets'] if n['name']]
+        names_set = set(names)
+        by_bare = {}
+        for nm in names:
+            by_bare.setdefault(nm.lstrip('/'), []).append(nm)
+
+        def _match_net_key(k):
+            if any(c in k for c in '*?['):
+                hits_ = [nm for nm in names if fnmatch.fnmatchcase(nm, k)]
+                if not hits_ and not k.startswith('/'):
+                    hits_ = [nm for nm in names if fnmatch.fnmatchcase(nm.lstrip('/'), k)]
+                return hits_
+            if k in names_set:
+                return [k]
+            if ('/' + k) in names_set:
+                return ['/' + k]
+            bare = k.lstrip('/')
+            if bare in by_bare:
+                return list(by_bare[bare])
+            return []
+
+        unmatched = []
         for key, val in sidecar.get('nets', {}).items():
-            hits = [nm for nm in names if fnmatch.fnmatchcase(nm, key)] if any(c in key for c in '*?[') else \
-                ([key] if key in names else [])
+            hits = _match_net_key(key)
+            if not hits:
+                unmatched.append(key)
+                continue
             for nm in hits:
                 d = ph['nets'].setdefault(nm, {})
                 d.update(copy.deepcopy(val))
                 d['src'] = 'sidecar'
+        # Promote sidecar or problem diff_pairs into physics net entries if not explicitly overridden
+        dp_sources = list(sidecar.get('diff_pairs') or []) + list(prob_d.get('diff_pairs') or [])
+        for dp in dp_sources:
+            if not isinstance(dp, dict):
+                continue
+            p_raw, n_raw = dp.get('p') or dp.get('pos'), dp.get('n') or dp.get('neg')
+            if not (p_raw and n_raw):
+                continue
+            p_hits, n_hits = _match_net_key(str(p_raw)), _match_net_key(str(n_raw))
+            if not (p_hits and n_hits):
+                continue
+            pn, nn = p_hits[0], n_hits[0]
+            grp = dp.get('name') or pn
+            for a_nm, b_nm in ((pn, nn), (nn, pn)):
+                d = ph['nets'].setdefault(a_nm, {})
+                if d.get('src') != 'sidecar' or d.get('kind') in (None, 'signal'):
+                    d['kind'] = 'diff'
+                d.setdefault('pair', b_nm)
+                d.setdefault('skew_group', grp)
+                if dp.get('zdiff') and 'zdiff' not in d:
+                    d['zdiff'] = float(dp['zdiff'])
+        if unmatched:
+            ph['unmatched_nets'] = sorted(set(unmatched))
         ph['parts'] = copy.deepcopy(sidecar.get('parts', {}))
         ph['loops'] = copy.deepcopy(sidecar.get('loops', []))
         for k in ('notes', 'via_pad_exempt'):

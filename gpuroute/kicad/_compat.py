@@ -219,18 +219,41 @@ def pad_local_mask_margin_nm(pad):
     return 0
 
 
-def run_drc(pcb_path, out_rpt, board=None, pcbnew_mod=None, cli_bin='kicad-cli', severity_all=False):
+@lru_cache(maxsize=4)
+def has_kicad_cli_refill_zones(cli_bin='kicad-cli'):
+    """True when `kicad-cli pcb drc` supports `--refill-zones --save-board` (KiCad 10+)."""
+    exe = shutil.which(cli_bin)
+    if not exe:
+        return False
+    try:
+        env = os.environ.copy()
+        env.setdefault('XDG_CONFIG_HOME', '/tmp')
+        r = subprocess.run([exe, 'pcb', 'drc', '--help'], env=env, capture_output=True, text=True, timeout=5)
+        out = (r.stdout or '') + (r.stderr or '')
+        return '--refill-zones' in out and '--save-board' in out
+    except Exception:
+        return False
+
+
+def run_drc(pcb_path, out_rpt, board=None, pcbnew_mod=None, cli_bin='kicad-cli',
+            severity_all=False, refill_zones=False, save_board=False):
     """Run KiCad DRC on `pcb_path` and write a standard text report to `out_rpt`.
 
     Uses `kicad-cli pcb drc` whenever supported (KiCad 8/9/10/11 — avoids headless
     `pcbnew.WriteDRCReport` crashes in KiCad 9/10), falling back to `pcbnew.WriteDRCReport`
-    on KiCad 7. Returns the backend name used ('kicad-cli' or 'pcbnew').
+    on KiCad 7. When `refill_zones=True` (and supported, KiCad 10+), passes `--refill-zones`
+    (and `--save-board` when `save_board=True`) for SWIG-free headless zone refill.
+    Returns the backend name used ('kicad-cli' or 'pcbnew').
     """
     if has_kicad_cli_drc(cli_bin):
         exe = shutil.which(cli_bin)
         cmd = [exe, 'pcb', 'drc', '--output', str(out_rpt), '--units', 'mm']
         if severity_all:
             cmd.append('--severity-all')
+        if refill_zones and has_kicad_cli_refill_zones(cli_bin):
+            cmd.append('--refill-zones')
+            if save_board:
+                cmd.append('--save-board')
         cmd.append(str(pcb_path))
         env = os.environ.copy()
         env.setdefault('XDG_CONFIG_HOME', '/tmp')

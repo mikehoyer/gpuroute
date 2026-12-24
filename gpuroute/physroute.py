@@ -14,6 +14,7 @@
    a fixed order, so the result is deterministic.
 """
 import math
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -277,6 +278,21 @@ def build_profiles(router, log=print):
     log(f'physics: {len(combos)} cost profiles for {len(net_prof)} nets (reference {stats["ref"]}, switch keep '
         f'{stats["sw"]}, pair keep {stats["pair"]}, xtal keep {stats["xtal"]}, neck limit {stats["neck"]}, '
         f'hot-part copper {stats["hot"]}: {sorted(hot)})')
+    hints = []
+    unm = ph.d.get('unmatched_nets') or []
+    if unm:
+        hints.append(f'sidecar nets unmatched on board: {unm[:6]}' + (f' (+{len(unm) - 6})' if len(unm) > 6 else ''))
+    if pair_nets and stats['pair'] == 0 and not has_pair_tracks:
+        hints.append(f'pair keep=0 ({len(pair_nets)} diff/rf nets have no pre-existing fixed tracks; '
+                     f'coupled diff-pair routing handles unrouted pairs)')
+    if pair_nets and stats['ref'] == 0 and not margin:
+        hints.append(f'reference=0 ({len(pair_nets)} diff/rf nets, no solid plane layers found in stackup/zones)')
+    if not sw_nets and any(k == 'switch' for k in (v.get('kind') for v in (ph.d.get('nets') or {}).values())):
+        hints.append('switch keep=0 (no matching board nets classified as kind="switch")')
+    elif sw_nets and stats['sw'] == 0:
+        hints.append(f'switch keep=0 ({len(sw_nets)} switch nets found, 0 sensitive routable nets in {SENSITIVE})')
+    if hints:
+        log('physics hint: ' + '; '.join(hints))
     out = dict(extra=extra, net_prof=net_prof, names=[list(map(str, c)) for c in combos])
     if xtal_profiles or sw_profiles:
         out.update(
@@ -1345,18 +1361,102 @@ def synthesize_star_ground_island(problem_d, solution_d, refs, net_name='GND', l
     )
 
 
+def _is_dc_power_rail(net_name):
+    """Heuristic for low-impedance DC power rails (excluding high-dv/dt switch nodes)."""
+    if not net_name:
+        return False
+    u = str(net_name).lstrip('/').upper()
+    if re.search(r'(?:^|_)(?:SW|LX|VSW|BST|PHASE)\d*$', u):
+        return False
+    if u in ('GND', 'PGND', 'AGND', 'DGND', 'VSS', 'VIN', 'VOUT', 'VBUS', 'VCC', 'VDD', 'VBAT', 'VSTOR'):
+        return True
+    if u.startswith(('+', 'VIN', 'VOUT', 'VBUS', 'VCC', 'VDD', 'VBAT', 'VPOE', 'VSTOR', 'PWR_', 'POWER_')):
+        return True
+    if re.match(r'^\d+V\d*(?:_|$)', u):
+        return True
+    return False
+
+
+def _zone_covers_box(z, box):
+    """True if zone `z`'s outline bounding box spans `box = (x0, y0, x1, y1)`."""
+    x0, y0, x1, y1 = box
+    for reg in z.get('outline') or ():
+        outer = reg.get('outer') or ()
+        if len(outer) < 3:
+            continue
+        xs = [float(p[0]) for p in outer]
+        ys = [float(p[1]) for p in outer]
+        if min(xs) <= x0 + 0.05 and max(xs) >= x1 - 0.05 and min(ys) <= y0 + 0.05 and max(ys) >= y1 - 0.05:
+            return True
+    return False
+
+
+def _keepout_overlaps_box(ko, box):
+    if not ko.get('no_pour'):
+        return False
+    x0, y0, x1, y1 = box
+    for reg in ko.get('outline') or ():
+        outer = reg.get('outer') or ()
+        if len(outer) < 3:
+            continue
+        xs = [float(p[0]) for p in outer]
+        ys = [float(p[1]) for p in outer]
+        if not (max(xs) < x0 or min(xs) > x1 or max(ys) < y0 or min(ys) > y1):
+            return True
+    return False
+
+
 def audit_inductor_keepout(problem_d, solution_d, inductor_prefixes=('L',), sensitive_nets=(),
-                           layer_plane_shield=True):
+                           layer_plane_shield=True, ignore_plane_shielded=False, downgrade_dc_power=True):
     """Audit routed tracks for sensitive/high-Z traces passing directly beneath power inductor
     bodies (`L*`), which couples switching magnetic flux (dPhi/dt) and stray capacitance.
 
-    When `layer_plane_shield=True` and the board has >= 4 layers (solid inner GND reference plane
-    between outer layers), opposite-side tracks are marked `'warning'` (magnetic flux only) while
-    same-layer or 2-layer unshielded crossings are marked `'error'`.
+    Inspects the actual intervening stackup layers between the inductor and trace for an unbroken
+    reference plane (solid plane layer or copper pour covering the inductor core without a `no_pour`
+    keepout):
+      - Same-layer or unshielded crossings -> `'error'`
+      - Crossings separated by an unbroken solid reference plane:
+          * skipped if `ignore_plane_shielded=True`
+          * `'info'` if `downgrade_dc_power=True` and the net is a low-Z DC power rail (e.g. `VPOE_RAW`, `+5V`)
+          * `'warning'` for signal/sensitive nets (magnetic flux coupling still warrants review)
     """
-    layers = [L['name'] for L in problem_d.get('layers', ())]
-    has_inner_plane = len(layers) >= 4 and layer_plane_shield
+    layer_objs = list(problem_d.get('layers', ()))
+    layers = [L['name'] for L in layer_objs]
+    layer_idx = {nm: i for i, nm in enumerate(layers)}
+    plane_type_layers = {L['name'] for L in layer_objs if L.get('type') == 'plane' or not L.get('routable', True)}
+    zones = list(problem_d.get('zones', ()))
+    keepouts = list(problem_d.get('keepouts', ()))
     sens_set = set(sensitive_nets or ())
+
+    def _find_shield_plane(ind_layer, t_layer, box):
+        if not layer_plane_shield or ind_layer == t_layer:
+            return None
+        if ind_layer not in layer_idx or t_layer not in layer_idx:
+            return 'inner' if len(layers) >= 4 else None
+        i0, i1 = sorted((layer_idx[ind_layer], layer_idx[t_layer]))
+        between = layers[i0 + 1:i1]
+        if not between:
+            return None
+        for bl in between:
+            has_ko = any(bl in (k.get('layers') or ()) and _keepout_overlaps_box(k, box) for k in keepouts)
+            if has_ko:
+                continue
+            # Either explicitly marked plane layer (with no covering void) or has a copper zone spanning the core
+            has_zone = any(
+                bl in (z.get('layers') or ()) and not z.get('teardrop') and z.get('net', 0) > 0 and _zone_covers_box(z, box)
+                for z in zones
+            )
+            if has_zone or (bl in plane_type_layers and not zones):
+                return bl
+            if bl in plane_type_layers:
+                # Plane layer with zones elsewhere or synthetic problem without zone polygons
+                any_z_on_bl = any(bl in (z.get('layers') or ()) for z in zones)
+                if not any_z_on_bl:
+                    return bl
+            elif not zones and not plane_type_layers:
+                # Minimal 4+ layer problem dict listing only layer names (no zone/type metadata)
+                return bl
+        return None
 
     # Build inductor footprint bounding boxes from their pads
     by_ref = {}
@@ -1397,6 +1497,7 @@ def audit_inductor_keepout(problem_d, solution_d, inductor_prefixes=('L',), sens
         seg_l = math.hypot(bx - ax, by - ay)
         if seg_l < 1e-6:
             continue
+        dc_pwr = _is_dc_power_rail(nn)
         for ref, ind_layer, ind_nets, (x0, y0, x1, y1) in inductors:
             # Skip nets actually connected to this inductor's own pads
             ind_net_names = {id2nm.get(nid, '') for nid in ind_nets}
@@ -1412,17 +1513,33 @@ def audit_inductor_keepout(problem_d, solution_d, inductor_prefixes=('L',), sens
                     hits += 1
             if hits >= 2:
                 overlap_mm = round(seg_l * (hits - 1) / 20.0, 2)
-                shielded = has_inner_plane and (t_layer != ind_layer)
+                shield_layer = _find_shield_plane(ind_layer, t_layer, (x0, y0, x1, y1))
+                plane_shielded = shield_layer is not None
+                if plane_shielded and ignore_plane_shielded:
+                    continue
+                if not plane_shielded:
+                    sev = 'error'
+                elif downgrade_dc_power and dc_pwr:
+                    sev = 'info'
+                else:
+                    sev = 'warning'
+                shield_note = (f" (shielded by unbroken plane {shield_layer})" if plane_shielded else "")
                 findings.append(dict(
                     inductor=ref, net=nn, layer=t_layer, inductor_layer=ind_layer,
                     overlap_mm=overlap_mm,
-                    severity='warning' if shielded else 'error',
+                    plane_shielded=plane_shielded,
+                    shield_layer=shield_layer,
+                    is_dc_power=dc_pwr,
+                    severity=sev,
                     message=(f"Net '{nn}' on {t_layer} runs {overlap_mm:.2f} mm beneath inductor {ref} "
-                             f"({ind_layer}); keep high-Z/sensitive traces outside inductor core keepout."),
+                             f"({ind_layer}){shield_note}; keep high-Z/sensitive traces outside inductor core keepout."),
                 ))
     return dict(
         ok=(not any(f['severity'] == 'error' for f in findings)),
         inductors_checked=len(inductors),
+        errors=sum(1 for f in findings if f['severity'] == 'error'),
+        warnings=sum(1 for f in findings if f['severity'] == 'warning'),
+        infos=sum(1 for f in findings if f['severity'] == 'info'),
         findings=findings,
     )
 

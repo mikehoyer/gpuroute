@@ -164,6 +164,10 @@ class Params:
     reduce_vias = 0
     # Optional tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC entries in solution.json)
     fillet_mm = 0.0
+    # Plateau / stall hotspot diagnostic detector: when > 0, dumps top conflicting net names & (x, y, layer)
+    # hotspot clusters after `plateau_iters` consecutive iterations at pres_max with no new min conflict_cells.
+    plateau_iters = 0
+    plateau_stop = 0         # 1 = exit negotiation early when plateau_iters triggers
 
     def __init__(self, **kw):
         for k, v in kw.items():
@@ -1465,6 +1469,89 @@ class Router:
             self.log(f'best-effort: dropped {len(dropped)} conflicting net(s) to guarantee 0 conflicts: {names}')
         return dropped
 
+    def _net_label(self, nid):
+        n = self.m.prob.nets.get(nid)
+        nm = n.get('name', '') if n else ''
+        return f'{nm}({nid})' if nm else str(nid)
+
+    def _fmt_nets(self, nids, limit=12):
+        ids = sorted(nids)
+        shown = [self._net_label(n) for n in ids[:limit]]
+        if len(ids) > limit:
+            shown.append(f'...+{len(ids) - limit}')
+        return shown
+
+    def conflict_hotspots(self, bad, radius_mm=2.5, top_k=8):
+        """Summarize residual/plateau conflicts into top net names and (x_mm, y_mm, layer) hotspot clusters."""
+        G, M = self.m.grid, self.m
+        top_nets = []
+        pts = []
+        total_cells = 0
+        for nid, cells in sorted(bad.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            nm = self.m.prob.nets[nid]['name'] if nid in self.m.prob.nets else str(nid)
+            top_nets.append(dict(net=nm, id=int(nid), cells=len(cells)))
+            total_cells += len(cells)
+            for c in cells:
+                if c[0] == 't':
+                    li, cell = int(c[1]), int(c[2])
+                    lname = M.rl[li] if 0 <= li < len(M.rl) else f'L{li}'
+                else:
+                    cell = int(c[1])
+                    lname = 'via'
+                j, i = divmod(cell, G.nx)
+                x, y = G.xy(i, j)
+                pts.append((x, y, lname, nm))
+        by_layer = defaultdict(list)
+        for x, y, lname, nm in pts:
+            by_layer[lname].append((x, y, nm))
+        clusters = []
+        r2 = float(radius_mm) ** 2
+        for lname in sorted(by_layer):
+            rem = list(by_layer[lname])
+            while rem:
+                bins = defaultdict(int)
+                for x, y, _ in rem:
+                    bins[(int(round(x)), int(round(y)))] += 1
+                bx, by = max(bins.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))[0]
+                sx, sy = float(bx), float(by)
+                hit, nxt = [], []
+                for item in rem:
+                    if (item[0] - sx) ** 2 + (item[1] - sy) ** 2 <= r2:
+                        hit.append(item)
+                    else:
+                        nxt.append(item)
+                if not hit:
+                    hit = [rem[0]]
+                    nxt = rem[1:]
+                cx = sum(h[0] for h in hit) / len(hit)
+                cy = sum(h[1] for h in hit) / len(hit)
+                cnets = sorted({h[2] for h in hit})
+                clusters.append(dict(
+                    x_mm=round(cx, 2), y_mm=round(cy, 2), layer=lname,
+                    cells=len(hit), nets=cnets,
+                ))
+                rem = nxt
+        clusters.sort(key=lambda c: (-c['cells'], c['x_mm'], c['y_mm'], c['layer']))
+        return dict(
+            conflict_nets=len(bad),
+            total_conflict_cells=total_cells,
+            top_nets=top_nets[:top_k],
+            hotspots=clusters[:top_k],
+        )
+
+    def _log_conflict_hotspots(self, tag, bad, it_num):
+        rep = self.conflict_hotspots(bad)
+        rep['iter'] = int(it_num)
+        self.conflict_report = rep
+        top_s = ', '.join(f"{t['net']}({t['cells']})" for t in rep['top_nets'][:8])
+        self.log(f'{tag} at iter {it_num}: {rep["conflict_nets"]} conflicting nets ({rep["total_conflict_cells"]} cells); '
+                 f'top nets: {top_s}')
+        for h in rep['hotspots'][:6]:
+            ns = ', '.join(h['nets'][:6]) + (f' +{len(h["nets"]) - 6}' if len(h['nets']) > 6 else '')
+            self.log(f'  hotspot ({h["x_mm"]:.2f}, {h["y_mm"]:.2f}) mm on {h["layer"]}: '
+                     f'{h["cells"]} cells [{ns}]')
+        return rep
+
     def run(self, resume=None, save=None, initial_solution=None, optimize_only=False,
             stop_check=None, progress_cb=None):
         """resume: checkpoint from save_routes (skips negotiation, clean-up and smoothing); save: write one after
@@ -1510,9 +1597,11 @@ class Router:
         pres = p.pres0
         todo = nets
         self.history = []
+        self.conflict_report = None
         bad = {}
         stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
         last_rip_key, same_rip = None, 0
+        best_pres_max_cells, plateau_streak, plateau_logged = None, 0, False
         for it in range(p.max_iter if nets else 0):
             if stop_check is not None and stop_check():
                 self.stopped = True
@@ -1548,7 +1637,8 @@ class Router:
                     for n in trapped:
                         self._neck_ok_cache[n] = True
                         self._S.pop(n, None)
-                    self.log(f'neck-down fallback enabled for {len(trapped)} trapped net(s): {trapped}')
+                    self.log(f'neck-down fallback enabled for {len(trapped)} trapped net(s): '
+                             f'{self._fmt_nets(trapped)}')
                     todo = [n for n in nets if n in bad or n in trapped]
                     continue
             if not bad and p.pour_guard and pour_rounds < p.pour_rounds:
@@ -1556,8 +1646,17 @@ class Router:
                 starvers, pads = self.spoke_starvers()
                 if cutters or starvers:
                     pour_rounds += 1
-                    self.log(f'pour split by {sorted(cutters)}, thermal spokes of {len(pads)} pads blocked by '
-                             f'{sorted(starvers)}: history, re-route (round {pour_rounds})')
+                    pad_desc = ''
+                    if pads and hasattr(self, '_spoke_meta'):
+                        pitems = []
+                        for pk in pads[:4]:
+                            pm = self._spoke_meta[pk]
+                            pitems.append(f"{pm['ref']}.{pm['num']}@{pm['pos'][0]:.2f},{pm['pos'][1]:.2f}({pm['layer']})")
+                        if len(pads) > 4:
+                            pitems.append(f'+{len(pads) - 4}')
+                        pad_desc = f' [{", ".join(pitems)}]'
+                    self.log(f'pour split by {self._fmt_nets(cutters)}, thermal spokes of {len(pads)} pads{pad_desc} '
+                             f'blocked by {self._fmt_nets(starvers)}: history, re-route (round {pour_rounds})')
                     for net in cutters:
                         self.pour_history(net)
                     self.spoke_history(p.pour_cut_hist, pads=pads)
@@ -1566,6 +1665,21 @@ class Router:
                     continue
             if not bad:
                 break
+            # Plateau / stall detector at pres_max
+            if p.plateau_iters > 0 and pres >= p.pres_max:
+                if best_pres_max_cells is None or ncells < best_pres_max_cells:
+                    best_pres_max_cells = ncells
+                    plateau_streak = 0
+                else:
+                    plateau_streak += 1
+                if plateau_streak >= p.plateau_iters:
+                    if not plateau_logged or p.plateau_stop:
+                        self._log_conflict_hotspots('plateau detected', bad, it + 1)
+                        plateau_logged = True
+                    if p.plateau_stop:
+                        self.log(f'plateau-stop: exiting negotiation after {plateau_streak} flat iterations at pres_max')
+                        break
+                    plateau_streak = 0
             for net, cells in bad.items():
                 for c in cells:
                     if c[0] == 't':
@@ -1597,7 +1711,8 @@ class Router:
                     blk -= set(bad) | self.protected_nets
                 ripups += 1
                 order = [n for n in nets if n in bad] + [n for n in nets if n in blk]
-                self.log(f'rip-up {ripups}: {len(bad)} stuck nets, {len(blk)} nets in their way, re-routed stuck first')
+                self.log(f'rip-up {ripups}: {len(bad)} stuck nets {self._fmt_nets(bad)}, '
+                         f'{len(blk)} nets in their way {self._fmt_nets(blk)}, re-routed stuck first')
                 for n in order:
                     self.stamp(n, -1)
                 for n in order:
@@ -1608,6 +1723,21 @@ class Router:
                 if not todo:
                     bad = {}
                     break
+        if bad and not plateau_logged:
+            self._log_conflict_hotspots('residual conflicts', bad, len(self.history))
+        if not bad and p.pour_guard and pour_rounds >= p.pour_rounds:
+            rem_starvers, rem_pads = self.spoke_starvers()
+            if rem_pads and hasattr(self, '_spoke_meta'):
+                cur_sp = self.thermal_spokes()
+                for pk in rem_pads:
+                    pm = self._spoke_meta[pk]
+                    net_nm = self._net_label(pm['net'])
+                    hint = (' (elongated oval/shield PTH: consider solid zone_connect 2 if soldering allows)'
+                            if pm.get('aspect', 1.0) >= 1.35 else '')
+                    self.log(f"warning: thermal spoke ripup exhausted ({pour_rounds} rounds) for "
+                             f"{pm['ref']}.{pm['num']} ({net_nm}) at ({pm['pos'][0]:.2f}, {pm['pos'][1]:.2f}) mm "
+                             f"on {pm['layer']}: {cur_sp[pk]}/{self._spoke_inherent[pk]} free spokes, "
+                             f"blocked by {self._fmt_nets(rem_starvers)}{hint}")
         if bad and p.best_effort:
             self.resolve_best_effort()
             nets = [n for n in nets if self.routes.get(n)]
@@ -1738,7 +1868,7 @@ class Router:
             if self.pour_cutters():
                 self.pour_split = True
                 self.stats['pour_split'] = 1
-                self.log(f'pour split at the end: cut by {sorted(self.pour_cutters())}')
+                self.log(f'pour split at the end: cut by {self._fmt_nets(self.pour_cutters())}')
         return not bad and not self.pour_split
 
     # ------------------------------------------------------------------ clean-up
@@ -2796,7 +2926,7 @@ class Router:
         from .core import cpu_lib, _ptr, i32p, f64p, u8p
         M, N, G, P = self.m, self.N, self.m.grid, self.m.prob
         if not hasattr(self, '_spokes'):
-            self._spokes, self._spoke_zones, self._spoke_kind = [], [], []
+            self._spokes, self._spoke_zones, self._spoke_kind, self._spoke_meta = [], [], [], []
             for z in P.d['zones']:
                 if not z.get('thermal', True) or z['net'] <= 0:
                     continue
@@ -2813,7 +2943,7 @@ class Router:
                     for reg in z['outline']:
                         _, m, _ = M.region_dist(win, reg)
                         ins |= m
-                    pads, kinds = [], []
+                    pads, kinds, metas = [], [], []
                     for pad in P.d['pads']:
                         if pad['net'] != net or pad['kind'] not in ('pth', 'smd', 'conn') or L not in pad['layers']:
                             continue
@@ -2822,6 +2952,8 @@ class Router:
                             continue                          # no connection / solid: no spokes to keep
                         sh = pad['shape'] or pad['shapes'][L]
                         x0, y0, x1, y1 = geom.bbox(sh['pts'], sh['r'])
+                        pw_bb, ph_bb = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
+                        aspect = max(pw_bb / ph_bb, ph_bb / pw_bb)
                         cx, cy = pad['pos'] if pad.get('pos') else ((x0 + x1) / 2, (y0 + y1) / 2)
                         ic, jc = G.ij(cx, cy)
                         if not (i0 <= ic < i1 and j0 <= jc < j1) or not ins[jc - j0, ic - i0]:
@@ -2846,6 +2978,11 @@ class Router:
                             dirs.append(np.array([a * G.nx + b for a, b in cl], np.int64) if ok else None)
                         pads.append(dirs)
                         kinds.append(pad['kind'])
+                        metas.append(dict(
+                            ref=pad.get('ref', '?'), num=str(pad.get('num', '?')),
+                            pos=(float(cx), float(cy)), layer=L, net=int(net),
+                            kind=pad['kind'], aspect=round(float(aspect), 2),
+                        ))
                     if not pads:
                         continue
                     allc = np.unique(np.concatenate([d for dirs in pads for d in dirs if d is not None]
@@ -2866,11 +3003,12 @@ class Router:
                             sfree &= d2[cj - w2[1], ci - w2[0]] >= max(zcl, z2['clearance']) + rr
                     zk = len(self._spoke_zones)
                     self._spoke_zones.append(dict(net=net, li=li, zcl=zcl, rr=rr, cells=allc, sfree=sfree, pads=pads))
-                    for dirs, kind in zip(pads, kinds):
+                    for dirs, kind, meta in zip(pads, kinds, metas):
                         d_arrs = [d if d is not None else np.zeros(0, np.int64) for d in dirs]
                         d_idx = [np.searchsorted(allc, d) for d in d_arrs if len(d)]
                         self._spokes.append((net, li, d_arrs, zk, d_idx))
                         self._spoke_kind.append(kind)
+                        self._spoke_meta.append(meta)
         if not hasattr(self, '_spoke_dyn'):
             self._spoke_dyn = {}
         free_by_zone = []
@@ -2967,13 +3105,17 @@ class Router:
     def spoke_history(self, cost, halo=0.35, pads=None):
         """Add `cost` to the history on cells within halo mm of the thermal spoke corridors (of `pads`, indices
         into thermal_spokes(), or all): the polish then keeps them free instead of being rejected, the negotiation
-        moves blocking nets off them."""
+        moves blocking nets off them. Elongated oval PTH pads (aspect >= 1.35) receive +0.15 mm extra halo so
+        narrow-side spokes avoid creating isolated copper peninsulas."""
         self.thermal_spokes()
         G = self.m.grid
-        h = int(np.ceil(halo / G.g))
         for k, (net, li, dirs, zk, _d_idx) in enumerate(self._spokes):
             if pads is not None and k not in pads:
                 continue
+            extra_h = 0.15 if (pads is not None and hasattr(self, '_spoke_meta')
+                               and self._spoke_meta[k].get('kind') == 'pth'
+                               and self._spoke_meta[k].get('aspect', 1.0) >= 1.35) else 0.0
+            h = int(np.ceil((halo + extra_h) / G.g))
             for c in dirs:
                 if not len(c):
                     continue
