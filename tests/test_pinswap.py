@@ -325,9 +325,10 @@ def test_kicad_sch_backannotation():
                                capture_output=True, text=True, env=env)
             assert r.returncode == 0, f'stdout={r.stdout}\nstderr={r.stderr}'
             net_txt = open(net_path, encoding='utf-8').read()
+            net_flat = ' '.join(net_txt.split())
             # Every net DQ0..DQ3 must connect U1.k directly to U2.k!
             for idx, nm in enumerate(('DQ0', 'DQ1', 'DQ2', 'DQ3'), start=1):
-                m = re.search(rf'\(net \(code "\d+"\) \(name "/?{nm}"\).*?\)\s*\)\s*(?=\(net |\)\s*\))', net_txt, re.S)
+                m = re.search(rf'\(net \(code "\d+"\) \(name "/?{nm}"\).*?\)\s*\)\s*(?=\(net |\)\s*\))', net_flat, re.S)
                 assert m is not None, f'net {nm} missing from kicad-cli netlist:\n{net_txt}'
                 blk = m.group(0)
                 assert f'(ref "U1") (pin "{idx}")' in blk and f'(ref "U2") (pin "{idx}")' in blk, (nm, blk)
@@ -375,7 +376,8 @@ def test_kicad_pcb_roundtrip_with_pinswap():
                 pad.SetShape(pcbnew.PAD_SHAPE_RECT)
                 pad.SetSize(pcbnew.VECTOR2I(FM(0.6), FM(0.6)))
                 py = 4.0 + k * 3.0
-                pad.SetPos0(pcbnew.VECTOR2I(0, FM(py - 10.0)))
+                from gpuroute.kicad import _compat
+                _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(0, FM(py - 10.0)))
                 pad.SetPosition(pcbnew.VECTOR2I(FM(x), FM(py)))
                 lset = pcbnew.LSET()
                 lset.AddLayer(pcbnew.F_Cu)
@@ -389,7 +391,7 @@ def test_kicad_pcb_roundtrip_with_pinswap():
                 pad.SetShape(pcbnew.PAD_SHAPE_RECT)
                 pad.SetSize(pcbnew.VECTOR2I(FM(0.5), FM(0.5)))
                 py = 4.0 + k * 2.5
-                pad.SetPos0(pcbnew.VECTOR2I(FM(-2.0), FM(py - 10.0)))
+                _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(FM(-2.0), FM(py - 10.0)))
                 pad.SetPosition(pcbnew.VECTOR2I(FM(x - 2.0), FM(py)))
                 lset = pcbnew.LSET()
                 lset.AddLayer(pcbnew.F_Cu)

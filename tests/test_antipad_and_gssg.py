@@ -181,7 +181,8 @@ def test_kicad_antipad_zone_fill_roundtrip(prob_d, sol):
             pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
             pad.SetShape(pcbnew.PAD_SHAPE_RECT)
             pad.SetSize(pcbnew.VECTOR2I(int(w * 1e6), int(h * 1e6)))
-            pad.SetPos0(pcbnew.VECTOR2I(0, 0))
+            from gpuroute.kicad import _compat
+            _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(0, 0))
             pad.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
             pad.SetLayerSet(pad.SMDMask())
             pad.SetNet(nis[nm])

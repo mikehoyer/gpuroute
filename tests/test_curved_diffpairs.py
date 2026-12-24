@@ -165,7 +165,8 @@ def test_kicad_pcb_arc_roundtrip(prob_d, sol):
                 pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
                 pad.SetShape(pcbnew.PAD_SHAPE_RECT)
                 pad.SetSize(pcbnew.VECTOR2I(int(0.12 * 1e6), int(0.08 * 1e6)))
-                pad.SetPos0(pcbnew.VECTOR2I(0, int(round(dy * 1e6))))
+                from gpuroute.kicad import _compat
+                _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(0, int(round(dy * 1e6))))
                 pad.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(round((10.1 + dy) * 1e6))))
                 pad.SetLayerSet(pad.SMDMask())
                 pad.SetNet(ni)
@@ -173,11 +174,18 @@ def test_kicad_pcb_arc_roundtrip(prob_d, sol):
             board.Add(fp)
         in_pcb = td / 'board.kicad_pcb'
         pcbnew.SaveBoard(str(in_pcb), board)
-        pro_json = json.dumps(dict(
-            board=dict(design_settings=dict(rules=dict(min_clearance=0.095, min_track_width=0.05, solder_mask_min_width=0.0))),
-            net_settings=dict(classes=[dict(name='Default', clearance=0.095, track_width=0.10)]),
-        ))
-        (td / 'board.kicad_pro').write_text(pro_json)
+        pro_path = td / 'board.kicad_pro'
+        pro_d = json.loads(pro_path.read_text()) if pro_path.exists() else {}
+        pro_d.setdefault('board', {}).setdefault('design_settings', {}).setdefault('rules', {}).update(
+            min_clearance=0.095, min_track_width=0.05, solder_mask_min_width=0.0,
+        )
+        ns = pro_d.setdefault('net_settings', {})
+        classes = ns.get('classes') or [dict(name='Default')]
+        classes[0]['clearance'] = 0.095
+        classes[0]['track_width'] = 0.10
+        ns['classes'] = classes
+        pro_json = json.dumps(pro_d)
+        pro_path.write_text(pro_json)
         sol_path = td / 'sol.json'
         sol_path.write_text(json.dumps(sol))
         out_dir = td / 'out'

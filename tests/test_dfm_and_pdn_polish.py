@@ -120,7 +120,8 @@ def test_kicad_teardrops_and_dfm_polish():
             pad.SetSize(pcbnew.VECTOR2I(int(0.4 * 1e6), int(0.4 * 1e6)))
             dx = -2.0 + (k % 4) * 1.2
             dy = -1.0 if k < 4 else 1.0
-            pad.SetPos0(pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
+            from gpuroute.kicad import _compat
+            _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
             pad.SetPosition(pcbnew.VECTOR2I(int((14.0 + dx) * 1e6), int((13.0 + dy) * 1e6)))
             pad.SetLayerSet(pad.SMDMask())
             if k == 0:
@@ -136,7 +137,7 @@ def test_kicad_teardrops_and_dfm_polish():
         pad2.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
         pad2.SetShape(pcbnew.PAD_SHAPE_RECT)
         pad2.SetSize(pcbnew.VECTOR2I(int(0.5 * 1e6), int(0.5 * 1e6)))
-        pad2.SetPos0(pcbnew.VECTOR2I(0, 0))
+        _compat.set_pad_pos0(pad2, pcbnew.VECTOR2I(0, 0))
         pad2.SetPosition(pcbnew.VECTOR2I(int(26.0 * 1e6), int(12.0 * 1e6)))
         lset_b = pcbnew.LSET()
         lset_b.AddLayer(pcbnew.B_Cu)
@@ -195,7 +196,7 @@ def test_kicad_teardrops_and_dfm_polish():
         ]
         assert len(td_zones) == 2, f'expected 2 teardrop zones on board, got {len(td_zones)}'
         drc_rpt = out_dir / 'drc_polished.rpt'
-        pcbnew.WriteDRCReport(b2, str(drc_rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
+        _compat.run_drc(str(out_pcb), str(drc_rpt), board=b2, pcbnew_mod=pcbnew)
         drc_txt = drc_rpt.read_text()
         assert '[clearance]' not in drc_txt and 'Found 0 unconnected pads' in drc_txt and '[silk_over_copper]' not in drc_txt, drc_txt
         print(f'  PASS test_kicad_teardrops_and_dfm_polish ({len(td_zones)} teardrops, {pstats}, 0 clearance/silk/unconnected DRC)')
@@ -234,7 +235,8 @@ def test_silkscreen_modes_all_ics_none():
             p.SetNumber(str(k + 1)); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD); p.SetShape(pcbnew.PAD_SHAPE_RECT)
             p.SetSize(pcbnew.VECTOR2I(int(0.4 * 1e6), int(0.4 * 1e6)))
             dx, dy = -1.5 + (k % 4) * 1.0, (-1.0 if k < 4 else 1.0)
-            p.SetPos0(pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
+            from gpuroute.kicad import _compat
+            _compat.set_pad_pos0(p, pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
             p.SetPosition(pcbnew.VECTOR2I(int((10.0 + dx) * 1e6), int((10.0 + dy) * 1e6)))
             p.SetLayerSet(p.SMDMask())
             fp_u.Add(p)
@@ -249,7 +251,7 @@ def test_silkscreen_modes_all_ics_none():
                 p = pcbnew.PAD(fp_c)
                 p.SetNumber(num); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD); p.SetShape(pcbnew.PAD_SHAPE_RECT)
                 p.SetSize(pcbnew.VECTOR2I(int(0.48 * 1e6), int(0.50 * 1e6)))
-                p.SetPos0(pcbnew.VECTOR2I(0, int(sgn * 1e6)))
+                _compat.set_pad_pos0(p, pcbnew.VECTOR2I(0, int(sgn * 1e6)))
                 p.SetPosition(pcbnew.VECTOR2I(int(cx * 1e6), int((cy + sgn) * 1e6)))
                 p.SetLayerSet(p.SMDMask())
                 fp_c.Add(p)
@@ -268,7 +270,7 @@ def test_silkscreen_modes_all_ics_none():
         assert st_all['refdes_placed'] == 9 and st_all['refdes_hidden'] == 0, st_all
         b_all = pcbnew.LoadBoard(str(td / 'all.kicad_pcb'))
         rpt = td / 'drc_all.rpt'
-        pcbnew.WriteDRCReport(b_all, str(rpt), pcbnew.EDA_UNITS_MILLIMETRES, True)
+        _compat.run_drc(str(td / 'all.kicad_pcb'), str(rpt), board=b_all, pcbnew_mod=pcbnew)
         dtxt = rpt.read_text()
         assert '[silk_overlap]' not in dtxt and '[silk_over_copper]' not in dtxt, dtxt
 
@@ -312,7 +314,8 @@ def test_prune_dangling_vias_and_stubs():
             fp.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
             p = pcbnew.PAD(fp); p.SetNumber('1'); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
             p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetSize(pcbnew.VECTOR2I(int(0.5 * 1e6), int(0.5 * 1e6)))
-            p.SetPos0(pcbnew.VECTOR2I(0, 0)); p.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
+            from gpuroute.kicad import _compat
+            _compat.set_pad_pos0(p, pcbnew.VECTOR2I(0, 0)); p.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
             p.SetLayerSet(p.SMDMask()); p.SetNet(ni_s); fp.Add(p); board.Add(fp)
         # Pre-placed unused fanout stub + unused blind via north of U1 pad (router won't use them!)
         tr_stub = pcbnew.PCB_TRACK(board)
@@ -322,8 +325,10 @@ def test_prune_dangling_vias_and_stubs():
         board.Add(tr_stub)
         v_unused = pcbnew.PCB_VIA(board)
         v_unused.SetPosition(pcbnew.VECTOR2I(int(8.0 * 1e6), int(8.5 * 1e6)))
-        v_unused.SetWidth(int(0.30 * 1e6)); v_unused.SetDrill(int(0.15 * 1e6))
-        v_unused.SetViaType(pcbnew.VIATYPE_BLIND_BURIED); v_unused.SetLayerPair(pcbnew.F_Cu, pcbnew.In1_Cu)
+        _, vt_blind, _, _ = _compat.via_type_codes(pcbnew)
+        v_unused.SetViaType(vt_blind); v_unused.SetLayerPair(pcbnew.F_Cu, pcbnew.In1_Cu)
+        _compat.set_via_width_nm(v_unused, int(0.30 * 1e6), pcbnew.F_Cu)
+        _compat.set_via_drill_nm(v_unused, int(0.15 * 1e6), pcbnew.F_Cu)
         v_unused.SetNet(ni_s); board.Add(v_unused)
         # Add GND planes on In1.Cu & In2.Cu so the GND stitching via connects two real planes (0 via_dangling!)
         for zlay in (pcbnew.In1_Cu, pcbnew.In2_Cu):
@@ -438,7 +443,8 @@ def test_dfm_rotated_silk_pin1_and_fiducial_clearance():
         for idx, (dx, dy) in enumerate([(-0.95, -0.65), (-0.95, 0.0), (-0.95, 0.65), (0.95, 0.65), (0.95, 0.0), (0.95, -0.65)], 1):
             p = pcbnew.PAD(fp); p.SetNumber(str(idx)); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
             p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetSize(pcbnew.VECTOR2I(int(0.6 * 1e6), int(0.32 * 1e6)))
-            p.SetPos0(pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
+            from gpuroute.kicad import _compat
+            _compat.set_pad_pos0(p, pcbnew.VECTOR2I(int(dx * 1e6), int(dy * 1e6)))
             p.SetPosition(pcbnew.VECTOR2I(int((15.0 + dx) * 1e6), int((10.0 + dy) * 1e6)))
             p.SetLayerSet(p.SMDMask()); fp.Add(p)
         fp.SetOrientationDegrees(-90.0)
@@ -471,7 +477,7 @@ def test_dfm_rotated_silk_pin1_and_fiducial_clearance():
         assert min(world_ang, 180.0 - world_ang) < 1.0, f'expected horizontal world angle, got fp={fp_ang}, txt={txt_ang}, world={world_ang}'
 
         drc_p = td / 'drc.rpt'
-        pcbnew.WriteDRCReport(b3, str(drc_p), pcbnew.EDA_UNITS_MILLIMETRES, True)
+        _compat.run_drc(str(p_in), str(drc_p), board=b3, pcbnew_mod=pcbnew)
         dtxt = drc_p.read_text()
         assert '[solder_mask_bridge]' not in dtxt, dtxt
         print(f'  PASS test_dfm_rotated_silk_pin1_and_fiducial_clearance (world_ang={world_ang:.1f} deg, pin1={pstats["pin1_markers"]}, 0 solder_mask_bridge)')

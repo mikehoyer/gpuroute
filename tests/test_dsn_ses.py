@@ -127,7 +127,9 @@ def main():
                 pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
                 pad.SetShape(pcbnew.PAD_SHAPE_RECT)
                 pad.SetSize(pcbnew.VECTOR2I(int(0.8 * 1e6), int(0.8 * 1e6)))
-                pad.SetLayerSet(pcbnew.LSET(pcbnew.B_Cu if back else pcbnew.F_Cu))
+                lset_p = pcbnew.LSET()
+                lset_p.AddLayer(pcbnew.B_Cu if back else pcbnew.F_Cu)
+                pad.SetLayerSet(lset_p)
                 pad.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
                 pad.SetNet(net)
                 fp.Add(pad)
@@ -168,8 +170,8 @@ def main():
             pcbnew.SaveBoard(pcb_out, b_load)
             b_chk = pcbnew.LoadBoard(pcb_out)
             rpt = os.path.join(tmp, 'drc.rpt')
-            units_mm = getattr(pcbnew, 'EDA_UNITS_MILLIMETRES', getattr(pcbnew, 'EDA_UNITS_MM', 1))
-            pcbnew.WriteDRCReport(b_chk, rpt, units_mm, True)
+            from gpuroute.kicad import _compat
+            _compat.run_drc(pcb_out, rpt, board=b_chk, pcbnew_mod=pcbnew)
             drc = imp_mod.summarize_drc(rpt)
             assert drc['unconnected'] == 0, f'expected 0 unconnected after SES import, got {drc}'
             routing_viols = {k: v for k, v in drc['by_type'].items() if k != 'lib_footprint_issues'}

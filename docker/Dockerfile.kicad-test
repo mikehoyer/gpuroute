@@ -1,0 +1,22 @@
+# Parameterized KiCad major-version test container for gpuroute (7.0, 8.0, 9.0, 10.0).
+# Build:
+#   docker build --build-arg KICAD_VERSION=10.0 -f docker/Dockerfile.kicad-test -t gpuroute-kicad-test:10.0 .
+ARG KICAD_VERSION=10.0
+FROM kicad/kicad:${KICAD_VERSION}
+
+USER root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ \
+        python3-numpy \
+        python3-scipy \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV XDG_CONFIG_HOME=/tmp/kicad_cfg \
+    XDG_CACHE_HOME=/tmp/kicad_cache \
+    XDG_DATA_HOME=/tmp/kicad_data \
+    PYTHONDONTWRITEBYTECODE=1 \
+    GPUROUTE_CACHE=/tmp/gpuroute_cache
+
+WORKDIR /workspace
+ENTRYPOINT ["/bin/bash", "-lc"]

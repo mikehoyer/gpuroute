@@ -162,23 +162,17 @@ def _flash_layer(item, l):
     return True
 
 
-def _pad_local_clearance(p):
-    if hasattr(p, 'GetLocalClearanceOverrides'):
-        return p.GetLocalClearanceOverrides(None)
-    if hasattr(p, 'GetLocalClearance'):
-        try:
-            return p.GetLocalClearance(None)
-        except TypeError:
-            return p.GetLocalClearance()
-    return 0
+def _pad_local_clearance(p, fp=None):
+    return _compat.pad_local_clearance_nm(p, fp=fp)
 
 
 def _pad_mask_margin(p):
     if hasattr(p, 'GetSolderMaskExpansion'):
         try:
-            return p.GetSolderMaskExpansion()
+            v = p.GetSolderMaskExpansion()
         except TypeError:
-            return p.GetSolderMaskExpansion(p.GetLayer())
+            v = p.GetSolderMaskExpansion(p.GetLayer())
+        return 0 if v is None else int(v)
     return 0
 
 
@@ -245,7 +239,7 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
 
     # ---------------- outline ----------------
     ol = pcbnew.SHAPE_POLY_SET()
-    if not board.GetBoardPolygonOutlines(ol):
+    if not _compat.board_polygon_outlines(board, ol):
         print('warning: board outline is not closed', file=sys.stderr)
     outline = poly_set(ol)
 
@@ -339,8 +333,10 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         if r['condition'] is None and c and 'min' in c:
             min_track = max(min_track, c['min'])
 
-    min_via_d = max(rules_pro.get('min_via_diameter', 0.0), mm(getattr(ds, 'm_ViasMinSize', 0)))
-    min_via_h = max(rules_pro.get('min_through_hole_diameter', 0.0), mm(getattr(ds, 'm_MinThroughDrill', 0)))
+    min_via_d = (float(rules_pro['min_via_diameter']) if 'min_via_diameter' in rules_pro
+                 else mm(getattr(ds, 'm_ViasMinSize', 0)))
+    min_via_h = (float(rules_pro['min_through_hole_diameter']) if 'min_through_hole_diameter' in rules_pro
+                 else mm(getattr(ds, 'm_MinThroughDrill', 0)))
     for n in nets:
         A = dict(NetClass=n['netclass'], NetName=n['name'], Type='Track')
         w = _nc_val(classes, n['netclass'], 'track_width', 0.2)
@@ -385,24 +381,22 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
                     shapes[lname[int(l)]] = dict(pts=pts, r=round(r, 6))
             uniq = {json.dumps(s) for s in shapes.values()}
             attr = p.GetAttribute()
-            pzc = p.GetZoneConnection()
+            pzc = _compat.zone_connection(p)
             pads.append(dict(
                 ref=fp.GetReference(), num=p.GetNumber(), net=int(p.GetNetCode()), pos=xy(p.GetPosition()),
                 layers=lays,
                 shape=next(iter(shapes.values())) if len(uniq) == 1 else None,
                 shapes=None if len(uniq) == 1 else shapes,
                 hole=hole_shape(p), plated=attr == pcbnew.PAD_ATTRIB_PTH,
-                zone_conn=int(pzc if pzc != zc_inh else fp.GetZoneConnection()),
+                zone_conn=int(pzc if pzc != zc_inh else _compat.zone_connection(fp)),
                 spoke_angle=round((p.GetThermalSpokeAngleDegrees() + p.GetOrientationDegrees()) % 180.0, 3),
                 kind=pad_kind_map.get(attr, 'smd'),
-                local_clearance=round(mm(_pad_local_clearance(p)), 6),
+                local_clearance=round(mm(_pad_local_clearance(p, fp)), 6),
                 mask_margin=round(mm(_pad_mask_margin(p)), 6),
                 fp_value=fp.GetValue()))
 
     # ---------------- tracks / vias ----------------
-    vt_micro = getattr(pcbnew, 'VIATYPE_MICROVIA', 1)
-    vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
-    vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
+    vt_micro, vt_blind, vt_buried, vt_through = _compat.via_type_codes(pcbnew)
     tracks, vias = [], []
     for t in board.GetTracks():
         c = t.GetClass()
@@ -412,7 +406,7 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
             vt_code = t.GetViaType() if hasattr(t, 'GetViaType') else vt_through
             if vt_code == vt_micro:
                 vkind = 'microvia'
-            elif vt_code == vt_blind or (len(span) >= 2 and (span[0] != layers[0]['name'] or span[-1] != layers[-1]['name'])):
+            elif vt_code in (vt_blind, vt_buried) or (len(span) >= 2 and (span[0] != layers[0]['name'] or span[-1] != layers[-1]['name'])):
                 vkind = 'blind' if (span and (span[0] == layers[0]['name'] or span[-1] == layers[-1]['name'])) else 'buried'
             else:
                 vkind = 'through'
@@ -442,7 +436,7 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         if z.GetIsRuleArea():
             keepouts.append(dict(name=z.GetZoneName(), layers=zl, no_tracks=bool(z.GetDoNotAllowTracks()),
                                  no_vias=bool(z.GetDoNotAllowVias()), no_pads=bool(z.GetDoNotAllowPads()),
-                                 no_pour=bool(z.GetDoNotAllowCopperPour()), outline=poly_set(z.Outline())))
+                                 no_pour=_compat.zone_do_not_allow_pour(z), outline=poly_set(z.Outline())))
         elif zl:
             zones.append(dict(net=int(z.GetNetCode()), layers=zl, priority=int(z.GetAssignedPriority()),
                               clearance=mm(z.GetLocalClearance()), min_width=mm(z.GetMinThickness()),
@@ -584,8 +578,8 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
     bb_allowed = (bool(ds_rules.get('blind_buried_vias_allowed', False))
                   or bool(getattr(ds, 'm_BlindBuriedViaAllowed', False))
                   or any(v.get('via_type') in ('blind', 'buried') for v in vias))
-    min_ann = max(float(ds_rules.get('min_via_annular_width', 0.0)),
-                  mm(getattr(ds, 'm_ViasMinAnnularWidth', 0)))
+    min_ann = (float(ds_rules['min_via_annular_width']) if 'min_via_annular_width' in ds_rules
+               else mm(getattr(ds, 'm_ViasMinAnnularWidth', 0)))
     # Predefined via sizes from .kicad_pro board.design_settings.via_dimensions
     predef_vias = []
     def_vd = _nc_val(classes, 'Default', 'via_diameter', 0.6)

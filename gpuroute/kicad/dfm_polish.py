@@ -138,7 +138,7 @@ def _collect_silk_obstacles(board):
             pbb = pad.GetBoundingBox()
             hw = 0.5 * max(sz.x, pbb.GetWidth()) / 1e6
             hh = 0.5 * max(sz.y, pbb.GetHeight()) / 1e6
-            m_pad = max(0.0, pad.GetLocalSolderMaskMargin() / 1e6) + 0.05
+            m_pad = max(0.0, _compat.pad_local_mask_margin_nm(pad) / 1e6) + 0.05
             if pad.GetAttribute() == pcbnew.PAD_ATTRIB_NPTH:
                 dr = 0.5 * max(pad.GetDrillSize().x, pad.GetDrillSize().y) / 1e6 + 0.35
                 holes.append((px - dr, py - dr, px + dr, py + dr))
@@ -461,7 +461,7 @@ def add_fiducials(board, global_count=3):
         pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
         pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
         pad.SetSize(pcbnew.VECTOR2I(FM(1.0), FM(1.0)))
-        pad.SetPos0(pcbnew.VECTOR2I(0, 0))
+        _compat.set_pad_pos0(pad, pcbnew.VECTOR2I(0, 0))
         pad.SetPosition(pcbnew.VECTOR2I(FM(fx), FM(fy)))
         pad.SetLocalSolderMaskMargin(FM(0.50))  # 2.0 mm mask opening around 1.0 mm copper dot
         # IPC-7351 optical copper clearance (> 0.50 mm mask expansion + 0.15 mm dam -> 0 solder_mask_bridge with F.Cu pours)

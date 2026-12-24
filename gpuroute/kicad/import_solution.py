@@ -136,15 +136,15 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         x = pcbnew.PCB_VIA(board)
         x.SetPosition(pcbnew.VECTOR2I(FM(v['pos'][0]), FM(v['pos'][1])))
         span = v.get('span') or [f_name, b_name]
-        vt_micro = getattr(pcbnew, 'VIATYPE_MICROVIA', 1)
-        vt_blind = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', 2)
-        vt_through = getattr(pcbnew, 'VIATYPE_THROUGH', 3)
+        vt_micro, vt_blind, vt_buried, vt_through = _compat.via_type_codes(pcbnew)
         vkind = v.get('via_type')
         # SetViaType MUST precede SetLayerPair in pcbnew: through-vias ignore SetLayerPair / reset to F.Cu-B.Cu.
         if vkind == 'microvia':
             x.SetViaType(vt_micro)
         elif (span[0], span[-1]) == (f_name, b_name) and vkind in (None, 'through'):
             x.SetViaType(vt_through)
+        elif vkind == 'buried' or (span[0] != f_name and span[-1] != b_name):
+            x.SetViaType(vt_buried)
         else:
             x.SetViaType(vt_blind)
         x.SetLayerPair(lid[span[0]], lid[span[-1]])
@@ -162,7 +162,7 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         z = pcbnew.ZONE(board)
         z.SetLayer(lid[lname])
         z.SetIsRuleArea(True)
-        z.SetDoNotAllowCopperPour(True)
+        _compat.set_zone_do_not_allow_pour(z, True)
         z.SetDoNotAllowTracks(False)
         z.SetDoNotAllowVias(False)
         z.SetDoNotAllowPads(False)

@@ -225,7 +225,9 @@ def main():
                 pad.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
                 pad.SetShape(pcbnew.PAD_SHAPE_CIRCLE)
                 pad.SetSize(pcbnew.VECTOR2I(int(0.8 * 1e6), int(0.8 * 1e6)))
-                pad.SetLayerSet(pcbnew.LSET(pcbnew.F_Cu))
+                lset_f = pcbnew.LSET()
+                lset_f.AddLayer(pcbnew.F_Cu)
+                pad.SetLayerSet(lset_f)
                 pad.SetPosition(pcbnew.VECTOR2I(int(x * 1e6), int(y * 1e6)))
                 pad.SetNet(nb)
                 fp.Add(pad)
@@ -237,7 +239,7 @@ def main():
             with open(pro_p, 'w') as f:
                 json.dump({
                     'board': {'design_settings': {
-                        'rules': {'min_via_diameter': 0.35, 'min_through_drill': 0.20, 'min_via_annular_width': 0.075},
+                        'rules': {'min_via_diameter': 0.35, 'min_through_hole_diameter': 0.20, 'min_via_annular_width': 0.075},
                         'via_dimensions': [
                             {'diameter': 0.0, 'drill': 0.0},
                             {'diameter': 0.45, 'drill': 0.25},
@@ -263,8 +265,8 @@ def main():
             pcbnew.SaveBoard(pcb_out, b_exp)
             b_chk = pcbnew.LoadBoard(pcb_out)
             rpt = os.path.join(tmp, 'arc_drc.rpt')
-            units_mm = getattr(pcbnew, 'EDA_UNITS_MILLIMETRES', getattr(pcbnew, 'EDA_UNITS_MM', 1))
-            pcbnew.WriteDRCReport(b_chk, rpt, units_mm, True)
+            from gpuroute.kicad import _compat
+            _compat.run_drc(pcb_out, rpt, board=b_chk, pcbnew_mod=pcbnew)
             drc = imp_mod.summarize_drc(rpt)
             rviols = {k: v for k, v in drc['by_type'].items() if k != 'lib_footprint_issues'}
             assert drc['unconnected'] == 0 and not rviols, f'DRC failed on PCB_ARC board: {drc}\n' + open(rpt).read()

@@ -311,6 +311,9 @@ bash tools/run_tests.sh
 # Force CPU-only regression suite (17+ tests including multi-board PCB stress regressions)
 BACKEND=cpu bash tools/run_tests.sh
 
+# Run the KiCad 7 / 8 / 9 / 10 Docker compatibility matrix (11 suites x 4 major KiCad releases)
+bash tools/test_kicad_matrix.sh
+
 # Verify placement/fanout rule docs stay in sync with gpuroute/rules/*.json
 python3 tools/rules_doc.py --check
 ```
