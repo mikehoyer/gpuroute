@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Export a KiCad 7/8/9 board to gpuroute problem.json (runs where pcbnew is available).
+"""Export a KiCad 7/8/9/10/11 board to gpuroute problem.json.
 
-    python3 kicad/export.py board.kicad_pcb problem.json [--pro board.kicad_pro] [--dru board.kicad_dru]
+    python3 kicad/export.py board.kicad_pcb problem.json [--pro board.kicad_pro] [--dru board.kicad_dru] [--backend auto|pcbnew|sexpr]
 
 Coordinates: millimetres in the KiCad frame (x right, y down). Every existing track and via is exported as fixed
 copper (locked or not). Pads are exported exactly as (polygon, radius) = Minkowski sum of a convex polygon with a
 disk: rect -> 4 corners r 0; roundrect -> inset rect r = corner radius; oval -> segment r = half the minor axis;
 circle -> point r. Other shapes fall back to KiCad's polygon (ERROR_INSIDE, so the exporter adds max_error to r).
+Supports both KiCad's `pcbnew` Python API and the pure-Python S-expression backend (`--backend sexpr` or automatic
+fallback when `pcbnew` is not installed).
 """
 import argparse
 import fnmatch
@@ -15,12 +17,16 @@ import math
 import os
 import sys
 
-import pcbnew
+try:
+    import pcbnew
+except ImportError:
+    pcbnew = None
 
 try:
-    from . import dru
+    from . import _compat, dru
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _compat  # noqa: E402
     import dru  # noqa: E402
 
 NM = 1e-6
@@ -177,16 +183,11 @@ def _pad_mask_margin(p):
 
 
 def _via_width(t, cu):
-    try:
-        return t.GetWidth()
-    except TypeError:
-        return t.GetWidth(cu[0])
+    return _compat.via_width_nm(t, layer_id=cu[0] if cu else None)
 
 
 def _via_drill(t):
-    if hasattr(t, 'GetDrillValue'):
-        return t.GetDrillValue()
-    return t.GetDrill()
+    return _compat.via_drill_nm(t)
 
 
 def _nc_val(classes, name, field, fallback=0.0):
@@ -777,18 +778,35 @@ def main():
                     help='add the footprints section (placement checker / placer, docs/placement-and-fanout.md)')
     ap.add_argument('--reroute-unlocked', action='store_true',
                     help='exclude unlocked tracks/vias from fixed copper (store them in unlocked_tracks/unlocked_vias)')
+    ap.add_argument('--backend', choices=('auto', 'pcbnew', 'sexpr'), default='auto',
+                    help='KiCad board reader backend: auto (pcbnew if installed, else pure-Python sexpr), pcbnew, or sexpr')
     a = ap.parse_args()
+    backend = ('pcbnew' if pcbnew is not None else 'sexpr') if a.backend == 'auto' else a.backend
+    if backend == 'pcbnew' and pcbnew is None:
+        raise RuntimeError('pcbnew Python module is not installed; pass --backend sexpr for pure-Python export')
     base = os.path.splitext(a.pcb)[0]
-    board = pcbnew.LoadBoard(a.pcb)
-    if a.refill:
-        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
     side = None
     if a.physics is not None:
         side = a.physics or base + '.physics.json'
     dru_path = a.dru or base + '.kicad_dru'
-    prob = build_problem(board, a.pcb, a.pro or base + '.kicad_pro', dru_path,
-                         with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
-                         reroute_unlocked=a.reroute_unlocked)
+    pro_path = a.pro or base + '.kicad_pro'
+    if backend == 'sexpr':
+        try:
+            from . import sexpr_pcb
+        except ImportError:
+            import sexpr_pcb  # noqa: E402
+        prob = sexpr_pcb.export_problem_sexpr(
+            a.pcb, pro_path=pro_path, dru_path=dru_path,
+            with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
+            reroute_unlocked=a.reroute_unlocked,
+        )
+    else:
+        board = pcbnew.LoadBoard(a.pcb)
+        if a.refill:
+            pcbnew.ZONE_FILLER(board).Fill(board.Zones())
+        prob = build_problem(board, a.pcb, pro_path, dru_path,
+                             with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
+                             reroute_unlocked=a.reroute_unlocked)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
     n_rules = len(dru.load(dru_path)) if prob['rules']['dru'] and os.path.exists(dru_path) else 0

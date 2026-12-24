@@ -14,10 +14,18 @@ Performs four clean-room DFM upgrades with 0 DRC violations:
 """
 import argparse
 import math
+import os
 import re
+import sys
 from pathlib import Path
 
 import pcbnew
+
+try:
+    from . import _compat
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _compat  # noqa: E402
 
 FM = lambda mm: int(round(mm * 1e6))  # noqa: E731
 
@@ -87,7 +95,7 @@ def _collect_obstacles(board):
     for tr in board.GetTracks():
         if isinstance(tr, pcbnew.PCB_VIA):
             p = tr.GetPosition()
-            vx, vy, r = p.x / 1e6, p.y / 1e6, 0.5 * tr.GetWidth() / 1e6
+            vx, vy, r = p.x / 1e6, p.y / 1e6, 0.5 * _compat.via_diameter_mm(tr)
             if tr.TopLayer() == pcbnew.F_Cu:
                 obs_f.append((vx - r, vy - r, vx + r, vy + r))
             if tr.BottomLayer() == pcbnew.B_Cu:

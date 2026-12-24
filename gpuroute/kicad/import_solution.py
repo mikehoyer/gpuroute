@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Import gpuroute solution.json into a KiCad 7/8/9 board, fill zones, and run DRC.
+"""Import gpuroute solution.json into a KiCad 7/8/9/10/11 board, fill zones, and run DRC.
 
-    python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--no-fill] [--no-drc] [--also more.json]
+    python3 kicad/import_solution.py board.kicad_pcb solution.json out_dir/ [--no-fill] [--no-drc] [--also more.json] [--backend auto|pcbnew|sexpr]
 
 Writes out_dir/<board>.kicad_pcb with the board's .kicad_pro / .kicad_dru copied next to it first (pcbnew's
 SaveBoard rewrites the project file from the loaded board, so they must be present when the board is loaded).
 Nets are matched by name. Zone fill runs on a saved and reloaded board (filling a freshly edited board can
-segfault in KiCad 7). DRC report: out_dir/drc.rpt; a summary is printed and written to out_dir/drc.json.
+segfault in KiCad 7). DRC uses `kicad-cli pcb drc` on KiCad 8/9/10/11 and falls back to `pcbnew.WriteDRCReport`
+on KiCad 7. When `pcbnew` is unavailable or `--backend sexpr` is passed, uses the pure-Python S-expression writer.
 """
 import argparse
 from collections import defaultdict
@@ -18,7 +19,16 @@ import re
 import shutil
 import sys
 
-import pcbnew
+try:
+    import pcbnew
+except ImportError:
+    pcbnew = None
+
+try:
+    from . import _compat
+except ImportError:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _compat  # noqa: E402
 
 def FM(v):
     return int(round(v * 1e6))     # pcbnew.FromMM truncates (128.0715 -> 128071499 nm)
@@ -138,11 +148,8 @@ def apply_solution_to_board(board, sol, replace_unlocked=False, seed_bytes=None)
         else:
             x.SetViaType(vt_blind)
         x.SetLayerPair(lid[span[0]], lid[span[-1]])
-        try:
-            x.SetWidth(FM(v['diameter']))
-        except TypeError:
-            x.SetWidth(pcbnew.F_Cu, FM(v['diameter']))
-        x.SetDrill(FM(v['drill']))
+        _compat.set_via_width_nm(x, FM(v['diameter']), layer_id=lid[span[0]])
+        _compat.set_via_drill_nm(x, FM(v['drill']), layer_id=lid[span[0]])
         x.SetNet(n)
         board.Add(x)
         nv += 1
@@ -214,7 +221,7 @@ def add_native_teardrops(board, max_track_ratio=0.72, length_mult=1.15, min_clea
         if isinstance(tr, pcbnew.PCB_VIA):
             p = tr.GetPosition()
             vx, vy = p.x / 1e6, p.y / 1e6
-            vd = tr.GetWidth() / 1e6
+            vd = _compat.via_diameter_mm(tr)
             for lid_v in (tr.TopLayer(), tr.BottomLayer()):
                 landings.setdefault((nc, lid_v), []).append((vx, vy, vd))
                 other_items.setdefault(lid_v, []).append((nc, vx, vy, 0.5 * vd))
@@ -368,7 +375,7 @@ def prune_dangling_vias_and_stubs(board):
         lo, hi = min(id2idx[tl], id2idx[bl]), max(id2idx[tl], id2idx[bl])
         vp = item.GetPosition()
         vx, vy = vp.x / 1e6, vp.y / 1e6
-        vr = 0.5 * item.GetWidth() / 1e6
+        vr = 0.5 * _compat.via_diameter_mm(item)
         used = []
         for li in range(lo, hi + 1):
             lid = cu_ids[li]
@@ -394,7 +401,7 @@ def prune_dangling_vias_and_stubs(board):
         if tl not in id2idx or bl not in id2idx:
             continue
         vp = item.GetPosition()
-        vx, vy, vr = vp.x / 1e6, vp.y / 1e6, 0.5 * item.GetWidth() / 1e6
+        vx, vy, vr = vp.x / 1e6, vp.y / 1e6, 0.5 * _compat.via_diameter_mm(item)
         for li in range(min(id2idx[tl], id2idx[bl]), max(id2idx[tl], id2idx[bl]) + 1):
             via_pts[(nm, cu_ids[li])].append((vx, vy, vr))
 
@@ -457,9 +464,14 @@ def main():
                     help='add native KiCad teardrop zones at fine-pitch via/pad entries before zone fill')
     ap.add_argument('--prune-dangling', action='store_true',
                     help='prune unused pre-placed signal vias (< 2 connected layers) and orphaned outer-layer fanout stubs')
+    ap.add_argument('--backend', choices=('auto', 'pcbnew', 'sexpr'), default='auto',
+                    help='KiCad board I/O backend: auto (pcbnew if installed, else pure-Python sexpr), pcbnew, or sexpr')
     a = ap.parse_args()
     if not a.in_place and not a.outdir:
         ap.error('outdir is required unless --in-place is passed')
+    backend = ('pcbnew' if pcbnew is not None else 'sexpr') if a.backend == 'auto' else a.backend
+    if backend == 'pcbnew' and pcbnew is None:
+        raise RuntimeError('pcbnew Python module is not installed; pass --backend sexpr for pure-Python I/O')
     base = os.path.splitext(a.pcb)[0]
     name = os.path.basename(base)
     if a.in_place:
@@ -493,9 +505,45 @@ def main():
         if e.get('format') != 'gpuroute-solution':
             raise ValueError(f'{extra}: not a gpuroute-solution file')
         sol = dict(sol, tracks=sol['tracks'] + e['tracks'], vias=sol['vias'] + e['vias'])
-    board = pcbnew.LoadBoard(work_out)
     with open(a.pcb, 'rb') as f:
         pcb_bytes = f.read()
+
+    if backend == 'sexpr':
+        try:
+            from . import sexpr_pcb
+        except ImportError:
+            import sexpr_pcb  # noqa: E402
+        n_rem, nt, nv, missing = sexpr_pcb.import_solution_sexpr(
+            work_out, sol, work_out, replace_unlocked=a.replace_unlocked, seed_bytes=pcb_bytes,
+        )
+        if missing:
+            print('warning: nets not on board:', missing, file=sys.stderr)
+        if a.in_place:
+            os.replace(work_out, out)
+        rem_s = f'-{n_rem} unlocked, ' if a.replace_unlocked else ''
+        print(f'{out}: {rem_s}+{nt} tracks, +{nv} vias (sexpr)')
+        if not a.no_fill:
+            if pcbnew is not None and a.backend == 'auto':
+                b2 = pcbnew.LoadBoard(out)
+                pcbnew.ZONE_FILLER(b2).Fill(b2.Zones())
+                pcbnew.SaveBoard(out, b2)
+                print('zones filled')
+            else:
+                print('note: zone fill skipped in pure-Python sexpr mode (refill zones in KiCad GUI or with pcbnew)',
+                      file=sys.stderr)
+        if not a.no_drc:
+            rpt = os.path.join(outdir, 'drc.rpt')
+            if _compat.has_kicad_cli_drc():
+                _compat.run_drc(out, rpt)
+                s = summarize_drc(rpt)
+                with open(os.path.join(outdir, 'drc.json'), 'w') as f:
+                    json.dump(s, f, indent=1)
+                print('DRC:', json.dumps(s))
+            else:
+                print('note: kicad-cli pcb drc not available; skipping DRC in sexpr mode', file=sys.stderr)
+        return
+
+    board = pcbnew.LoadBoard(work_out)
     n_rem, nt, nv, missing = apply_solution_to_board(
         board, sol, replace_unlocked=a.replace_unlocked, seed_bytes=pcb_bytes,
     )
@@ -518,10 +566,8 @@ def main():
         pcbnew.SaveBoard(out, b2)
         print('zones filled')
     if not a.no_drc:
-        b3 = pcbnew.LoadBoard(out)
         rpt = os.path.join(outdir, 'drc.rpt')
-        units_mm = getattr(pcbnew, 'EDA_UNITS_MILLIMETRES', getattr(pcbnew, 'EDA_UNITS_MM', 1))
-        pcbnew.WriteDRCReport(b3, rpt, units_mm, True)
+        _compat.run_drc(out, rpt, pcbnew_mod=pcbnew)
         s = summarize_drc(rpt)
         with open(os.path.join(outdir, 'drc.json'), 'w') as f:
             json.dump(s, f, indent=1)

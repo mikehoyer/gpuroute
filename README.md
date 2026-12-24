@@ -5,7 +5,7 @@
 [![Backends](https://img.shields.io/badge/backends-CUDA%20%7C%20ROCm%20HIP%20%7C%20CPU-76b900.svg)](#requirements)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/mikehoyer/gpuroute/blob/master/LICENSE)
 
-**GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9).**
+**GPU-accelerated PCB autorouter, congestion-aware component placer, BGA/QFN/connector fanout generator, and physics-aware sign-off toolkit for KiCad (7 / 8 / 9 / 10 / 11).**
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/mikehoyer/gpuroute/master/docs/images/pcie5-20layer.jpg" alt="20-layer PCIe Gen5 x16 AI accelerator card routed with gpuroute" width="880">
@@ -76,9 +76,9 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
   - PathFinder negotiated-congestion routing with direction-aware 45&deg; polish (`b45`, `b90`, `bexit`, via heading preservation), plane & pour fan-out, decap-first routing (`decap_first`), defect-group repathing (`repath`), staircase/jog/chamfer cleanup (`clean`), and parallel bus spreading (`bus_space`).
   - Single GPU kernel source (`csrc/gpu_core.cu`) compiled for **NVIDIA CUDA** (`nvcc`) or **AMD ROCm/HIP** (`hipcc`), plus a multi-threaded **C++17 CPU** backend (`csrc/cpu_core.cpp`) with verified CPU/GPU cost parity (`< 1e-6` relative difference).
   - Byte-identical deterministic `problem.json` exports and `solution.json` outputs (runtime timings separated into `*.timing.json`).
-- **KiCad 7 / 8 / 9 Integration (`kicad/`)**
-  - `kicad/export.py` exports `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` (including KiCad 8/9 rule selectors and layer specs) into a self-contained `problem.json`.
-  - `kicad/import_solution.py` writes routed tracks, concentric `PCB_ARC` curves, vias, reference-plane antipad keepout zones, power copper pours, and optional `--teardrops` into the board, refills zones safely, and runs KiCad DRC.
+- **KiCad 7 / 8 / 9 / 10 / 11 Integration (`kicad/`)**
+  - `kicad/export.py` exports `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` (including KiCad 8/9/10 rule selectors, layer specs, and `property`-based footprints) into a self-contained `problem.json`, using either `pcbnew` or the built-in pure-Python S-expression backend (`--backend auto|pcbnew|sexpr`, with automatic fallback when `pcbnew` is not installed).
+  - `kicad/import_solution.py` writes routed tracks, concentric `PCB_ARC` curves, vias, reference-plane antipad keepout zones, power copper pours, and optional `--teardrops` into the board via `pcbnew` or pure-Python S-expression (`--backend auto|pcbnew|sexpr`), refills zones safely, and runs DRC (`kicad-cli pcb drc` on KiCad 8/9/10/11, `pcbnew.WriteDRCReport` on KiCad 7).
   - `kicad/dfm_polish.py` places non-overlapping refdes silkscreen, Pin-1 silkscreen dots, global optical fiducials, and a stackup/impedance fabrication table on `User.Drawings`.
   - `kicad/drc_diff.py` diffs baseline vs. routed DRC reports so only router-introduced violations are flagged.
 - **Rule-Driven Placement & Fanout (`gpuroute.placer`, `gpuroute.placecheck`, `gpuroute.fanout`)**
@@ -98,7 +98,7 @@ All boards below were generated, routed, and rendered directly with `gpuroute` (
 - **Optional GPU toolchain** (auto-detected on first use and cached automatically):
   - **NVIDIA CUDA**: `nvcc` (`$NVCC` or on `PATH`; architecture auto-detected or override via `GPUROUTE_CUDA_ARCH=sm_89`).
   - **AMD ROCm / HIP**: `hipcc` (`$HIPCC`, `$ROCM_PATH/bin/hipcc`, `/opt/rocm/bin/hipcc`, or on `PATH`; architecture auto-detected or override via `GPUROUTE_HIP_ARCH=gfx1100`).
-- **Optional KiCad** (`pcbnew` Python bindings, KiCad 7 / 8 / 9 / 10) for exporting `.kicad_pcb` boards and importing routed solutions via `gpuroute-kicad-export` / `gpuroute-kicad-import`. Core routing, placement, fanout, 2-D EM/thermal sign-off, rendering, and all Python examples run **without** KiCad installed.
+- **Optional KiCad** (KiCad 7 / 8 / 9 / 10 / 11): `gpuroute-kicad-export` and `gpuroute-kicad-import` support both KiCad's `pcbnew` Python bindings and a built-in pure-Python S-expression backend (`--backend sexpr` / automatic fallback when `pcbnew` is absent), with automatic `kicad-cli pcb drc` dispatch on KiCad 8/9/10/11. Core routing, placement, fanout, 2-D EM/thermal sign-off, rendering, and all Python examples run **without** KiCad installed.
 
 ---
 
