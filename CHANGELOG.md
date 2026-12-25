@@ -3,6 +3,18 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.6] - 2026-12-25
+
+### Added
+- **Differential-pair layer/via symmetry &amp; series-chain skew matching (`gpuroute/diffpair.py`, `gpuroute/router.py`, `gpuroute/gpu.py`, `gpuroute/length_tune.py`, `gpuroute/physics.py`)**: Enforces per-net layer-mismatch (`diff_pair_layer_pen`) and via-count asymmetry (`diff_pair_via_sym_pen`) penalties across CPU and GPU kernels for single-ended fallback diff pairs, expands coupled launch candidate search, adds multi-millimeter intra-pair trombone tuning, and supports end-to-end `series_diff_pairs` (`p_chain` / `n_chain`) across series passives/CMCs in `.physics.json`.
+- **Direct plane-pad POFV &amp; short-stub via drops (`gpuroute/router.py`)**: Adds `plane_direct_drop=1`, `plane_direct_mm=0.9`, and dedicated-plane `plane_via_cost=0.6` so SMD pads sitting over a solid power/ground plane drop an immediate POFV via-in-pad (`0 mm` signal track) or short local plane stub instead of daisy-chaining across signal layers, while reserving signal-layer routing for off-plane pads.
+- **First-class POFV &amp; via rule exposure (`gpuroute/kicad/export.py`, `gpuroute/kicad/sexpr_pcb.py`, `gpuroute/physics.py`)**: Exposes `--allow-in-pad`, `--via-pad-gap` (preserving explicit `0.0`), `--via-diameter`, and `--via-drill` CLI flags on `gpuroute-kicad-export` (both `pcbnew` and `sexpr` backends) alongside declarative loading from `.physics.json` (`CLI > .physics.json > board`).
+- **Single-layer keepout opposite-side SMD export warning (`gpuroute/kicad/export.py`, `gpuroute/kicad/sexpr_pcb.py`)**: Warns during export when a partial-layer `no_vias`/`no_tracks` keepout overlaps opposite-side SMD pads under through-via-only rules.
+
+### Improved
+- **Earlier plateau rip-up &amp; hotspot blocker diagnostics (`gpuroute/router.py`)**: Adds `ripup_plateau=8` to break oscillating 2–6 net stalls at `pres_max` without waiting for identical net-set repetition, enables default diagnostic `plateau_iters=10`, and enriches `conflict_hotspots()` with nearby `blocking_pads`, `blocking_keepouts`, and `blocking_nets`.
+- **Polish cleanup speed &amp; declared/component-pair bus spacing (`gpuroute/optimize.py`, `gpuroute/physics.py`, `gpuroute/problem.py`)**: Eliminates $O(K^2)$ re-scans on rejected candidates in `Cleaner.clean_net()` with lazy `octi_candidates()` generation, and extends `space_buses()` to handle explicit `.physics.json` `buses` (including 2-wire I2C pairs and interleaved multi-wire SPI buses) plus automatic component-endpoint `(refA, refB)` bus grouping.
+
 ## [0.4.5] - 2026-12-24
 
 ### Added
