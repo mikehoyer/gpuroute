@@ -3,6 +3,18 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.5] - 2026-12-24
+
+### Added
+- **Native KiCad 10 `(version 20260206)` name-only `(net "NAME")` S-expression I/O (`gpuroute/kicad/sexpr_pcb.py`)**: Synthesizes deterministic internal net IDs when top-level numeric `(net id name)` declarations are absent, emits name-only `(net "NAME")` and `(via buried ...)` on KiCad 10+ import, and supports name-only pin-swap edits.
+- **SWIG-free headless `kicad-cli` zone fill (`gpuroute/kicad/_compat.py`, `gpuroute/kicad/import_solution.py`)**: Automatically runs `kicad-cli pcb drc --refill-zones --save-board` when `--backend sexpr` is used without `--no-fill` on KiCad 10+, and accepts either an output directory or an explicit `.kicad_pcb` output file path.
+- **Plateau hotspot diagnostics &amp; readable net logs (`gpuroute/router.py`, `gpuroute/route.py`)**: Added `--plateau-iters N`, `--plateau-stop`, and `--conflicts-out FILE.json` dumping top conflicting net names and `(X_mm, Y_mm, layer)` hotspot clusters, plus `name(id)` net labels across router logs.
+- **Fast single-pass polish (`gpuroute/route.py`)**: Added `--fast-polish` (`polish=1, polish_passes=1, repath=0, polish_gpu=1`) for rapid placement-iteration loops.
+
+### Improved
+- **Elongated oval PTH thermal-spoke ripup (`gpuroute/router.py`)**: Expands thermal-ripup history halo by `+0.15 mm` on elongated oval PTH pads (`aspect >= 1.35`) and logs exact offending pad ref/num/coordinates plus a solid `zone_connect 2` hint if ripup rounds are exhausted.
+- **Physics sidecar matching, hints &amp; inductor keepout SNR (`gpuroute/physics.py`, `gpuroute/physroute.py`)**: Infers suffix switch nodes (`*_SW`, `*_LX`, `*_BST`, `*_PHASE`), matches leading-slash sidecar net keys, promotes declared `diff_pairs` to `kind='diff'`, prints concise `physics hint:` diagnostics when expected profiles are zero, and tags/downgrades solid-plane-shielded DC power rails in `audit_inductor_keepout()` to `'info'` (with optional `ignore_plane_shielded=True`).
+
 ## [0.4.4] - 2026-12-24
 
 ### Added

@@ -1,6 +1,6 @@
 """GPU-accelerated PCB autorouter, placer, fanout generator, and physics sign-off toolkit for KiCad."""
 
-__version__ = '0.4.4'
+__version__ = '0.4.5'
 
 from .problem import Problem, load_solution
 from .model import Model
