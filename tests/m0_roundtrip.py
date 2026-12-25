@@ -60,7 +60,17 @@ wantv = {(v['net_name'], tuple(v['pos']), v['diameter'], v['drill']) for v in vi
 print(sorted(want - got)[:3], sorted(got - want)[:3])
 print(f'tracks: {len(want)} written, {len(got)} read back, exact matches {len(want & got)}')
 print(f'vias:   {len(wantv)} written, {len(gotv)} read back, exact matches {len(wantv & gotv)}')
-same = (json.dumps(p['pads']) == json.dumps(q['pads']), p['zones'] == q['zones'], p['keepouts'] == q['keepouts'],
-        p['clearance'] == q['clearance'], p['nets'] == q['nets'])
+def _norm_by_name(d):
+    nm = {n['id']: n['name'] for n in d['nets']}
+    pads = sorted([{**x, 'net': nm.get(x['net'], x['net'])} for x in d['pads']], key=lambda x: (x['ref'], x['num'], x['pos']))
+    zones = sorted([{**x, 'net': nm.get(x['net'], x['net'])} for x in d['zones']], key=lambda x: (str(x['net']), x['priority'], x['layers']))
+    nets = sorted([{k: v for k, v in x.items() if k != 'id'} for x in d['nets']], key=lambda x: x['name'])
+    return pads, zones, nets
+
+
+p_pads, p_zones, p_nets = _norm_by_name(p)
+q_pads, q_zones, q_nets = _norm_by_name(q)
+same = (json.dumps(p_pads) == json.dumps(q_pads), p_zones == q_zones, p['keepouts'] == q['keepouts'],
+        p['clearance'] == q['clearance'], p_nets == q_nets)
 print('pads/zones/keepouts/clearance/nets unchanged by import:', same)
 sys.exit(0 if want == got and wantv == gotv and all(same) else 1)

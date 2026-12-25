@@ -33,7 +33,7 @@ gpuroute problem.json solution.json [options]
 | `--optimize-only` | `false` | Load unlocked tracks/vias and run polish/cleanup without PathFinder rip-up |
 | `--best-effort` | `false` | If conflicts remain after `max_iter` or early stop, drop the minimal conflicting nets for 0-conflict output |
 | `--fast-polish` | `false` | Single-pass GPU-accelerated polish (`polish=1, polish_passes=1, repath=0`) for fast placement-iteration loops |
-| `--plateau-iters N` | `0` | Dump top conflicting net names and `(x_mm, y_mm, layer)` hotspot clusters after `N` flat iterations at `pres_max` |
+| `--plateau-iters N` | `10` | Dump top conflicting net names and `(x_mm, y_mm, layer)` hotspot clusters (with nearby blocking pads, keepouts, and nets) after `N` flat iterations at `pres_max` (`0` = off) |
 | `--plateau-stop` | `false` | Exit negotiation early when `--plateau-iters` triggers (defaults to `15` iterations if `--plateau-iters` is omitted) |
 | `--conflicts-out FILE.json` | *(none)* | Write conflict hotspot cluster diagnostics JSON to `FILE.json` |
 | `--fillets MM` | `0.0` | Tangent-arc corner fillet radius in mm (`0` = off; emits `PCB_ARC` segments) |
@@ -181,7 +181,7 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 
 | Command | Usage | Purpose |
 |---|---|---|
-| `gpuroute-kicad-export` (`kicad/export.py`) | `gpuroute-kicad-export board.kicad_pcb problem.json [--pro ...] [--dru ...] [--backend auto\|pcbnew\|sexpr] [--footprints] [--physics [sidecar.json]] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` (with `pcbnew` or pure-Python S-expression reader) |
+| `gpuroute-kicad-export` (`kicad/export.py`) | `gpuroute-kicad-export board.kicad_pcb problem.json [--pro ...] [--dru ...] [--backend auto\|pcbnew\|sexpr] [--footprints] [--physics [sidecar.json]] [--allow-in-pad] [--via-pad-gap MM] [--via-diameter MM] [--via-drill MM] [--fill\|--refill]` | Export `.kicad_pcb` + `.kicad_pro` + `.kicad_dru` to deterministic `problem.json` (with `pcbnew` or pure-Python S-expression reader), applying declarative POFV/via rules from CLI or `.physics.json` and warning on single-layer keepouts overlapping opposite-side SMD pads under through-via-only rules |
 | `gpuroute-kicad-import` (`kicad/import_solution.py`) | `gpuroute-kicad-import board.kicad_pcb solution.json out_dir_or_pcb [--backend auto\|pcbnew\|sexpr] [--also extra.json] [--prune-dangling] [--teardrops] [--no-fill] [--no-drc] [--empty]` | Apply `pin_swaps` (syncing concentric VIPPO microvia nets), write tracks, concentric `PCB_ARC` curves, vias, antipad keepouts, power pours, optional dangling via/stub pruning, and teardrops into either an output directory or an explicit `.kicad_pcb` file path, refill zones (automatically via `kicad-cli pcb drc --refill-zones --save-board` in `--backend sexpr` on KiCad 10+), and run DRC |
 | `gpuroute-dfm-polish` (`kicad/dfm_polish.py`) | `gpuroute-dfm-polish in.kicad_pcb [out.kicad_pcb] [--silk-mode all\|ics\|none] [--title ...] [--note ...]` | De-conflict 3D-body-aware refdes silkscreen (`all`, `ics`, or `none`), add Pin-1 dots, global optical fiducials inside non-rectangular outlines, and a `User.Drawings` stackup/impedance fabrication table |
 | `gpuroute-backannotate` (`kicad/backannotate_swaps.py`) | `gpuroute-backannotate swaps_or_solution.json sheet.kicad_sch [...] [--in-place] [--dry-run] [--eco-report eco.md]` | Atomically back-annotate stub net labels in `.kicad_sch` files and emit manual ECO items for point-to-point wired pins (no `pcbnew` required) |
@@ -206,7 +206,8 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | `delta` | `4.0` | GPU delta-stepping bucket width (mm cost units) |
 | `roi_margin` | `2.0` | Initial ROI padding around net bounding box (mm) |
 | `fan_margin` | `1.5` | ROI padding for plane-net fan-out islands (mm) |
-| `ripup` | `0` | Rip up stuck nets and blocking neighbors (`ripup_after`, `ripup_max_nets`) |
+| `ripup` | `0` | Rip up stuck nets and blocking neighbors (`ripup_after`, `ripup_plateau`, `ripup_max_nets`) |
+| `ripup_plateau` | `8` | Trigger rip-up after this many flat iterations at `pres_max` (`<= ripup_max_nets`) even when the conflicting net set oscillates |
 | `cleanup` | `1` | Post-convergence clean-up pass (reroute each net alone with history off) |
 | `smooth` | `1` | Octilinear smoothing of grid paths |
 
@@ -218,6 +219,8 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | `wrong_way` | `1.0` | Step cost multiplier perpendicular to a layer's preferred direction |
 | `diag_cost` | `1.0` | Step cost multiplier for 45&deg; diagonal steps |
 | `via_cost` | `1.5` | Via penalty in mm of track equivalent (polish defaults to `max(via_cost, 3.0)`) |
+| `plane_via_cost` | `0.6` | Via cost in mm equivalent for plane-net fanout vias (`-1` = fall back to `via_cost` / `polish_via_cost`) |
+| `plane_direct_drop` | `1` | Prefer direct POFV via-in-pad (`0 mm` track) or short local plane-via stubs (`plane_direct_mm=0.9`) over signal-layer daisy-chaining for plane-covered SMD pads |
 | `pth_as_via` | `1` | Allow same-net PTH pad barrels to act as 0-cost layer-transition portals without emitting extra vias |
 | `microvia_cost` | `0.85` | Cost multiplier for laser microvias (when `via_types` defines microvias) |
 | `blind_via_cost` | `1.0` | Cost multiplier for mechanical blind vias |
@@ -234,8 +237,10 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 
 | Parameter | Default | Description |
 |---|---|---|
-| `diff_pairs` | `1` | Enable coupled differential-pair routing (`gpuroute.diffpair`) for pairs declared in `problem.json` (`diff_pairs`) or auto-detected from KiCad `_P`/`_N` / `+`/`-` naming |
-| `length_tune` | `1` | Enable post-route 45&deg;-chamfered serpentine/trombone length &amp; intra-pair skew tuning (`gpuroute.length_tune`) for `diff_pairs` and `length_groups` |
+| `diff_pairs` | `1` | Enable coupled differential-pair routing (`gpuroute.diffpair`) for pairs declared in `problem.json` / `.physics.json` (`diff_pairs`, `series_diff_pairs`) or auto-detected from KiCad `_P`/`_N` / `+`/`-` naming |
+| `diff_pair_layer_pen` | `6.0` | Step cost multiplier on layers not used by the mate of a single-ended fallback differential pair (`<= 1.0` = off) |
+| `diff_pair_via_sym_pen` | `6.0` | Millimeter-equivalent cost per via-count asymmetry between legs of a fallback differential pair |
+| `length_tune` | `1` | Enable post-route 45&deg;-chamfered serpentine/trombone length &amp; intra-pair/series-chain skew tuning (`gpuroute.length_tune`) for `diff_pairs`, `series_diff_pairs`, and `length_groups` |
 
 ### Direction-Aware 45&deg; Polish
 
@@ -262,7 +267,7 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | `chamfer_mm` | `0.25` | Target 45&deg; chamfer length on 90&deg; corners (mm) |
 | `stair_mm` | `0.15` | Enable straightening of &ge;4-piece alternating staircases during `clean` (`0` = off) |
 | `repath` | `0` | Negotiated multi-net repathing of staircase/jog/short-hop defect groups (`repath.py`) |
-| `bus_space` | `1` | Re-space parallel bus &amp; corridor runs evenly across available channel width (`optimize.space_buses`, up to `bus_max_gap_mm=3.0`) |
+| `bus_space` | `1` | Re-space declared `.physics.json` `buses`, auto-detected component-pair buses, and parallel corridor runs evenly across available channel width (`optimize.space_buses`, up to `bus_max_gap_mm=3.0`) |
 | `decap_first` | `0` | Route each IC power pin to its nearest decoupling cap (`decap_mm`) before the rest of the rail |
 
 ### Pour, Solder-Wicking &amp; Physics Guards

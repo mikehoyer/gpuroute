@@ -812,7 +812,7 @@ def _outward_short_seg_phase_bump(router, short_net, long_net, need_mm, gap):
 
 
 def tune_diff_pair_skew(router, dp):
-    """Phase-match intra-pair skew on a differential pair `dp` by adding outward bumps on the shorter leg."""
+    """Phase-match intra-pair skew on a differential pair `dp` by adding outward bumps/trombones on the shorter leg."""
     P = router.m.prob
     p_info = P.net_by_name.get(dp['p'])
     n_info = P.net_by_name.get(dp['n'])
@@ -831,19 +831,126 @@ def tune_diff_pair_skew(router, dp):
                     skew_after=round(skew0, 4), added=0.0, ok=True)
     short_net, long_net = (p_net, n_net) if lp < ln else (n_net, p_net)
     partner_segs, _ = router.net_geometry_hdi(long_net)
+    max_amp = 3.0 if skew0 > 1.0 else 1.5
     added = _tune_single_net(
-        router, short_net, skew0, meander_gap_mult=2.5, max_amp=1.5,
-        partner_segs=partner_segs, partner_gap=gap, prefer_ends=True, partner_net=long_net,
+        router, short_net, skew0, meander_gap_mult=2.5, max_amp=max_amp,
+        partner_segs=partner_segs, partner_gap=gap, prefer_ends=(skew0 <= 1.0), partner_net=long_net,
     )
     lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
     skew1 = abs(lp1 - ln1)
     if skew1 > max_skew:
         sn2, ln2 = (p_net, n_net) if lp1 < ln1 else (n_net, p_net)
-        added += _outward_short_seg_phase_bump(router, sn2, ln2, skew1, gap)
-        lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
-        skew1 = abs(lp1 - ln1)
+        partner_segs2, _ = router.net_geometry_hdi(ln2)
+        if skew1 > 0.35:
+            added += _tune_with_fallbacks(
+                router, sn2, max(lp1, ln1), max_skew, gap_mult=2.0, max_amp=3.5,
+                partner_segs=partner_segs2, partner_gap=gap, partner_net=ln2,
+            )
+            lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
+            skew1 = abs(lp1 - ln1)
+        if skew1 > max_skew:
+            sn2, ln2 = (p_net, n_net) if lp1 < ln1 else (n_net, p_net)
+            added += _outward_short_seg_phase_bump(router, sn2, ln2, skew1, gap)
+            lp1, ln1 = net_total_length(router, p_net), net_total_length(router, n_net)
+            skew1 = abs(lp1 - ln1)
     return dict(name=dp.get('name', dp['p']), skew_before=round(skew0, 4),
                 skew_after=round(skew1, 4), added=round(added, 4), ok=(skew1 <= max_skew + 0.01))
+
+
+def tune_series_diff_pair_skew(router, sdp):
+    """End-to-end phase matching for differential pairs chained across series passives/CMCs.
+
+    `sdp` specifies `p_chain: [net, ...]` and `n_chain: [net, ...]` (plus optional `max_skew_mm`, `gap`, `name`).
+    Measures cumulative length across each chain and inserts legal trombones/phase bumps on the best tunable
+    segment(s) of the shorter chain so total end-to-end skew satisfies `max_skew_mm`.
+    """
+    P = router.m.prob
+    p_names = list(sdp.get('p_chain') or ())
+    n_names = list(sdp.get('n_chain') or ())
+    p_ids, n_ids = [], []
+    for nm in p_names:
+        info = P.net_by_name.get(nm)
+        if info is None or info['id'] not in router.m.route_nets:
+            return None
+        p_ids.append(info['id'])
+    for nm in n_names:
+        info = P.net_by_name.get(nm)
+        if info is None or info['id'] not in router.m.route_nets:
+            return None
+        n_ids.append(info['id'])
+    if not p_ids or not n_ids:
+        return None
+    max_skew = float(sdp.get('max_skew_mm', 0.25))
+    lp0 = sum(net_total_length(router, nid) for nid in p_ids)
+    ln0 = sum(net_total_length(router, nid) for nid in n_ids)
+    skew0 = abs(lp0 - ln0)
+    name = sdp.get('name') or p_names[0]
+    if skew0 <= max_skew:
+        return dict(name=name, p_chain=p_names, n_chain=n_names,
+                    p_len_before=round(lp0, 4), n_len_before=round(ln0, 4),
+                    p_len_after=round(lp0, 4), n_len_after=round(ln0, 4),
+                    skew_before=round(skew0, 4), skew_after=round(skew0, 4),
+                    added=0.0, ok=True)
+
+    # Map each leg to its corresponding opposite-polarity partner when chains are parallel
+    partner_of = {}
+    if len(p_ids) == len(n_ids):
+        for pi, ni in zip(p_ids, n_ids):
+            partner_of[pi] = ni
+            partner_of[ni] = pi
+    for dp in P.diff_pairs:
+        pi, ni = P.net_by_name.get(dp['p']), P.net_by_name.get(dp['n'])
+        if pi and ni:
+            partner_of.setdefault(pi['id'], ni['id'])
+            partner_of.setdefault(ni['id'], pi['id'])
+
+    added_tot = 0.0
+    for _round in range(4):
+        lp = sum(net_total_length(router, nid) for nid in p_ids)
+        ln = sum(net_total_length(router, nid) for nid in n_ids)
+        rem = abs(lp - ln)
+        if rem <= max_skew:
+            break
+        short_ids = p_ids if lp < ln else n_ids
+        # Order candidate legs by longest straight segment descending so roomiest leg absorbs the skew
+        def _max_seg(nid):
+            segs, _ = router.net_geometry_hdi(nid)
+            return max((math.hypot(s[3] - s[1], s[4] - s[2]) for s in segs), default=0.0)
+        ordered_short = sorted(short_ids, key=lambda nid: (-_max_seg(nid), nid))
+        round_added = 0.0
+        for nid in ordered_short:
+            lp = sum(net_total_length(router, x) for x in p_ids)
+            ln = sum(net_total_length(router, x) for x in n_ids)
+            rem = (ln - lp) if (nid in p_ids) else (lp - ln)
+            if rem <= max_skew * 0.5:
+                break
+            p_mate = partner_of.get(nid)
+            p_segs, p_gap = (None, 0.0)
+            if p_mate is not None:
+                p_segs, _ = router.net_geometry_hdi(p_mate)
+                p_gap = float(sdp.get('gap', P.nets[nid]['clearance']))
+            cur_n = net_total_length(router, nid)
+            add_n = _tune_with_fallbacks(
+                router, nid, cur_n + rem, max_skew, gap_mult=2.5, max_amp=4.0,
+                partner_segs=p_segs, partner_gap=p_gap, partner_net=p_mate,
+            )
+            if add_n < rem - max_skew and p_mate is not None:
+                rem2 = rem - add_n
+                if 0.02 < rem2 <= 1.2:
+                    add_n += _outward_short_seg_phase_bump(router, nid, p_mate, rem2, p_gap)
+            round_added += add_n
+            added_tot += add_n
+        if round_added <= 1e-3:
+            break
+
+    lp1 = sum(net_total_length(router, nid) for nid in p_ids)
+    ln1 = sum(net_total_length(router, nid) for nid in n_ids)
+    skew1 = abs(lp1 - ln1)
+    return dict(name=name, p_chain=p_names, n_chain=n_names,
+                p_len_before=round(lp0, 4), n_len_before=round(ln0, 4),
+                p_len_after=round(lp1, 4), n_len_after=round(ln1, 4),
+                skew_before=round(skew0, 4), skew_after=round(skew1, 4),
+                added=round(added_tot, 4), ok=(skew1 <= max_skew + 0.02))
 
 
 def _tune_with_fallbacks(router, net, target, max_skew, gap_mult, max_amp=5.5,
@@ -1154,23 +1261,31 @@ def tune_length_group(router, lg):
 
 
 def tune_all(router):
-    """Run intra-pair skew matching on all diff pairs and serpentine length tuning on all length groups."""
+    """Run intra-pair skew matching on all diff pairs, end-to-end series-chain pairs, and length groups."""
     P = router.m.prob
-    out = dict(pairs=[], groups=[])
+    out = dict(pairs=[], series_pairs=[], groups=[])
     for dp in P.diff_pairs:
         res = tune_diff_pair_skew(router, dp)
         if res is not None:
             out['pairs'].append(res)
             router.log(f"length tune pair {res['name']}: skew {res['skew_before']:.3f} -> {res['skew_after']:.3f} mm "
                        f"(+{res['added']:.3f} mm)")
+    for sdp in getattr(P, 'series_diff_pairs', ()):
+        res = tune_series_diff_pair_skew(router, sdp)
+        if res is not None:
+            out['series_pairs'].append(res)
+            router.log(f"length tune series pair {res['name']}: skew {res['skew_before']:.3f} -> {res['skew_after']:.3f} mm "
+                       f"(P={res['p_len_after']:.2f}, N={res['n_len_after']:.2f}, +{res['added']:.3f} mm)")
     for lg in P.length_groups:
         res = tune_length_group(router, lg)
         if res is not None:
             out['groups'].append(res)
             router.log(f"length tune group {res['name']} ({res['nets']} nets, target {res['target']:.2f} mm): "
                        f"skew {res['skew_before']:.3f} -> {res['skew_after']:.3f} mm ({res['tuned']} tuned)")
-    # Final intra-pair skew polish if a diff pair was part of a length group
-    if P.diff_pairs and P.length_groups:
+    # Final intra-pair & series-chain skew polish if a diff pair was part of a length group
+    if P.length_groups:
         for dp in P.diff_pairs:
             tune_diff_pair_skew(router, dp)
+        for sdp in getattr(P, 'series_diff_pairs', ()):
+            tune_series_diff_pair_skew(router, sdp)
     return out

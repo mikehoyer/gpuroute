@@ -64,7 +64,7 @@ def dir_cost(R, j, path):
         return 1 + j.pres * n if n > 0 else 1.0
 
     wch = R.pol_wchange()
-    vtc = R.vt_costs(R.pol_via_cost())
+    vtc = R.vt_costs(R.pol_via_cost(j.net))
 
     def is_pth_portal(c):
         if j.vblock is None:
@@ -251,9 +251,10 @@ def main():
     for j in cj:
         ps = M.plane_site.get(j.net) if j.plane else None
         vb = np.ascontiguousarray(j.vblock) if j.vblock is not None else None
-        j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, R.pol_via_cost(), R.pol_wchange(), M.grid.g,
+        via_c = R.pol_via_cost(j.net)
+        j.path, j.cost, _ = cpu.search_dir(R.S(j.net), j.net, j.roi, j.src, j.tgt, via_c, R.pol_wchange(), M.grid.g,
                                            p.b45, p.b90, p.bexit, ps, vb, target_box(R, j), j.smask, j.tmask,
-                                           j.pres, via_head=p.via_head)
+                                           j.pres, via_head=p.via_head, vt_cost=R.vt_costs(via_c))
     t1 = time.perf_counter()
     half = len(jobs) // 2
     for k in range(0, half, 8):                # first half in batches of 8 (as plane rounds), the rest one by one

@@ -453,7 +453,8 @@ def _fp_ref_val(fp_node):
 
 
 def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False,
-                         physics_path=None, footprints=False, reroute_unlocked=False):
+                         physics_path=None, footprints=False, reroute_unlocked=False,
+                         allow_in_pad=None, via_pad_gap=None, via_diameter=None, via_drill=None):
     """Pure-Python equivalent of `gpuroute.kicad.export.build_problem` directly from `.kicad_pcb`."""
     with open(pcb_path, 'r', encoding='utf-8') as f:
         text = f.read()
@@ -1194,6 +1195,9 @@ def export_problem_sexpr(pcb_path, pro_path=None, dru_path=None, with_fill=False
         prob['unlocked_vias'] = [v for v in prob['vias'] if not v.get('locked', False)]
         prob['tracks'] = [t for t in prob['tracks'] if t.get('locked', False)]
         prob['vias'] = [v for v in prob['vias'] if v.get('locked', False)]
+    _exp._apply_via_and_pofv_rules(prob, allow_in_pad=allow_in_pad, via_pad_gap=via_pad_gap,
+                                   via_diameter=via_diameter, via_drill=via_drill)
+    _exp._warn_keepout_opposite_smd(prob)
     return prob
 
 

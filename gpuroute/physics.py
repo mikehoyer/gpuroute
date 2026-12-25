@@ -249,8 +249,80 @@ def merge(prob_d, sidecar=None, stackup=None):
                 d = ph['nets'].setdefault(nm, {})
                 d.update(copy.deepcopy(val))
                 d['src'] = 'sidecar'
-        # Promote sidecar or problem diff_pairs into physics net entries if not explicitly overridden
-        dp_sources = list(sidecar.get('diff_pairs') or []) + list(prob_d.get('diff_pairs') or [])
+        # Promote sidecar or problem diff_pairs (and chained series_diff_pairs) into physics net entries
+        raw_side_dps = list(sidecar.get('diff_pairs') or [])
+        side_series = list(sidecar.get('series_diff_pairs') or [])
+        norm_side_dps = []
+        for dp in raw_side_dps:
+            if not isinstance(dp, dict):
+                continue
+            if dp.get('p_chain') and dp.get('n_chain'):
+                side_series.append(dp)
+                # Also register paired legs (p_chain[i], n_chain[i]) when equal length
+                pc, nc = list(dp['p_chain']), list(dp['n_chain'])
+                if len(pc) == len(nc):
+                    for idx_c, (pa, na) in enumerate(zip(pc, nc)):
+                        leg = dict(dp)
+                        leg.pop('p_chain', None)
+                        leg.pop('n_chain', None)
+                        leg['p'] = pa
+                        leg['n'] = na
+                        leg['name'] = f"{dp.get('name', pa)}_seg{idx_c}" if len(pc) > 1 else dp.get('name', pa)
+                        norm_side_dps.append(leg)
+            else:
+                norm_side_dps.append(dp)
+
+        def _resolve_dp_name(raw_nm):
+            hits_ = _match_net_key(str(raw_nm))
+            return hits_[0] if hits_ else None
+
+        resolved_dps = []
+        dp_seen = set()
+        for dp in norm_side_dps:
+            p_raw, n_raw = dp.get('p') or dp.get('pos'), dp.get('n') or dp.get('neg')
+            if not (p_raw and n_raw):
+                continue
+            pn, nn = _resolve_dp_name(p_raw), _resolve_dp_name(n_raw)
+            if not (pn and nn) or pn == nn:
+                continue
+            k_dp = tuple(sorted((pn, nn)))
+            if k_dp in dp_seen:
+                continue
+            dp_seen.add(k_dp)
+            rec = copy.deepcopy(dp)
+            rec['p'], rec['n'] = pn, nn
+            rec.setdefault('name', dp.get('name') or pn)
+            resolved_dps.append(rec)
+        if resolved_dps:
+            ph['diff_pairs'] = resolved_dps
+
+        resolved_series = []
+        for sdp in side_series:
+            if not isinstance(sdp, dict):
+                continue
+            pc_raw = sdp.get('p_chain') or sdp.get('p')
+            nc_raw = sdp.get('n_chain') or sdp.get('n')
+            if not (isinstance(pc_raw, list) and isinstance(nc_raw, list) and pc_raw and nc_raw):
+                continue
+            p_chain = [nm for nm in (_resolve_dp_name(x) for x in pc_raw) if nm]
+            n_chain = [nm for nm in (_resolve_dp_name(x) for x in nc_raw) if nm]
+            if not (p_chain and n_chain):
+                continue
+            rec = copy.deepcopy(sdp)
+            rec['p_chain'] = p_chain
+            rec['n_chain'] = n_chain
+            rec.setdefault('name', sdp.get('name') or p_chain[0])
+            resolved_series.append(rec)
+            # Ensure all legs in a series chain carry diff kind
+            for nm in p_chain + n_chain:
+                d = ph['nets'].setdefault(nm, {})
+                if d.get('src') != 'sidecar' or d.get('kind') in (None, 'signal'):
+                    d['kind'] = 'diff'
+                d.setdefault('skew_group', rec['name'])
+        if resolved_series:
+            ph['series_diff_pairs'] = resolved_series
+
+        dp_sources = resolved_dps + list(prob_d.get('diff_pairs') or [])
         for dp in dp_sources:
             if not isinstance(dp, dict):
                 continue
@@ -270,11 +342,28 @@ def merge(prob_d, sidecar=None, stackup=None):
                 d.setdefault('skew_group', grp)
                 if dp.get('zdiff') and 'zdiff' not in d:
                     d['zdiff'] = float(dp['zdiff'])
+        # Resolve optional declared buses (list of {name, nets} or dict {name: [nets]})
+        raw_buses = sidecar.get('buses')
+        if raw_buses:
+            resolved_buses = []
+            items_b = (raw_buses.items() if isinstance(raw_buses, dict)
+                       else ((b.get('name', f'bus_{i}'), b.get('nets', [])) for i, b in enumerate(raw_buses)
+                             if isinstance(b, dict)))
+            for bname, bnets in items_b:
+                r_nets = []
+                for pat in (bnets or ()):
+                    for nm in _match_net_key(str(pat)):
+                        if nm not in r_nets:
+                            r_nets.append(nm)
+                if len(r_nets) >= 2:
+                    resolved_buses.append(dict(name=str(bname), nets=r_nets))
+            if resolved_buses:
+                ph['buses'] = resolved_buses
         if unmatched:
             ph['unmatched_nets'] = sorted(set(unmatched))
         ph['parts'] = copy.deepcopy(sidecar.get('parts', {}))
         ph['loops'] = copy.deepcopy(sidecar.get('loops', []))
-        for k in ('notes', 'via_pad_exempt'):
+        for k in ('notes', 'via_pad_exempt', 'rules', 'vias'):
             if k in sidecar:
                 ph[k] = copy.deepcopy(sidecar[k])
     return ph
@@ -399,11 +488,63 @@ class Physics:
 
 def prepare(prob_d, log=print):
     """Apply the physics section to a problem dict in place, before the Model is built: widths from current,
-    via-array footprints, crosstalk spacing. Idempotent; returns a list of report lines. No-op without `physics`."""
+    via-array footprints, crosstalk spacing, POFV / via rules. Idempotent; returns a list of report lines. No-op without `physics`."""
     if not prob_d.get('physics') or prob_d['physics'].get('_prepared'):
         return []
     ph = Physics(prob_d)
     rep = []
+    # Apply declarative POFV / via rules from physics sidecar (rules / vias / defaults)
+    ph_d = prob_d['physics']
+    v_srcs = [ph_d.get('defaults') or {}, ph_d.get('vias') or {}, ph_d.get('rules') or {}]
+
+    def _ph_rule(*keys):
+        val = None
+        for src in v_srcs:
+            if isinstance(src, dict):
+                for k in keys:
+                    if k in src and src[k] is not None:
+                        val = src[k]
+        return val
+
+    vpg = _ph_rule('via_pad_gap')
+    if vpg is not None and 'via_pad_gap' not in prob_d.get('rules', {}):
+        prob_d.setdefault('rules', {})['via_pad_gap'] = round(float(vpg), 6)
+        rep.append(f"via_pad_gap: {float(vpg):.3f} mm")
+    vd = _ph_rule('via_diameter', 'via_diameter_mm')
+    vh = _ph_rule('via_drill', 'via_drill_mm')
+    if vd is not None or vh is not None:
+        nc_def = (prob_d.get('netclasses') or {}).get('Default')
+        old_vd = float(nc_def['via_diameter']) if (nc_def and 'via_diameter' in nc_def) else None
+        old_vh = float(nc_def['via_drill']) if (nc_def and 'via_drill' in nc_def) else None
+        if nc_def is not None:
+            if vd is not None:
+                nc_def['via_diameter'] = round(float(vd), 6)
+            if vh is not None:
+                nc_def['via_drill'] = round(float(vh), 6)
+        for n in prob_d.get('nets', ()):
+            if n.get('id', 0) <= 0:
+                continue
+            if vd is not None and (n.get('netclass') == 'Default' or (old_vd is not None and abs(n.get('via_diameter', 0.0) - old_vd) < 1e-5)):
+                n['via_diameter'] = round(float(vd), 6)
+            if vh is not None and (n.get('netclass') == 'Default' or (old_vh is not None and abs(n.get('via_drill', 0.0) - old_vh) < 1e-5)):
+                n['via_drill'] = round(float(vh), 6)
+        rep.append(f"via rule: diameter={vd}, drill={vh}")
+    aip = _ph_rule('allow_in_pad')
+    if aip is not None:
+        aip_b = bool(aip)
+        lnames = [l['name'] for l in prob_d.get('layers', ())]
+        if not prob_d.get('via_types') and aip_b and lnames:
+            prob_d['via_types'] = [dict(
+                name='through', kind='through', span=[lnames[0], lnames[-1]],
+                diameter=round(float(vd), 6) if vd is not None else None,
+                drill=round(float(vh), 6) if vh is not None else None,
+                cost=1.0, allow_in_pad=True,
+            )]
+        elif prob_d.get('via_types'):
+            for vt in prob_d['via_types']:
+                if vt.get('kind') == 'through':
+                    vt['allow_in_pad'] = aip_b
+        rep.append(f"allow_in_pad: {aip_b}")
     routable = [l['name'] for l in prob_d['layers'] if l['routable']]
     for n in prob_d['nets']:
         if not n['name'] or n['id'] == 0:

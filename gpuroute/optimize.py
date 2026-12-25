@@ -45,18 +45,28 @@ class Cleaner:
         self.plane = M.nr * M.NV
         from collections import Counter
         self.why = Counter()
+        self._flat_cache = {}
+
+    def _flat_maps(self, rc, li):
+        key = (rc, li)
+        hit = self._flat_cache.get(key)
+        if hit is None:
+            hit = (self.M.own_trk[rc, li].reshape(-1), self.R.cnt_trk[rc, li].reshape(-1))
+            self._flat_cache[key] = hit
+        return hit
 
     def legal(self, net, s, cells):
         M = self.M
         li, v = s // M.NV, s % M.NV
         rc = M.net_rcs[net][v]
-        c = np.asarray(cells, np.int64)
-        if len(c) == 0:
+        if not cells:
             return True
+        c = np.asarray(cells, np.int64)
         if (c < 0).any() or (c >= self.N).any():
             return False
-        o = M.own_trk[rc, li].reshape(-1)[c]
-        return bool((((o == -1) | (o == net)) & (self.R.cnt_trk[rc, li].reshape(-1)[c] == 0)).all())
+        own_f, cnt_f = self._flat_maps(rc, li)
+        o = own_f[c]
+        return bool((((o == -1) | (o == net)) & (cnt_f[c] == 0)).all())
 
     def runs(self, path):
         """[(state, start index, end index)] of same-state runs on routing layers."""
@@ -396,7 +406,7 @@ class Cleaner:
                     splits.append(a)
             for a in splits:
                 seqs.append([(dg, a), (st, r), (dg, m - a)])
-        out, seen = [], set()
+        seen = set()
         for sq in seqs:
             i, j, c = x0, y0, []
             for (u, v), n in sq:
@@ -404,11 +414,11 @@ class Cleaner:
                     i += u
                     j += v
                     c.append(j * nx + i)
-            t = tuple(c)
-            if c and t not in seen:
-                seen.add(t)
-                out.append(c)
-        return out
+            if c:
+                t = tuple(c)
+                if t not in seen:
+                    seen.add(t)
+                    yield c
 
     def reduce_bends(self, net, s, cells, pin, li):
         """Simplify any 3-, 4-, or 5-piece sub-run with no interior pins into a 1-, 2-, or 3-piece octilinear
@@ -435,19 +445,19 @@ class Cleaner:
                 r_ = max(adx, ady) - m_
                 if m_ * 1.41421356 + r_ > old_len + 1e-4:
                     continue
-                cands = []
                 seen = set()
                 straight = self.line(pa % nx, pa // nx, pb % nx, pb // nx)
-                if straight is not None:
-                    t = tuple(straight)
-                    seen.add(t)
-                    cands.append(straight)
-                for seg in self.octi_candidates(pa, pb):
-                    t = tuple(seg)
-                    if t not in seen:
+                def _cands():
+                    if straight is not None:
+                        t = tuple(straight)
                         seen.add(t)
-                        cands.append(seg)
-                for seg in cands:
+                        yield straight
+                    for seg in self.octi_candidates(pa, pb):
+                        t = tuple(seg)
+                        if t not in seen:
+                            seen.add(t)
+                            yield seg
+                for seg in _cands():
                     if not self.legal(net, s, seg):
                         continue
                     new = cells[:ia + 1] + seg + cells[ib + 1:]
@@ -480,51 +490,62 @@ class Cleaner:
             attach_pin = frozenset(((c // N) // M.NV, c % N) for a in M.attach[net] for c in np.asarray(a).tolist())
             cnt = {'jog': 0, 'cham': 0, 'stair': 0}
             bad = set()
+            exhausted = set()
+            pin = self.pinned(net, paths, attach_pin)
             for _ in range(3000):
-                pin = self.pinned(net, paths, attach_pin)
-                found = None
+                accepted = False
                 for pi, p in enumerate(paths):
                     for (s, a, b) in self.runs(p):
                         if b - a < 2:
                             continue
+                        run_sig = (pi, s, a, b, len(p))
+                        if run_sig in exhausted:
+                            continue
                         li = s // M.NV
                         cells = [c % N for c in p[a:b + 1]]
+                        c0, c1 = cells[0], cells[-1]
                         gens = (('stair', self.destair(net, s, cells, pin, li, stair_cells) if stair_cells else ()),
                                 ('jog', self.reduce_bends(net, s, cells, pin, li)),
                                 ('jog', self.fix_jog(net, s, cells, pin, li, jog_cells) if jog_cells else ()),
                                 ('cham', self.chamfer(net, s, cells, pin, li, cmax) if cmax else ()))
                         for kind, gen in gens:
                             for new in gen:
+                                if new[0] != c0 or new[-1] != c1:
+                                    continue
                                 key = (pi, a, b, tuple(new))
-                                if (new[0], new[-1]) == (cells[0], cells[-1]) and key not in bad:
-                                    run_st = [s * N + c for c in new]
-                                    found = (kind, pi, p[:a] + run_st + p[b + 1:], run_st, key)
+                                if key in bad:
+                                    continue
+                                run_st = [s * N + c for c in new]
+                                np_ = p[:a] + run_st + p[b + 1:]
+                                if clean_start:
+                                    segs, _ = R.path_geometry(net, np.array(run_st, np.int64))
+                                    ok = not R.trial_segs_conflict(net, segs)
+                                else:
+                                    trial = list(paths)
+                                    trial[pi] = np_
+                                    R.routes[net] = [np.array(x, np.int64) for x in trial]
+                                    R.stamp(net, +1)
+                                    ok = not R.conflicts_near(net)
+                                    R.stamp(net, -1)
+                                if ok:
+                                    paths[pi] = np_
+                                    cnt[kind] += 1
+                                    pin = self.pinned(net, paths, attach_pin)
+                                    exhausted.clear()
+                                    accepted = True
                                     break
-                            if found:
+                                else:
+                                    bad.add(key)
+                                    self.why[f'{kind} conflict'] += 1
+                            if accepted:
                                 break
-                        if found:
+                        if accepted:
                             break
-                    if found:
+                        exhausted.add(run_sig)
+                    if accepted:
                         break
-                if not found:
+                if not accepted:
                     break
-                kind, pi, np_, run_st, key = found
-                trial = list(paths)
-                trial[pi] = np_
-                if clean_start:
-                    segs, _ = R.path_geometry(net, np.array(run_st, np.int64))
-                    ok = not R.trial_segs_conflict(net, segs)
-                else:
-                    R.routes[net] = [np.array(p, np.int64) for p in trial]
-                    R.stamp(net, +1)
-                    ok = not R.conflicts_near(net)
-                    R.stamp(net, -1)
-                if ok:
-                    paths = trial
-                    cnt[kind] += 1
-                else:
-                    bad.add(key)
-                    self.why[f'{kind} conflict'] += 1
             R.routes[net] = [np.array(p, np.int64) for p in paths]
             R.stamp(net, +1)
             reverted = False
@@ -945,50 +966,130 @@ def widen_necks(router, nets, max_nudge_pitches=1.5):
     return runs_widened, cells_widened
 
 
+def _collect_declared_and_comp_buses(P, movable):
+    """Return list of `(bus_name, net_id_set, target_gap_mm_or_None, min_members)` from explicit
+    `problem['buses']` / `physics['buses']` plus auto-detected component-pair `(refA, refB)` bus groups."""
+    movable_set = set(movable)
+    out = []
+    seen_sets = set()
+    # 1. Explicit declared buses from problem / .physics.json (supports >= 2 members, e.g. I2C pairs & SPI buses)
+    for bi, b in enumerate(getattr(P, 'buses', None) or ()):
+        if not isinstance(b, dict):
+            continue
+        ids = set()
+        for nm in (b.get('nets') or ()):
+            info = P.net_by_name.get(nm)
+            if info and info['id'] in movable_set:
+                ids.add(info['id'])
+        if len(ids) >= 2:
+            key = frozenset(ids)
+            if key not in seen_sets:
+                seen_sets.add(key)
+                tg = float(b['gap_mm']) if b.get('gap_mm') is not None else None
+                out.append((str(b.get('name') or f'bus_{bi}'), ids, tg, 2))
+    # 2. Component-pair auto-grouping: nets connecting the exact same set of >= 2 component refs (e.g. U1 <-> U2)
+    net_refs = defaultdict(set)
+    for pad in P.d.get('pads', ()):
+        nid = pad.get('net', 0)
+        ref = pad.get('ref', '')
+        if nid in movable_set and ref:
+            net_refs[nid].add(ref)
+    by_pair = defaultdict(set)
+    for nid, refs in net_refs.items():
+        if len(refs) >= 2:
+            by_pair[tuple(sorted(refs))].add(nid)
+    for refs_sig in sorted(by_pair):
+        ids = by_pair[refs_sig]
+        if len(ids) < 3:
+            continue
+        key = frozenset(ids)
+        if key not in seen_sets:
+            seen_sets.add(key)
+            out.append(('_'.join(refs_sig), ids, None, 3))
+    return out
+
+
 def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_buses=400):
-    """Even pitch in buses and parallel corridors (see the block comment above); returns (buses spaced, members moved)."""
+    """Even pitch in declared buses, component-pair buses, and parallel corridors; returns (buses spaced, members moved)."""
     import math
     C = BusSpacer(router)
     R, M, N = router, router.m, router.N
     g = M.grid.g
     P = M.prob
     movable = [n for n in nets if not R.frozen(n) and R.routes[n] and n not in M.plane_site]
+    known_buses = _collect_declared_and_comp_buses(P, movable)
     done = set()
     spaced = moved = 0
+
+    def _chain_items(items, unit, ov_min, gap_max, min_len):
+        groups, cur = [], []
+        for it in items:
+            if cur:
+                prev = cur[-1]
+                wa = P.nets[prev[0]]['track_width']
+                wb = P.nets[it[0]]['track_width']
+                gap = (it[4] - prev[4]) * unit - (wa + wb) / 2
+                ov = (min(prev[6], it[6]) - max(prev[5], it[5])) * unit
+                if it[0] != prev[0] and gap <= gap_max and ov >= ov_min:
+                    cur.append(it)
+                    continue
+                if len(cur) >= min_len:
+                    groups.append(cur)
+                cur = []
+            cur = [it]
+        if len(cur) >= min_len:
+            groups.append(cur)
+        return groups
+
+    min_cells_base = int(round(min_piece_mm / g))
+    min_cells_bus = int(round(min(min_piece_mm, 0.6) / g)) if known_buses else min_cells_base
     for _ in range(max_buses):
-        by = C.members(movable, int(round(min_piece_mm / g)))
+        by = C.members(movable, min_cells_bus)
         target = None
-        for (li, dc), items in sorted(by.items()):
-            unit = g * (math.sqrt(0.5) if dc in (1, 3) else 1.0)     # distance per lattice unit (lateral & along)
-            items.sort(key=lambda it: (it[4], it[0]))
-            # neighbour chains: consecutive by offset, overlapping, within corridor gap_mm
-            groups, cur = [], []
-            for it in items:
-                if cur:
-                    prev = cur[-1]
-                    wa = P.nets[prev[0]]['track_width']
-                    wb = P.nets[it[0]]['track_width']
-                    gap = (it[4] - prev[4]) * unit - (wa + wb) / 2
-                    ov = (min(prev[6], it[6]) - max(prev[5], it[5])) * unit
-                    if it[0] != prev[0] and gap <= gap_mm and ov >= overlap_mm:
-                        cur.append(it)
+        # Pass 1: Explicit declared buses & component-pair buses (tolerant of unrelated nets between bus members)
+        if known_buses:
+            ov_bus = min(overlap_mm, 1.0)
+            gap_bus = max(gap_mm, 4.5)
+            for bname, b_ids, tg_mm, min_len in known_buses:
+                for (li, dc), items in sorted(by.items()):
+                    sub = [it for it in items if it[0] in b_ids]
+                    if len(sub) < min_len:
                         continue
-                    if len(cur) >= 3:
-                        groups.append(cur)
-                    cur = []
-                cur = [it]
-            if len(cur) >= 3:
-                groups.append(cur)
-            for grp in groups:
-                key = (li, dc, tuple(sorted((it[0], it[4]) for it in grp)))
-                if key not in done:
-                    target = (li, dc, unit, grp, key)
+                    # Keep the longest piece per net on this (li, dc) so multi-segment nets stay unique
+                    best_by_net = {}
+                    for it in sub:
+                        cur_b = best_by_net.get(it[0])
+                        if cur_b is None or (it[6] - it[5]) > (cur_b[6] - cur_b[5]):
+                            best_by_net[it[0]] = it
+                    sub = sorted(best_by_net.values(), key=lambda it: (it[4], it[0]))
+                    if len(sub) < min_len:
+                        continue
+                    unit = g * (math.sqrt(0.5) if dc in (1, 3) else 1.0)
+                    for grp in _chain_items(sub, unit, ov_bus, gap_bus, min_len):
+                        key = ('bus', bname, li, dc, tuple(sorted((it[0], it[4]) for it in grp)))
+                        if key not in done:
+                            target = (li, dc, unit, grp, key, tg_mm)
+                            break
+                    if target:
+                        break
+                if target:
                     break
-            if target:
-                break
+        # Pass 2: General adjacent parallel-corridor scan (any 3+ consecutive overlapping nets)
+        if target is None:
+            for (li, dc), items in sorted(by.items()):
+                unit = g * (math.sqrt(0.5) if dc in (1, 3) else 1.0)     # distance per lattice unit (lateral & along)
+                filt = [it for it in items if (it[6] - it[5]) * unit >= min_piece_mm - 1e-6] if min_cells_bus < min_cells_base else list(items)
+                filt.sort(key=lambda it: (it[4], it[0]))
+                for grp in _chain_items(filt, unit, overlap_mm, gap_mm, 3):
+                    key = (li, dc, tuple(sorted((it[0], it[4]) for it in grp)))
+                    if key not in done:
+                        target = (li, dc, unit, grp, key, None)
+                        break
+                if target:
+                    break
         if target is None:
             break
-        li, dc, unit, grp, key = target
+        li, dc, unit, grp, key, tg_mm = target
         done.add(key)
         C.why['bus groups'] += 1
         nets_g = [it[0] for it in grp]
@@ -1020,9 +1121,18 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                 i = j
             return out_
         g0 = gaps_of(offs)
-        spread0 = max(g0) - min(g0)
-        if spread0 <= 0.051:
-            continue
+        gc = math.ceil(gmin / unit - 1e-6) * unit
+        is_pair_bus = (len(grp) == 2)
+        if is_pair_bus:
+            g_want = max(gc, tg_mm if tg_mm is not None else min(0.40, 2.0 * gc))
+            spread0 = abs(g0[0] - g_want)
+            if spread0 <= 0.051:
+                continue
+        else:
+            g_want = gc
+            spread0 = max(g0) - min(g0)
+            if spread0 <= 0.051:
+                continue
         old = {n: [np.array(p, np.int64) for p in R.routes[n]] for n in nets_g}
         best = None
         targets = []
@@ -1038,11 +1148,10 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                     t_.append(int(round(acc / unit)))
                 t_[-1] = offs[-1]
                 targets.append((0, 0, t_))
-        # (b) fallback: compact to the smallest legal gap, anchored on each member
-        gc = math.ceil(gmin / unit - 1e-6) * unit
+        # (b) fallback: compact/set to target gap (`g_want` for 2-wire declared bus, `gc` for 3+ wire bus)
         for anchor in range(len(grp)):
-            t_ = place(offs[anchor], gc, anchor, +1)
-            t_.update(place(offs[anchor], gc, anchor, -1))
+            t_ = place(offs[anchor], g_want, anchor, +1)
+            t_.update(place(offs[anchor], g_want, anchor, -1))
             targets.append((1, anchor, [t_[i] for i in range(len(grp))]))
         for mode, anchor, tgt in targets:
             ok_moves = 0
@@ -1100,7 +1209,7 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                 grp = grp[:i] + [(net, pi, a, q, offs_i) + grp[i][5:]] + grp[i + 1:]
             new_offs = [it[4] for it in grp]
             gaps = gaps_of(new_offs)
-            spread = max(gaps) - min(gaps)
+            spread = abs(gaps[0] - g_want) if is_pair_bus else (max(gaps) - min(gaps))
             if ok_moves and R.pour_ok() and min(gaps) > 0:
                 # Prefer evenness first (within 0.05 mm bucket), then wider spacing (-min(gaps)), then spread mode
                 score = (round(spread, 2), mode, -round(min(gaps), 3), anchor)

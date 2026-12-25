@@ -221,7 +221,7 @@ def export_footprints(board):
 
 
 def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_path=None, footprints=False,
-                  reroute_unlocked=False):
+                  reroute_unlocked=False, allow_in_pad=None, via_pad_gap=None, via_diameter=None, via_drill=None):
     """The problem dict of a loaded board. Deterministic: the same board content gives the same dict whatever the
     order of the board's item lists (KiCad keeps them in UUID order, and UUIDs are random on every regeneration)
     and whatever PYTHONHASHSEED is. Every list is sorted by a stable key; nothing iterates a hash-ordered set."""
@@ -664,7 +664,156 @@ def build_problem(board, pcb_path, pro_path, dru_path, with_fill=False, physics_
         prob['unlocked_vias'] = [v for v in prob['vias'] if not v.get('locked', False)]
         prob['tracks'] = [t for t in prob['tracks'] if t.get('locked', False)]
         prob['vias'] = [v for v in prob['vias'] if v.get('locked', False)]
+    _apply_via_and_pofv_rules(prob, allow_in_pad=allow_in_pad, via_pad_gap=via_pad_gap,
+                              via_diameter=via_diameter, via_drill=via_drill)
+    _warn_keepout_opposite_smd(prob)
     return prob
+
+
+def _point_in_poly(x, y, poly):
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if y1 == y2:
+            continue
+        if min(y1, y2) <= y < max(y1, y2):
+            if x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                inside = not inside
+    return inside
+
+
+def _apply_via_and_pofv_rules(prob, allow_in_pad=None, via_pad_gap=None, via_diameter=None, via_drill=None):
+    """Apply declarative POFV and via-size rules from `.physics.json` and/or CLI overrides (CLI > sidecar > board)."""
+    ph = prob.get('physics') or {}
+    sources = [ph.get('defaults') or {}, ph.get('vias') or {}, ph.get('rules') or {}]
+
+    def _from_ph(*keys):
+        val = None
+        for src in sources:
+            if not isinstance(src, dict):
+                continue
+            for k in keys:
+                if k in src and src[k] is not None:
+                    val = src[k]
+        return val
+
+    aip = allow_in_pad if allow_in_pad is not None else _from_ph('allow_in_pad')
+    vpg = via_pad_gap if via_pad_gap is not None else _from_ph('via_pad_gap')
+    vd = via_diameter if via_diameter is not None else _from_ph('via_diameter', 'via_diameter_mm')
+    vh = via_drill if via_drill is not None else _from_ph('via_drill', 'via_drill_mm')
+
+    if vpg is not None:
+        prob['rules']['via_pad_gap'] = round(float(vpg), 6)
+
+    if vd is not None or vh is not None:
+        nc_def = prob.get('netclasses', {}).get('Default')
+        old_vd = float(nc_def['via_diameter']) if (nc_def and 'via_diameter' in nc_def) else None
+        old_vh = float(nc_def['via_drill']) if (nc_def and 'via_drill' in nc_def) else None
+        if nc_def is not None:
+            if vd is not None:
+                nc_def['via_diameter'] = round(float(vd), 6)
+            if vh is not None:
+                nc_def['via_drill'] = round(float(vh), 6)
+        for n in prob.get('nets', ()):
+            if n.get('id', 0) <= 0:
+                continue
+            if vd is not None and (n.get('netclass') == 'Default' or (old_vd is not None and abs(n.get('via_diameter', 0.0) - old_vd) < 1e-5)):
+                n['via_diameter'] = round(float(vd), 6)
+            if vh is not None and (n.get('netclass') == 'Default' or (old_vh is not None and abs(n.get('via_drill', 0.0) - old_vh) < 1e-5)):
+                n['via_drill'] = round(float(vh), 6)
+
+    lnames = [l['name'] for l in prob.get('layers', ())]
+    if aip is not None and lnames:
+        aip_b = bool(aip)
+        if not prob.get('via_types'):
+            if aip_b:
+                prob['via_types'] = [dict(
+                    name='through', kind='through', span=[lnames[0], lnames[-1]],
+                    diameter=round(float(vd), 6) if vd is not None else None,
+                    drill=round(float(vh), 6) if vh is not None else None,
+                    cost=1.0, allow_in_pad=True,
+                )]
+        else:
+            for vt in prob['via_types']:
+                if vt.get('kind') == 'through':
+                    vt['allow_in_pad'] = aip_b
+                    if vd is not None and vt.get('diameter') is None:
+                        vt['diameter'] = round(float(vd), 6)
+                    if vh is not None and vt.get('drill') is None:
+                        vt['drill'] = round(float(vh), 6)
+    elif (vd is not None or vh is not None) and prob.get('via_types'):
+        for vt in prob['via_types']:
+            if vt.get('kind') == 'through' and vt.get('name') == 'through':
+                if vd is not None:
+                    vt['diameter'] = round(float(vd), 6)
+                if vh is not None:
+                    vt['drill'] = round(float(vh), 6)
+
+
+def _warn_keepout_opposite_smd(prob, warn_fn=None):
+    """Warn if a single/partial-layer keepout overlaps opposite-side SMD pads under through-via-only rules."""
+    layers = prob.get('layers') or ()
+    if len(layers) < 2:
+        return []
+    vtypes = prob.get('via_types') or ()
+    if any(vt.get('kind') in ('microvia', 'blind', 'buried') for vt in vtypes):
+        return []
+    all_cu = {l['name'] for l in layers}
+    smd_pads = [p for p in (prob.get('pads') or ()) if p.get('kind') in ('smd', 'conn') and p.get('net', 0) > 0]
+    if not smd_pads:
+        return []
+    warnings = []
+    for ki, ko in enumerate(prob.get('keepouts') or ()):
+        if not (ko.get('no_vias') or ko.get('no_tracks')):
+            continue
+        klays = set(ko.get('layers') or ())
+        if not klays or len(klays) >= len(all_cu):
+            continue
+        regs = ko.get('outline') or ()
+        if not regs:
+            continue
+        hit_refs = {}
+        hit_layers = set()
+        for pad in smd_pads:
+            plays = set(pad.get('layers') or ())
+            if not plays or (plays & klays):
+                continue
+            px, py = float(pad['pos'][0]), float(pad['pos'][1])
+            inside = False
+            for reg in regs:
+                outer = reg.get('outer') or ()
+                if len(outer) < 3:
+                    continue
+                xs = [pt[0] for pt in outer]
+                ys = [pt[1] for pt in outer]
+                if px < min(xs) - 0.15 or px > max(xs) + 0.15 or py < min(ys) - 0.15 or py > max(ys) + 0.15:
+                    continue
+                if _point_in_poly(px, py, outer):
+                    in_hole = any(len(h) >= 3 and _point_in_poly(px, py, h) for h in (reg.get('holes') or ()))
+                    if not in_hole:
+                        inside = True
+                        break
+            if inside:
+                ref = pad.get('ref', '?')
+                hit_refs[ref] = hit_refs.get(ref, 0) + 1
+                hit_layers |= plays
+        if hit_refs:
+            kname = ko.get('name') or f'keepout#{ki}'
+            total_pads = sum(hit_refs.values())
+            refs_s = ', '.join(sorted(hit_refs)[:8]) + (f' +{len(hit_refs) - 8}' if len(hit_refs) > 8 else '')
+            msg = (f"keepout '{kname}' ({','.join(sorted(klays))}) overlaps {total_pads} opposite-side SMD pad(s) "
+                   f"on {','.join(sorted(hit_layers))} ({refs_s}) under through-via-only rules; through-vias cannot "
+                   f"drop beneath these pads — consider blind/microvias or adjusting the keepout")
+            warnings.append(msg)
+            if warn_fn is not None:
+                warn_fn(msg)
+            else:
+                print('warning:', msg, file=sys.stderr)
+    if warnings:
+        prob['export_warnings'] = warnings
+    return warnings
 
 
 def read_stackup(pcb_path, cu_names):
@@ -772,6 +921,14 @@ def main():
                     help='add the footprints section (placement checker / placer, docs/placement-and-fanout.md)')
     ap.add_argument('--reroute-unlocked', action='store_true',
                     help='exclude unlocked tracks/vias from fixed copper (store them in unlocked_tracks/unlocked_vias)')
+    ap.add_argument('--allow-in-pad', action='store_true', default=None,
+                    help='enable via-in-pad (POFV) on through-vias in problem.json via_types')
+    ap.add_argument('--via-pad-gap', type=float, default=None,
+                    help='explicit via-to-SMD-pad clearance in mm (e.g. 0.0 for POFV; overrides board/.physics.json)')
+    ap.add_argument('--via-diameter', type=float, default=None,
+                    help='override default through-via outer diameter in mm (e.g. 0.40)')
+    ap.add_argument('--via-drill', type=float, default=None,
+                    help='override default through-via drill diameter in mm (e.g. 0.20)')
     ap.add_argument('--backend', choices=('auto', 'pcbnew', 'sexpr'), default='auto',
                     help='KiCad board reader backend: auto (pcbnew if installed, else pure-Python sexpr), pcbnew, or sexpr')
     a = ap.parse_args()
@@ -793,6 +950,8 @@ def main():
             a.pcb, pro_path=pro_path, dru_path=dru_path,
             with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
             reroute_unlocked=a.reroute_unlocked,
+            allow_in_pad=a.allow_in_pad, via_pad_gap=a.via_pad_gap,
+            via_diameter=a.via_diameter, via_drill=a.via_drill,
         )
     else:
         board = pcbnew.LoadBoard(a.pcb)
@@ -800,7 +959,9 @@ def main():
             pcbnew.ZONE_FILLER(board).Fill(board.Zones())
         prob = build_problem(board, a.pcb, pro_path, dru_path,
                              with_fill=a.fill or a.refill, physics_path=side, footprints=a.footprints,
-                             reroute_unlocked=a.reroute_unlocked)
+                             reroute_unlocked=a.reroute_unlocked,
+                             allow_in_pad=a.allow_in_pad, via_pad_gap=a.via_pad_gap,
+                             via_diameter=a.via_diameter, via_drill=a.via_drill)
     write_problem(prob, a.out)
     c = prob['clearance']['signatures']
     n_rules = len(dru.load(dru_path)) if prob['rules']['dru'] and os.path.exists(dru_path) else 0

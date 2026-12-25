@@ -36,7 +36,7 @@ def path_cost(R, job, path):
     vb = job.vblock
     i0, j0, i1, j1 = job.roi
 
-    vtc = R.vt_costs(p.via_cost)
+    vtc = R.vt_costs(R.job_via_cost(job.net))
 
     def legal(o):
         return o == -1 or o == job.net

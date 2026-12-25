@@ -49,7 +49,9 @@ class Params:
     pres_max = 2000.0     # cap: beyond this the GPU's packed cost field overflows (grc_search_batch -1)
     hist_inc = 1.0       # history added per iteration to a cell in conflict
     via_cost = 1.5       # mm of track equivalent
-    plane_via_cost = -1.0  # mm equivalent for plane-net fanout vias (-1 = use via_cost / polish_via_cost)
+    plane_via_cost = 0.6  # mm equivalent for plane-net fanout vias (-1 = use via_cost / polish_via_cost)
+    plane_direct_drop = 1  # 1: prefer direct POFV via-in-pad or short local plane-via stub over signal-layer daisy-chaining
+    plane_direct_mm = 0.9  # mm local ROI for direct plane-via fanout stub before falling back to signal-layer chaining
     neck_down = 0        # 0: off by default (nominal width only, except pads physically unattachable at nominal width);
                          # 1: allow neck-down globally; -1: strictly disable neck-down everywhere
     wchange = 1.0        # cost of a width change (neck-down) at a cell (when neck_down=1 or unattachable pad)
@@ -92,6 +94,7 @@ class Params:
     pour_repair_cost = 50.0  # rip-up for a cut pour: history added inside the pours for the cutter's re-route
     ripup = 0                # negotiation: rip up stuck nets and the nets in their way (M8)
     ripup_after = 4          # ... after this many iterations with the same nets in conflict at pres_max
+    ripup_plateau = 8        # ... or after this many flat iterations at pres_max (<= ripup_max_nets) even if the set oscillates
     ripup_max_nets = 6       # ... only for a handful of stuck nets
     clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
     jog_mm = 0.5             # longest jog piece removed
@@ -156,6 +159,8 @@ class Params:
     allow_stacked_microvias = 0
     # Coupled differential-pair routing and serpentine length / skew tuning (Part C)
     diff_pairs = 1
+    diff_pair_layer_pen = 6.0  # step multiplier on layers not used by a fallback diff-pair's mate (<= 1.0 = off)
+    diff_pair_via_sym_pen = 6.0  # mm-equivalent penalty per via-count asymmetry between fallback diff-pair legs
     length_tune = 1
     # Best-effort conflict-free partial output: if negotiation ends with residual conflicts (or is stopped early),
     # deterministically unroute the minimal set of conflicting nets so the output has 0 shorts/conflicts.
@@ -165,11 +170,12 @@ class Params:
     # Optional tangent-arc corner fillet radius in mm (0 = off; emits PCB_ARC entries in solution.json)
     fillet_mm = 0.0
     # Plateau / stall hotspot diagnostic detector: when > 0, dumps top conflicting net names & (x, y, layer)
-    # hotspot clusters after `plateau_iters` consecutive iterations at pres_max with no new min conflict_cells.
-    plateau_iters = 0
+    # hotspot clusters (with blocking pads/keepouts/nets) after `plateau_iters` flat iterations at pres_max.
+    plateau_iters = 10
     plateau_stop = 0         # 1 = exit negotiation early when plateau_iters triggers
 
     def __init__(self, **kw):
+        self._explicit = frozenset(kw.keys())
         for k, v in kw.items():
             if not hasattr(self, k):
                 raise KeyError(k)
@@ -214,6 +220,7 @@ class Router:
         self.extra_segs = {}                  # net -> custom exact segs [(li, x1, y1, x2, y2, w)] (diff pairs / tuned)
         self.extra_vias = {}                  # net -> custom exact vias [(x, y, vt_idx)]
         self.protected_nets = set()           # nets routed by coupled diff-pair engine (protected from single-ended edits)
+        self.fallback_diff_pairs = {}         # single-ended fallback diff-pair mate map {net_id: mate_id}
         self.stamps = {}                      # net -> int32 [n, 4] spans
         self._stamp_bbox = {}                 # net -> (j0, j1, i0, i1) or None
         self._defer_gpu = False
@@ -322,8 +329,8 @@ class Router:
     def S(self, net):
         if net in self._S:
             S = self._S[net]
-            if getattr(self, '_force_full_width', False):
-                S = dict(S, factor=self.factor())
+            if getattr(self, '_force_full_width', False) or (net in self.fallback_diff_pairs):
+                S = dict(S, factor=self.factor(net))
             return S
         M = self.m
         rcs = M.net_rcs[net]
@@ -346,7 +353,7 @@ class Router:
             nx=M.grid.nx, ny=M.grid.ny, ns=M.ns, nvt=M.nvt,
             own_p=ptr_array(own, i32p), cnt_p=ptr_array(cnt, i32p), hist_p=ptr_array(hist, f32p),
             state_layer=self.state_layer, state_phys=self.state_phys,
-            factor=self.factor(), dirf=np.ascontiguousarray(self.dirf().reshape(-1)),
+            factor=self.factor(net), dirf=np.ascontiguousarray(self.dirf().reshape(-1)),
             own_via=M.own_via[rcs[0]], cnt_via=self.cnt_via[rcs[0]], hist_via=self.hist_via,
             own_via_p=ptr_array(ov_list, i32p), cnt_via_p=ptr_array(cv_list, i32p),
             hist_via_p=ptr_array(hv_list, f32p),
@@ -396,11 +403,40 @@ class Router:
                     tot += g * (1.41421356 if diag else 1.0) * float(self.phys['extra'][pf - 1, sb // M.NV].reshape(-1)[cb])
         return tot
 
-    def factor(self):
+    def net_used_layers(self, net):
+        """Set of routing layer indices currently used by track segments of `net`."""
+        M, N = self.m, self.N
+        if net in self.extra_segs:
+            return {int(s[0]) for s in self.extra_segs[net]}
+        plane = M.nr * M.NV
+        used = set()
+        for path in self.routes.get(net, ()):
+            if len(path) < 2:
+                continue
+            s_arr = np.asarray(path, np.int64) // N
+            same = (s_arr[1:] == s_arr[:-1]) & (s_arr[:-1] < plane)
+            if same.any():
+                used.update((s_arr[:-1][same] // M.NV).tolist())
+        return used
+
+    def net_via_count(self, net):
+        """Number of unique vias currently placed on `net`."""
+        return len(self.net_geometry_hdi(net)[1])
+
+    def factor(self, net=None):
         M = self.m
         nf = 1e4 if getattr(self, '_force_full_width', False) else self.p.neck_factor
-        return np.array([1.0 if s % M.NV == 0 else nf for s in range(M.nr * M.NV)] + [1.0],
-                        np.float32)
+        fac = np.array([1.0 if s % M.NV == 0 else nf for s in range(M.nr * M.NV)] + [1.0],
+                       np.float32)
+        pen = float(self.p.diff_pair_layer_pen)
+        if net is not None and pen > 1.0 and net in self.fallback_diff_pairs:
+            mate = self.fallback_diff_pairs[net]
+            mate_layers = self.net_used_layers(mate)
+            if mate_layers:
+                for s in range(M.nr * M.NV):
+                    if (s // M.NV) not in mate_layers:
+                        fac[s] = np.float32(fac[s] * pen)
+        return fac
 
     def dirf(self):
         """[ns, 3] float32 step factors (along x, along y, diagonal) per state layer, all >= 1."""
@@ -1093,6 +1129,54 @@ class Router:
                     self.core.on_stamp4(sp_h, -dlt)
         self._set_unrouted(net, unrouted)
 
+    def _try_direct_pofv_plane_via(self, net, att_k, vbc):
+        """Return a 2-state POFV via-in-pad path `[pad_state, plane_state]` for an island directly over a
+        dedicated plane layer when an `allow_in_pad=True` via type can legally drop straight into the plane."""
+        M, G, N = self.m, self.m.grid, self.N
+        pmask = int(M.prob.plane_phys_mask)
+        if not pmask or net not in M.plane_site or not len(att_k):
+            return None
+        vip_vts = [vt for vt in range(M.nvt)
+                   if M.via_types[vt]['allow_in_pad'] and (int(M.vt_plane_mask[vt]) & pmask)]
+        if not vip_vts:
+            return None
+        plane = M.nr * M.NV
+        rc0 = M.net_rcs[net][0]
+        ps_flat = M.plane_site[net].reshape(-1)
+        vbc_set = set(vbc.tolist()) if (vbc is not None and len(vbc)) else set()
+        cells_u = np.unique(att_k % N)
+        cx = float((cells_u % G.nx).mean())
+        cy = float((cells_u // G.nx).mean())
+        best = None
+        for st in att_k.tolist():
+            s, c = st // N, st % N
+            if s >= plane or c in vbc_set:
+                continue
+            ps_val = int(ps_flat[c]) & pmask
+            if not ps_val:
+                continue
+            li, v = s // M.NV, s % M.NV
+            li_bit = 1 << li
+            ok_vt = False
+            for vt in vip_vts:
+                if not ((int(M.vt_rl_mask[vt]) & li_bit) and (ps_val & int(M.vt_plane_mask[vt]))):
+                    continue
+                o = int(M.own_via_vt[rc0, vt].reshape(-1)[c])
+                if (o == -1 or o == net) and int(self.cnt_via_vt[rc0, vt].reshape(-1)[c]) == 0:
+                    ok_vt = True
+                    break
+            if not ok_vt:
+                continue
+            dx = (c % G.nx) - cx
+            dy = (c // G.nx) - cy
+            key = (v, round(dx * dx + dy * dy, 6), c, st)
+            if best is None or key < best:
+                best = key
+        if best is None:
+            return None
+        c_best, st_best = best[2], best[3]
+        return np.array([st_best, plane * N + c_best], np.int64)
+
     def prog_plane(self, net, pres):
         M, G = self.m, self.m.grid
         isl, att = M.net_islands[net], M.attach[net]
@@ -1101,8 +1185,89 @@ class Router:
         unrouted = [k for k in range(len(isl)) if k not in done and len(att[k]) == 0]
         todo = [k for k in range(len(isl)) if k not in done and len(att[k])]
         vias = []
-        # rounds: islands whose fan-out regions (+ hole-to-hole reach) are disjoint go together
         pad = int(np.ceil(0.5 / G.g))
+        pol = self.polishing
+        pm = dict(self.fixed_masks(net)) if pol else None
+        no_neck = not self.net_allows_neck(net)
+
+        # Direct plane-pad via drop pass for SMD pads sitting over a dedicated power/ground plane layer:
+        # prefer an immediate POFV via-in-pad (0 mm signal track) or a short local fanout stub directly to the
+        # plane over multi-millimeter daisy-chaining across signal layers.
+        pmask = int(M.prob.plane_phys_mask)
+        has_vip = any(M.via_types[vt]['allow_in_pad'] and (int(M.vt_plane_mask[vt]) & pmask) for vt in range(M.nvt))
+        use_direct = bool(self.p.plane_direct_drop and pmask and (self.p.plane_via_cost >= 0.0 or has_vip))
+        if use_direct and todo:
+            ps_map = M.plane_site[net]
+            # Phase A: immediate POFV via-in-pad (0.0 mm signal track)
+            if has_vip:
+                for k in list(todo):
+                    if k in done:
+                        continue
+                    src_k = self._filter_full_width(att[k]) if no_neck else att[k]
+                    vbc = self.via_block_cells(net, vias)
+                    p_vip = self._try_direct_pofv_plane_via(net, src_k, vbc)
+                    if p_vip is not None:
+                        self.routes[net].append(p_vip)
+                        vias += self.path_geometry(net, p_vip)[1]
+                        done.add(k)
+                        tree += att[k].tolist()
+                        if pol:
+                            pm = self.net_masks(net)
+            # Phase B: short local plane-only fanout stub (no signal-layer daisy-chaining)
+            rem_direct = [k for k in todo if k not in done]
+            direct_rois = {}
+            for k in rem_direct:
+                roi_d = self.roi(att[k], self.p.plane_direct_mm)
+                i0, j0, i1, j1 = roi_d
+                if (ps_map[j0:j1, i0:i1] & pmask).any():
+                    direct_rois[k] = roi_d
+            if direct_rois:
+                d_rounds = []
+                for k in sorted(direct_rois):
+                    a = direct_rois[k]
+                    for rd in d_rounds:
+                        if all(a[0] - pad >= b[2] + pad or b[0] - pad >= a[2] + pad or a[1] - pad >= b[3] + pad or
+                               b[1] - pad >= a[3] + pad for b in (direct_rois[q] for q in rd)):
+                            rd.append(k)
+                            break
+                    else:
+                        d_rounds.append([k])
+                empty_tgt = np.zeros(0, np.int64)
+                max_stub = max(float(self.p.plane_direct_mm) * 1.6, 1.0)
+                for rd in d_rounds:
+                    rd = [k for k in rd if k not in done]
+                    if not rd:
+                        continue
+                    vbc = self.via_block_cells(net, vias)
+                    js = [Job(net, direct_rois[k],
+                              self._filter_full_width(att[k]) if no_neck else att[k],
+                              empty_tgt, True,
+                              self.apply_pth_portals(net, direct_rois[k], self.vblock(direct_rois[k], vbc)),
+                              pres, tag=k)
+                          for k in rd]
+                    if pol:
+                        for j in js:
+                            self.pol_job_masks(j, pm)
+                    jobs = yield js
+                    for j in jobs:
+                        if pol:
+                            self.pol_finish(j)
+                        k = j.tag
+                        if len(j.path) < 2:
+                            continue
+                        segs_j, vias_j = self.path_geometry(net, j.path)
+                        stub_mm = sum(math.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs_j)
+                        if vias_j and stub_mm <= max_stub:
+                            self.routes[net].append(j.path)
+                            vias += vias_j
+                            done.add(k)
+                            done |= self.touched_islands(net, j.path, set(todo))
+                            tree += att[k].tolist()
+                            if pol:
+                                pm = self.net_masks(net)
+
+        todo = [k for k in todo if k not in done]
+        # rounds: islands whose fan-out regions (+ hole-to-hole reach) are disjoint go together
         rois = {k: self.roi(att[k], self.p.fan_margin) for k in todo}
         rounds = []
         for k in todo:
@@ -1115,8 +1280,6 @@ class Router:
             else:
                 rounds.append([k])
         retry = []
-        pol = self.polishing
-        pm = dict(self.fixed_masks(net)) if pol else None
         for rd in rounds:
             rd = [k for k in rd if k not in done]
             if not rd:
@@ -1482,13 +1645,14 @@ class Router:
         return shown
 
     def conflict_hotspots(self, bad, radius_mm=2.5, top_k=8):
-        """Summarize residual/plateau conflicts into top net names and (x_mm, y_mm, layer) hotspot clusters."""
-        G, M = self.m.grid, self.m
+        """Summarize residual/plateau conflicts into top net names and (x_mm, y_mm, layer) hotspot clusters,
+        annotated with nearby blocking pads, keepouts, and neighboring routed nets."""
+        G, M, P = self.m.grid, self.m, self.m.prob
         top_nets = []
         pts = []
         total_cells = 0
         for nid, cells in sorted(bad.items(), key=lambda kv: (-len(kv[1]), kv[0])):
-            nm = self.m.prob.nets[nid]['name'] if nid in self.m.prob.nets else str(nid)
+            nm = P.nets[nid]['name'] if nid in P.nets else str(nid)
             top_nets.append(dict(net=nm, id=int(nid), cells=len(cells)))
             total_cells += len(cells)
             for c in cells:
@@ -1504,8 +1668,26 @@ class Router:
         by_layer = defaultdict(list)
         for x, y, lname, nm in pts:
             by_layer[lname].append((x, y, nm))
+        # Precompute keepout bboxes once for fast hotspot annotation
+        ko_boxes = []
+        for ki, ko in enumerate(P.d.get('keepouts') or ()):
+            regs = ko.get('outline') or ()
+            if not regs:
+                continue
+            xs = [pt[0] for r in regs for pt in r.get('outer', ())]
+            ys = [pt[1] for r in regs for pt in r.get('outer', ())]
+            if not xs:
+                continue
+            ko_boxes.append((
+                ko.get('name') or f'keepout#{ki}',
+                list(ko.get('layers') or ()),
+                bool(ko.get('no_vias')),
+                bool(ko.get('no_tracks')),
+                (min(xs), min(ys), max(xs), max(ys)),
+            ))
         clusters = []
         r2 = float(radius_mm) ** 2
+        pad_c = int(round(radius_mm / G.g))
         for lname in sorted(by_layer):
             rem = list(by_layer[lname])
             while rem:
@@ -1526,9 +1708,53 @@ class Router:
                 cx = sum(h[0] for h in hit) / len(hit)
                 cy = sum(h[1] for h in hit) / len(hit)
                 cnets = sorted({h[2] for h in hit})
+                cnet_set = set(cnets)
+                # Nearby blocking pads
+                bpads = []
+                for pad in P.d.get('pads', ()):
+                    if lname != 'via' and lname not in (pad.get('layers') or ()):
+                        continue
+                    px, py = pad['pos']
+                    d2 = (px - cx) ** 2 + (py - cy) ** 2
+                    if d2 <= r2:
+                        pnid = pad.get('net', 0)
+                        pnm = P.nets[pnid]['name'] if pnid in P.nets else ''
+                        lbl = f"{pad.get('ref', '?')}.{pad.get('num', '?')}" + (f"({pnm})" if pnm else "")
+                        bpads.append((d2, lbl))
+                bpads.sort(key=lambda t: (round(t[0], 4), t[1]))
+                blocking_pads = [lbl for _, lbl in bpads[:8]]
+                # Nearby blocking keepouts
+                blocking_keepouts = []
+                for kname, klays, nv, nt, (kx0, ky0, kx1, ky1) in ko_boxes:
+                    if cx < kx0 - radius_mm or cx > kx1 + radius_mm or cy < ky0 - radius_mm or cy > ky1 + radius_mm:
+                        continue
+                    if lname == 'via' and not nv:
+                        continue
+                    if lname != 'via' and klays and lname not in klays:
+                        continue
+                    ls = ','.join(klays) if klays else 'all'
+                    blocking_keepouts.append(f'{kname}[{ls}]')
+                blocking_keepouts = sorted(set(blocking_keepouts))[:6]
+                # Neighboring non-conflicting routed nets passing through the hotspot
+                ci_c, cj_c = G.ij(cx, cy)
+                i0_h, i1_h = ci_c - pad_c, ci_c + pad_c
+                j0_h, j1_h = cj_c - pad_c, cj_c + pad_c
+                bnets = []
+                for other, sp in self.stamps.items():
+                    if sp is None or not len(sp):
+                        continue
+                    onm = P.nets[other]['name'] if other in P.nets else str(other)
+                    if onm in cnet_set:
+                        continue
+                    if ((sp[:, 1] >= j0_h) & (sp[:, 1] <= j1_h) & (sp[:, 3] >= i0_h) & (sp[:, 2] <= i1_h)).any():
+                        bnets.append(onm)
+                blocking_nets = sorted(set(bnets))[:8]
                 clusters.append(dict(
                     x_mm=round(cx, 2), y_mm=round(cy, 2), layer=lname,
                     cells=len(hit), nets=cnets,
+                    blocking_pads=blocking_pads,
+                    blocking_keepouts=blocking_keepouts,
+                    blocking_nets=blocking_nets,
                 ))
                 rem = nxt
         clusters.sort(key=lambda c: (-c['cells'], c['x_mm'], c['y_mm'], c['layer']))
@@ -1548,8 +1774,16 @@ class Router:
                  f'top nets: {top_s}')
         for h in rep['hotspots'][:6]:
             ns = ', '.join(h['nets'][:6]) + (f' +{len(h["nets"]) - 6}' if len(h['nets']) > 6 else '')
+            extras = []
+            if h.get('blocking_keepouts'):
+                extras.append('keepouts: ' + ', '.join(h['blocking_keepouts'][:3]))
+            if h.get('blocking_pads'):
+                extras.append('pads: ' + ', '.join(h['blocking_pads'][:4]))
+            if h.get('blocking_nets'):
+                extras.append('nearby nets: ' + ', '.join(h['blocking_nets'][:4]))
+            ext_s = (' | ' + '; '.join(extras)) if extras else ''
             self.log(f'  hotspot ({h["x_mm"]:.2f}, {h["y_mm"]:.2f}) mm on {h["layer"]}: '
-                     f'{h["cells"]} cells [{ns}]')
+                     f'{h["cells"]} cells [{ns}]{ext_s}')
         return rep
 
     def run(self, resume=None, save=None, initial_solution=None, optimize_only=False,
@@ -1601,6 +1835,7 @@ class Router:
         bad = {}
         stuck, last_key, ripups, pour_rounds = 0, None, 0, 0
         last_rip_key, same_rip = None, 0
+        rip_best_cells, rip_flat = None, 0
         best_pres_max_cells, plateau_streak, plateau_logged = None, 0, False
         for it in range(p.max_iter if nets else 0):
             if stop_check is not None and stop_check():
@@ -1690,17 +1925,28 @@ class Router:
             self.hist_changed()
             pres = min(pres * p.pres_mult, p.pres_max)
             todo = [n for n in nets if n in bad]
-            # M8 rip-up and retry: the same few nets stuck in conflict at full pressure -> rip up them and the nets
-            # they collide with, route the stuck ones first, then the ripped-up ones around them
+            # M8 rip-up and retry: the same few nets stuck in conflict at full pressure (or oscillating on a flat
+            # conflict-cell plateau for ripup_plateau iterations) -> rip up them and the nets in their way, route
+            # the stuck ones first, then the ripped-up ones around them
             key = tuple(sorted(bad))
             stuck = stuck + 1 if key == last_key else 0
             last_key = key
-            if p.ripup and pres >= p.pres_max and stuck >= p.ripup_after and len(bad) <= p.ripup_max_nets:
+            if pres >= p.pres_max and len(bad) <= p.ripup_max_nets:
+                if rip_best_cells is None or ncells < rip_best_cells:
+                    rip_best_cells = ncells
+                    rip_flat = 0
+                else:
+                    rip_flat += 1
+            else:
+                rip_best_cells = None
+                rip_flat = 0
+            plateau_rip = (p.ripup_plateau > 0 and rip_flat >= p.ripup_plateau)
+            if p.ripup and pres >= p.pres_max and len(bad) <= p.ripup_max_nets and (stuck >= p.ripup_after or plateau_rip):
                 blk = set()
                 for net, cells in bad.items():
                     blk |= self.blockers(net, cells)
                 blk -= set(bad) | self.protected_nets
-                same_rip = same_rip + 1 if key == last_rip_key else 1
+                same_rip = (same_rip + 1) if (last_rip_key is not None and (key == last_rip_key or bool(set(key) & set(last_rip_key)))) else 1
                 last_rip_key = key
                 if not blk or same_rip >= 2:
                     # Pure mutual pinch, protected-only blocker, or repeated stall: include nearby non-protected
@@ -1711,7 +1957,8 @@ class Router:
                     blk -= set(bad) | self.protected_nets
                 ripups += 1
                 order = [n for n in nets if n in bad] + [n for n in nets if n in blk]
-                self.log(f'rip-up {ripups}: {len(bad)} stuck nets {self._fmt_nets(bad)}, '
+                why_rip = 'plateau' if (plateau_rip and stuck < p.ripup_after) else 'stuck'
+                self.log(f'rip-up {ripups} ({why_rip}): {len(bad)} stuck nets {self._fmt_nets(bad)}, '
                          f'{len(blk)} nets in their way {self._fmt_nets(blk)}, re-routed stuck first')
                 for n in order:
                     self.stamp(n, -1)
@@ -1719,6 +1966,8 @@ class Router:
                     self.route_batch([n], pres)
                 self.stats['ripups'] = ripups
                 stuck = 0
+                rip_flat = 0
+                rip_best_cells = None
                 todo = [n for n in nets if self.conflicts(n)]
                 if not todo:
                     bad = {}
@@ -1850,12 +2099,13 @@ class Router:
             nj, nc, ns_ = clean(self, nets, p.jog_mm, p.chamfer_mm, p.stair_mm)
             self.log(f'clean-up geometry: {ns_} staircases straightened, {nj} jogs removed, {nc} corners chamfered, '
                      f'{time.perf_counter() - t1:.1f} s')
-        if not bad and p.length_tune and (self.m.prob.diff_pairs or self.m.prob.length_groups):
+        if not bad and p.length_tune and (self.m.prob.diff_pairs or getattr(self.m.prob, 'series_diff_pairs', None) or self.m.prob.length_groups):
             from .length_tune import tune_all
             t1 = time.perf_counter()
             lt = tune_all(self)
             self.stats['length_tune_s'] = time.perf_counter() - t1
             self.stats['length_tuned_pairs'] = len(lt['pairs'])
+            self.stats['length_tuned_series_pairs'] = len(lt.get('series_pairs', ()))
             self.stats['length_tuned_groups'] = len(lt['groups'])
         bad = {n: c for n in self.m.route_nets for c in [self.conflicts(n)] if c}
         self.stats['total_s'] = time.perf_counter() - t_start
@@ -1872,11 +2122,32 @@ class Router:
         return not bad and not self.pour_split
 
     # ------------------------------------------------------------------ clean-up
+    def _diff_pair_sym_penalty(self, net, segs=None, vias=None):
+        """Extra cost (mm) penalizing asymmetric layer/via splits between legs of a fallback diff pair."""
+        if net not in self.fallback_diff_pairs:
+            return 0.0
+        mate = self.fallback_diff_pairs[net]
+        mate_layers = self.net_used_layers(mate)
+        if not mate_layers:
+            return 0.0
+        if segs is None or vias is None:
+            segs, vias = self.net_geometry(net)
+        tot = 0.0
+        lpen = float(self.p.diff_pair_layer_pen)
+        if lpen > 1.0:
+            for (li, x1, y1, x2, y2, _) in segs:
+                if li not in mate_layers:
+                    tot += math.hypot(x2 - x1, y2 - y1) * (lpen - 1.0)
+        vpen = float(self.p.diff_pair_via_sym_pen)
+        if vpen > 0.0:
+            tot += vpen * abs(len(vias) - self.net_via_count(mate))
+        return tot
+
     def route_cost(self, net):
         """Track length + vias * via_cost of the net's current routes (mm)."""
         segs, vias = self.net_geometry(net)
-        return sum(np.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs) + len(vias) * self.p.via_cost \
-            + self.phys_extra_cost(net)
+        return sum(np.hypot(x2 - x1, y2 - y1) for (_, x1, y1, x2, y2, _) in segs) + len(vias) * self.job_via_cost(net) \
+            + self.phys_extra_cost(net) + self._diff_pair_sym_penalty(net, segs, vias)
 
     def pour_base(self):
         """[nr, ny, nx] float32: pour_penalty inside the pours that count as planes (other nets' tracks there split
@@ -3162,18 +3433,28 @@ class Router:
             return True
         return bool(self.p.keep_matched and self.m.prob.nets[net].get('matched'))
 
+    def _has_dedicated_plane(self, net):
+        """True if `net` has a dedicated non-routable power/ground plane layer (not merely a routing-layer --pour-net)."""
+        M = self.m
+        if net not in M.plane_site or not M.prob.plane_phys_mask:
+            return False
+        pours = M.pour_layers.get(net, ())
+        return any(L not in pours for (L, _) in M.planes.get(net, ()))
+
     def job_via_cost(self, net):
-        """Base via cost for `net` during negotiation/cleanup (uses plane_via_cost for plane nets when >= 0)."""
-        if self.p.plane_via_cost >= 0.0 and net in self.m.plane_site:
+        """Base via cost for `net` during negotiation/cleanup (uses plane_via_cost for dedicated plane nets when >= 0)."""
+        if self.p.plane_via_cost >= 0.0 and self._has_dedicated_plane(net):
             return self.p.plane_via_cost
         return self.p.via_cost
 
     def pol_via_cost(self, net=None):
         """Via cost of the polish search and its acceptance metric (polish_via_cost; -1 = max(via_cost, 3.0)):
         discourages unnecessary vias next to same-net PTH pads or short layer hops, while honoring
-        plane_via_cost for plane-net fanout vias so power/GND pads drop straight to solid planes."""
-        if net is not None and self.p.plane_via_cost >= 0.0 and net in self.m.plane_site:
-            return self.p.plane_via_cost
+        plane_via_cost for dedicated plane-net fanout vias so power/GND pads drop straight to solid planes."""
+        expl = getattr(self.p, '_explicit', ())
+        if net is not None and self.p.plane_via_cost >= 0.0 and self._has_dedicated_plane(net):
+            if self.p.polish_via_cost < 0 or 'plane_via_cost' in expl:
+                return self.p.plane_via_cost
         if self.p.polish_via_cost >= 0:
             return self.p.polish_via_cost
         return max(self.p.via_cost, 3.0)
@@ -3253,7 +3534,7 @@ class Router:
         M, p, G = self.m, self.p, self.m.grid
         N, nx, g = self.N, G.nx, G.g
         plane = M.nr * M.NV
-        dirf, fac = self.dirf(), self.factor()
+        dirf, fac = self.dirf(), self.factor(net)
         bend = (0.0, p.b45, p.b90, 1e3, 1e3)
         tot = 0.0
         near = self.via_near(net) if (p.via_near_mm > 0 and net not in M.plane_site) else None
@@ -3316,6 +3597,10 @@ class Router:
                         tot += 0.5 * self.far_units()
                     if not (p.via_head and sa < plane and sb < plane):
                         head = None
+        if net in self.fallback_diff_pairs and float(p.diff_pair_via_sym_pen) > 0.0:
+            mate = self.fallback_diff_pairs[net]
+            if self.net_used_layers(mate):
+                tot += float(p.diff_pair_via_sym_pen) * abs(self.net_via_count(net) - self.net_via_count(mate))
         return tot
 
     def polish(self, nets):

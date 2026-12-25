@@ -33,7 +33,37 @@ class Problem:
         self.cmat_pad = np.array(d['clearance'].get('matrix_pad', d['clearance']['matrix']), dtype=np.float64)
         self.rules = d['rules']
         self.via_types = self._normalize_via_types(d.get('via_types'))
-        self.diff_pairs = list(d.get('diff_pairs') or [])
+        ph = d.get('physics') or {}
+        dps = list(d.get('diff_pairs') or [])
+        seen_dp = {tuple(sorted((dp.get('p', ''), dp.get('n', '')))) for dp in dps if isinstance(dp, dict) and dp.get('p') and dp.get('n')}
+        for dp in (ph.get('diff_pairs') or ()):
+            if not isinstance(dp, dict) or not (dp.get('p') and dp.get('n')):
+                continue
+            k_dp = tuple(sorted((dp['p'], dp['n'])))
+            if k_dp not in seen_dp:
+                seen_dp.add(k_dp)
+                dps.append(dp)
+        self.diff_pairs = dps
+        sdps = list(d.get('series_diff_pairs') or [])
+        seen_sdp = {(tuple(s.get('p_chain', ())), tuple(s.get('n_chain', ()))) for s in sdps if isinstance(s, dict)}
+        for sdp in (ph.get('series_diff_pairs') or ()):
+            if not isinstance(sdp, dict) or not (sdp.get('p_chain') and sdp.get('n_chain')):
+                continue
+            k_sdp = (tuple(sdp['p_chain']), tuple(sdp['n_chain']))
+            if k_sdp not in seen_sdp:
+                seen_sdp.add(k_sdp)
+                sdps.append(sdp)
+        self.series_diff_pairs = sdps
+        buses = list(d.get('buses') or [])
+        seen_bus = {tuple(b.get('nets', ())) for b in buses if isinstance(b, dict)}
+        for b in (ph.get('buses') or ()):
+            if not isinstance(b, dict) or not b.get('nets'):
+                continue
+            kb = tuple(b['nets'])
+            if kb not in seen_bus:
+                seen_bus.add(kb)
+                buses.append(b)
+        self.buses = buses
         self.length_groups = list(d.get('length_groups') or [])
 
     def span_bounds(self, span=None, layers=None):

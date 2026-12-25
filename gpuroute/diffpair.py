@@ -677,7 +677,7 @@ def route_diff_pair(router, dp):
     m0 = (0.5 * (ep0['p_pos'][0] + ep0['n_pos'][0]), 0.5 * (ep0['p_pos'][1] + ep0['n_pos'][1]))
     m1 = (0.5 * (ep1['p_pos'][0] + ep1['n_pos'][0]), 0.5 * (ep1['p_pos'][1] + ep1['n_pos'][1]))
     max_unc = float(dp.get('max_uncoupled_mm', 8.0))
-    max_dist = min(4.0, max(1.6, 0.45 * max_unc))
+    max_dist = min(5.5, max(1.8, 0.55 * max_unc))
     pref_layer = dp.get('layer')
     pref_li = M.rl.index(pref_layer) if (pref_layer and pref_layer in M.rl) else None
 
@@ -760,12 +760,12 @@ def route_diff_pair(router, dp):
 
     # Prefer planar polarity-consistent launch pairs (sgn0 * sgn1 < 0) first to avoid stub crossings
     pair_order = []
-    for i0, c0 in enumerate(cands0[:4]):
-        for i1, c1 in enumerate(cands1[:4]):
+    for i0, c0 in enumerate(cands0[:5]):
+        for i1, c1 in enumerate(cands1[:5]):
             pol_bonus = 0 if (c0[2] * c1[2] < 0) else 1
             pair_order.append((pol_bonus, i0 + i1, i0, i1, c0, c1))
     pair_order.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-    pair_order = pair_order[:6]
+    pair_order = pair_order[:10]
 
     best_mat = None
     best_cost = float('inf')
@@ -984,6 +984,7 @@ def route_all_diff_pairs(router):
 
     results = []
     for _, _, dp in ordered:
+        pi, ni = P.net_by_name.get(dp['p']), P.net_by_name.get(dp['n'])
         res = route_diff_pair(router, dp)
         if res is not None:
             results.append(res)
@@ -991,5 +992,12 @@ def route_all_diff_pairs(router):
                 router.log(f"diffpair {res['name']}: coupled P={res['p_len']:.2f} mm, N={res['n_len']:.2f} mm "
                            f"(raw skew {res['skew']:.3f} mm), {res['vias']} vias")
             else:
+                if pi and ni and pi['id'] in M.route_nets and ni['id'] in M.route_nets:
+                    router.fallback_diff_pairs[pi['id']] = ni['id']
+                    router.fallback_diff_pairs[ni['id']] = pi['id']
                 router.log(f"diffpair {res['name']}: fallback to single-ended ({res.get('reason')})")
+        elif pi and ni and pi['id'] in M.route_nets and ni['id'] in M.route_nets:
+            # Multi-pad pair (e.g. with ESD diode): enforce layer & via symmetry during single-ended routing
+            router.fallback_diff_pairs[pi['id']] = ni['id']
+            router.fallback_diff_pairs[ni['id']] = pi['id']
     return results
