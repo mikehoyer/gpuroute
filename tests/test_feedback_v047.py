@@ -149,7 +149,7 @@ def test_keepout_warning_gating():
         name='tracks_only', layers=['F.Cu'], no_tracks=True, no_vias=False, no_pour=False,
         outline=[dict(outer=[[6.0, 6.0], [14.0, 6.0], [14.0, 14.0], [6.0, 14.0]], holes=[])],
     )
-    # Large isolation keepout blocking entire escape ring around B.Cu pad U1.1 at (22, 10)
+    # Large isolation keepout blocking entire escape ring + boxed-in interior B.Cu pad U1.1 at (22, 10)
     iso_ko = dict(
         name='ISO_LARGE', layers=['F.Cu'], no_tracks=True, no_vias=True, no_pour=True,
         outline=[dict(outer=[[18.0, 6.0], [26.0, 6.0], [26.0, 14.0], [18.0, 14.0]], holes=[])],
@@ -157,8 +157,13 @@ def test_keepout_warning_gating():
     pads = [
         _rect_pad('R22', 1, 1, 10.0, 10.0, 0.6, 0.6, layer='B.Cu'),
         _rect_pad('U1', 1, 1, 22.0, 10.0, 0.6, 0.6, layer='B.Cu'),
+        # Surrounding sibling pads on B.Cu so U1.1 truly lacks an open planar escape on B.Cu
+        _rect_pad('U1', 2, 2, 21.0, 10.0, 0.6, 0.6, layer='B.Cu'),
+        _rect_pad('U1', 3, 2, 23.0, 10.0, 0.6, 0.6, layer='B.Cu'),
+        _rect_pad('U1', 4, 2, 22.0, 9.0, 0.6, 0.6, layer='B.Cu'),
+        _rect_pad('U1', 5, 2, 22.0, 11.0, 0.6, 0.6, layer='B.Cu'),
     ]
-    prob_no_vip = _board(nets=[(1, 'N1', 0.15)], pads=pads, keepouts=[fid_ko, trk_ko])
+    prob_no_vip = _board(nets=[(1, 'N1', 0.15), (2, 'N2', 0.15)], pads=pads, keepouts=[fid_ko, trk_ko])
     w_none = []
     kexp._warn_keepout_opposite_smd(prob_no_vip, warn_fn=w_none.append)
     assert not w_none, f'expected 0 warnings for small fiducial & tracks-only keepout with allow_in_pad=False, got {w_none}'
@@ -171,8 +176,8 @@ def test_keepout_warning_gating():
     kexp._warn_keepout_opposite_smd(prob_vip, warn_fn=w_vip.append)
     assert len(w_vip) == 1 and 'fiducial_FID1' in w_vip[0] and 'R22' in w_vip[0], w_vip
 
-    # Large isolation keepout blocking entire escape ring even with allow_in_pad=False -> warns on U1 only
-    prob_iso = _board(nets=[(1, 'N1', 0.15)], pads=pads, keepouts=[fid_ko, iso_ko])
+    # Large isolation keepout blocking entire escape ring + no planar escape -> warns on U1 only
+    prob_iso = _board(nets=[(1, 'N1', 0.15), (2, 'N2', 0.15)], pads=pads, keepouts=[fid_ko, iso_ko])
     w_iso = []
     kexp._warn_keepout_opposite_smd(prob_iso, warn_fn=w_iso.append)
     assert len(w_iso) == 1 and 'ISO_LARGE' in w_iso[0] and 'U1' in w_iso[0] and 'R22' not in w_iso[0], w_iso

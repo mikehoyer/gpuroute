@@ -224,15 +224,33 @@ class Cleaner:
         return True
 
     def chamfer(self, net, s, cells, pin, li, cmax):
-        """One 90-degree corner of the run replaced by a 45-degree chamfer (largest legal size <= cmax cells), or a
-        corner's existing chamfer that is shorter than cmax grown to the largest legal size (24 Oct: the polish's
-        bend costs, b90 > 2 b45, turn every corner into two 45-degree bends one grid cell apart; at 0.05 mm that
-        chamfer is invisible and the corner reads as a right angle, ~0.4 % of a 0.4 mm track's width)."""
+        """One 90-degree corner of the run replaced by a 45-degree chamfer (stepping from cmax down to 1 cell
+        so tight fine-pitch areas still fall back to 2 -> 1 grid-cell chamfers when a larger cut conflicts),
+        or a corner's existing chamfer shorter than cmax grown larger. Also chamfers 90-degree diagonal-to-diagonal
+        corners with a short orthogonal bridge."""
         nx = self.nx
         P = pieces(cells, nx)
         for q in range(len(P) - 1):
             k1, a1, b1 = P[q]
             if k1 >= 4:
+                # 90-degree diagonal-to-diagonal corner (e.g. NE -> SE or NW): bridge with orthogonal steps
+                k2, a2, b2 = P[q + 1]
+                if k2 < 4 or (DI[k1] * DI[k2] + DJ[k1] * DJ[k2]) != 0:
+                    continue
+                if (li, cells[b1]) in pin:
+                    continue
+                for c in range(min(max(1, cmax // 2), b1 - a1, b2 - a2), 0, -1):
+                    ia, ib = b1 - c, a2 + c
+                    if any((li, cells[i]) in pin for i in range(ia + 1, ib)):
+                        continue
+                    pa, pb = cells[ia], cells[ib]
+                    seg = self.line(pa % nx, pa // nx, pb % nx, pb // nx)
+                    if seg is None or len(seg) != 2 * c:
+                        continue
+                    if self.legal(net, s, seg):
+                        new = cells[:ia + 1] + seg + cells[ib + 1:]
+                        if self.contiguous(new) and not any((li, x) in pin for x in set(cells) - set(new)):
+                            yield new
                 continue
             # pure corner (orth, orth) or a chamfered one (orth, diag of d cells, orth), the orths perpendicular
             if P[q + 1][0] < 4:
@@ -251,6 +269,8 @@ class Cleaner:
                 continue
             if d == 0 and (li, cells[b1]) in pin:
                 continue
+            # Yield largest to smallest legal chamfer (down to d + 1, i.e., 1 cell for pure 90-deg corners)
+            # without breaking early so exact clearance checks in clean_net can fall back to smaller cuts.
             for c in range(min(cmax, b1 - a1 + d, b2 - a2 + d), d, -1):
                 ia, ib = b1 - (c - d), a2 + (c - d)            # cut back c - d cells into each straight piece
                 if any((li, cells[i]) in pin for i in range(ia + 1, ib)):
@@ -263,7 +283,6 @@ class Cleaner:
                     new = cells[:ia + 1] + seg + cells[ib + 1:]
                     if self.contiguous(new) and not any((li, x) in pin for x in set(cells) - set(new)):
                         yield new
-                        break
 
     @staticmethod
     def _bad_turns(pcs):
@@ -661,9 +680,22 @@ class BusSpacer(Cleaner):
         ad = abs(d)
         min_trunk = max(4, int(round(0.5 / getattr(self.M.grid, 'g', 0.05))))
 
-        # End-piece support (orthogonal trunks only): preserve exact pinned endpoints & pad-copper exit stubs
+        # End-piece support (orthogonal and diagonal trunks): preserve exact pinned endpoints & pad-copper exit stubs
         if q == 0 or q + 1 == len(P):
             if kq not in (0, 1, 2, 3):
+                # Diagonal end piece: keep pinned endpoint cells fixed and shift interior with 45-deg orthogonal ramps
+                a_free, b_free = aq, bq
+                if pin is not None and li is not None:
+                    while a_free < b_free and (li, cells[a_free]) in pin:
+                        a_free += 1
+                    while b_free > a_free and (li, cells[b_free]) in pin:
+                        b_free -= 1
+                a_free = max(a_free, aq + 1)
+                b_free = min(b_free, bq - 1)
+                if b_free - a_free >= ad + 2:
+                    new = _trapezoid_shift(self, cells, a_free, b_free, kq, d)
+                    if new is not None:
+                        return new
                 self.why['bus shift: end piece'] += 1
                 return None
             tx, ty = DI[kq], DJ[kq]
@@ -691,11 +723,15 @@ class BusSpacer(Cleaner):
                     return None
                 A = (cells[aA] % nx, cells[aA] // nx)
                 X1 = _line_meet(A, kA, S, kq, +1)
-                if X1 is None:
-                    self.why['bus shift: neighbour too short / off grid'] += 1
-                    return None
-                prefix_segs = [(A, X1)]
-                head_idx = aA
+                if X1 is not None and 0 <= X1[0] < nx and 0 <= X1[1] < ny:
+                    prefix_segs = [(A, X1)]
+                    head_idx = aA
+                else:
+                    # Short/off-grid adjacent 45-degree chamfer: keep neighbor intact, ramp inside piece q
+                    A0 = (cells[aq] % nx, cells[aq] // nx)
+                    X1 = (A0[0] + ad * tx + d * nxv, A0[1] + ad * ty + d * nyv)
+                    prefix_segs = [(A0, X1)]
+                    head_idx = aq
 
             # Determine end anchor & X2 (clear any contiguous pinned pad cells at end)
             if q + 1 == len(P):
@@ -718,11 +754,15 @@ class BusSpacer(Cleaner):
                     return None
                 B = (cells[bB] % nx, cells[bB] // nx)
                 X2 = _line_meet(B, kB, S, kq, -1)
-                if X2 is None:
-                    self.why['bus shift: neighbour too short / off grid'] += 1
-                    return None
-                suffix_segs = [(X2, B)]
-                tail_idx = bB
+                if X2 is not None and 0 <= X2[0] < nx and 0 <= X2[1] < ny:
+                    suffix_segs = [(X2, B)]
+                    tail_idx = bB
+                else:
+                    # Short/off-grid adjacent 45-degree chamfer: keep neighbor intact, ramp inside piece q
+                    B0 = (cells[bq] % nx, cells[bq] // nx)
+                    X2 = (B0[0] - ad * tx + d * nxv, B0[1] - ad * ty + d * nyv)
+                    suffix_segs = [(X2, B0)]
+                    tail_idx = bq
 
             pts_chk = [p for seg_ in prefix_segs + [(X1, X2)] + suffix_segs for p in seg_]
             if any(not (0 <= px < nx and 0 <= py < ny) for (px, py) in pts_chk):
@@ -755,24 +795,50 @@ class BusSpacer(Cleaner):
         B = (cells[bB] % nx, cells[bB] // nx)
         X1 = _line_meet(A, kA, S, kq, +1)
         X2 = _line_meet(B, kB, S, kq, -1)
-        if X1 is None or X2 is None or not (0 <= X1[0] < nx and 0 <= X1[1] < ny and 0 <= X2[0] < nx and 0 <= X2[1] < ny):
+        exact_ok = (
+            X1 is not None and X2 is not None
+            and 0 <= X1[0] < nx and 0 <= X1[1] < ny
+            and 0 <= X2[0] < nx and 0 <= X2[1] < ny
+        )
+        if exact_ok:
+            along = (X2[0] - X1[0]) * DI[kq] + (X2[1] - X1[1]) * DJ[kq]
+            if along >= 1:
+                seg = []
+                for (p0, p1) in ((A, X1), (X1, X2), (X2, B)):
+                    ln = self.line(p0[0], p0[1], p1[0], p1[1])
+                    if ln is None:
+                        seg = None
+                        break
+                    seg += ln
+                if seg is not None:
+                    new = cells[:aA] + [cells[aA]] + seg + cells[bB + 1:]
+                    if self.contiguous(new) and (pin is None or li is None or not any((li, c) in pin for c in set(cells) - set(new))):
+                        return new
+        # Fallback for short/off-grid adjacent 45-degree chamfer neighbors (or pad-attach pinned ends):
+        # keep neighbors and any leading/trailing pinned pad cells intact and slide the free trunk interior
+        # sideways using clean 45-degree trapezoid ramps.
+        ad = abs(d)
+        a_free, b_free = aq, bq
+        if pin is not None and li is not None:
+            while a_free < b_free and (li, cells[a_free]) in pin:
+                a_free += 1
+            while b_free > a_free and (li, cells[b_free]) in pin:
+                b_free -= 1
+        if kq in (0, 1, 2, 3):
+            if b_free - a_free >= 2 * ad + 2:
+                new = _trapezoid_shift(self, cells, a_free + ad, b_free - ad, kq, d)
+                if new is not None:
+                    return new
+        else:
+            if b_free - a_free >= ad + 2:
+                new = _trapezoid_shift(self, cells, a_free, b_free, kq, d)
+                if new is not None:
+                    return new
+        if not exact_ok:
             self.why['bus shift: neighbour too short / off grid'] += 1
-            return None
-        # X2 must lie ahead of X1 along kq
-        along = (X2[0] - X1[0]) * DI[kq] + (X2[1] - X1[1]) * DJ[kq]
-        if along < 1:
+        else:
             self.why['bus shift: piece vanishes'] += 1
-            return None
-        seg = []
-        for (p0, p1) in ((A, X1), (X1, X2), (X2, B)):
-            ln = self.line(p0[0], p0[1], p1[0], p1[1])
-            if ln is None:
-                return None
-            seg += ln
-        new = cells[:aA] + [cells[aA]] + seg + cells[bB + 1:]
-        if not self.contiguous(new):
-            return None
-        return new
+        return None
 
     def members(self, nets, min_cells):
         """Bus candidates: [(layer li, dclass, [(net, path idx, run a, piece q, offset, s0, s1, state)])]."""
@@ -798,30 +864,51 @@ class BusSpacer(Cleaner):
 
 
 def _trapezoid_shift(C, cells, i0, i1, kq, d):
-    """Shift an orthogonal sub-span cells[i0..i1] (along kq in 0..3) sideways by d normal cells using 45-degree
-    ramps, keeping cells[0] and cells[-1] unchanged. Returns new cell list or None."""
-    if d == 0 or kq not in (0, 1, 2, 3):
+    """Shift a sub-span cells[i0..i1] along direction `kq` (orthogonal 0..3 or diagonal 4..7) sideways by `d`
+    lattice normal units using 45-degree ramps, keeping cells[0] and cells[-1] unchanged.
+    Returns new cell list or None."""
+    if d == 0:
         return None
     nx, ny = C.nx, C.ny
     ad = abs(d)
-    # Require enough room on both ends for the 45-degree ramp (length ad along kq)
-    r0 = i0 - ad
-    r1 = i1 + ad
-    if r0 < 0:
-        r0 = 0
-    if r1 >= len(cells):
-        r1 = len(cells) - 1
-    if r1 - r0 < 2 * ad + 1:
-        return None
-    nxv, nyv = BusSpacer.SHIFTV[kq]
-    tx, ty = DI[kq], DJ[kq]
-    ax, ay = cells[r0] % nx, cells[r0] // nx
-    bx, by = cells[r1] % nx, cells[r1] // nx
-    p1 = (ax + ad * tx + d * nxv, ay + ad * ty + d * nyv)
-    p2 = (bx - ad * tx + d * nxv, by - ad * ty + d * nyv)
-    if not (0 <= p1[0] < nx and 0 <= p1[1] < ny and 0 <= p2[0] < nx and 0 <= p2[1] < ny):
-        return None
-    if (p2[0] - p1[0]) * tx + (p2[1] - p1[1]) * ty < 1:
+    if kq in (0, 1, 2, 3):
+        # Require enough room on both ends for the 45-degree ramp (length ad along kq)
+        r0 = max(0, i0 - ad)
+        r1 = min(len(cells) - 1, i1 + ad)
+        if r1 - r0 < 2 * ad + 1:
+            return None
+        nxv, nyv = BusSpacer.SHIFTV[kq]
+        tx, ty = DI[kq], DJ[kq]
+        ax, ay = cells[r0] % nx, cells[r0] // nx
+        bx, by = cells[r1] % nx, cells[r1] // nx
+        p1 = (ax + ad * tx + d * nxv, ay + ad * ty + d * nyv)
+        p2 = (bx - ad * tx + d * nxv, by - ad * ty + d * nyv)
+        if not (0 <= p1[0] < nx and 0 <= p1[1] < ny and 0 <= p2[0] < nx and 0 <= p2[1] < ny):
+            return None
+        if (p2[0] - p1[0]) * tx + (p2[1] - p1[1]) * ty < 1:
+            return None
+    elif kq in (4, 5, 6, 7):
+        # Diagonal trunk shifted by `d` lattice units along NORMAL[kq] using two 45-degree-turn orthogonal ramps
+        r0 = max(0, i0)
+        r1 = min(len(cells) - 1, i1)
+        if r1 - r0 < ad + 1:
+            return None
+        nxv, nyv = BusSpacer.NORMAL[kq]
+        ux = (DI[kq], 0)
+        uy = (0, DJ[kq])
+        sx = ux[0] * nxv
+        ramp_in, ramp_out = (ux, uy) if (sx * d > 0) else (uy, ux)
+        ax, ay = cells[r0] % nx, cells[r0] // nx
+        bx, by = cells[r1] % nx, cells[r1] // nx
+        p1 = (ax + ad * ramp_in[0], ay + ad * ramp_in[1])
+        p2 = (bx - ad * ramp_out[0], by - ad * ramp_out[1])
+        if not (0 <= p1[0] < nx and 0 <= p1[1] < ny and 0 <= p2[0] < nx and 0 <= p2[1] < ny):
+            return None
+        if (p2[0] - p1[0]) * DI[kq] <= 0 or (p2[1] - p1[1]) * DJ[kq] <= 0:
+            return None
+        if abs(p2[0] - p1[0]) != abs(p2[1] - p1[1]):
+            return None
+    else:
         return None
     seg = []
     for (u, v) in (((ax, ay), p1), (p1, p2), (p2, (bx, by))):
@@ -1165,7 +1252,7 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
             kq, aq, bq = P_i[q]
             shiftable = True
             if q == 0 or q + 1 == len(P_i):
-                if kq not in (0, 1, 2, 3) or (bq - aq) < min_trunk_c + 4:
+                if (bq - aq) < min_trunk_c + 4:
                     shiftable = False
             else:
                 kA = P_i[q - 1][0]
@@ -1175,13 +1262,11 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
             pin_i = C.pinned(net, old[net]) if shiftable else None
             if shiftable:
                 lo_chk, hi_chk = aq + 1, bq
-                if q == 0:
-                    while lo_chk < hi_chk and (li, cells_i[lo_chk]) in pin_i:
-                        lo_chk += 1
-                if q + 1 == len(P_i):
-                    while hi_chk > lo_chk and (li, cells_i[hi_chk - 1]) in pin_i:
-                        hi_chk -= 1
-                if any((li, cells_i[t]) in pin_i for t in range(lo_chk, hi_chk)):
+                while lo_chk < hi_chk and (li, cells_i[lo_chk]) in pin_i:
+                    lo_chk += 1
+                while hi_chk > lo_chk and (li, cells_i[hi_chk - 1]) in pin_i:
+                    hi_chk -= 1
+                if hi_chk - lo_chk < 4 or any((li, cells_i[t]) in pin_i for t in range(lo_chk, hi_chk)):
                     shiftable = False
             if shiftable:
                 any_shiftable = True
@@ -1446,7 +1531,8 @@ def _min_vias_needed(router, net):
     return 0 if common else 1
 
 
-def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_detour=10.0, max_searches=60, max_islands=4):
+def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_detour=10.0,
+                max_searches=60, max_islands=4, max_stale_nets=6, max_pair_misses=6):
     """Deterministic post-polish multi-net via-elimination pass.
 
     For each non-plane, non-frozen signal net (<= `max_islands` islands) with excess vias:
@@ -1454,8 +1540,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
       2. If excess vias remain, try pairwise cooperative layer-swap / re-routing with overlapping neighbor nets
          (unstamping both nets and routing the via-bearing net first, then its neighbor).
     Accepts only strictly lower total via count with 0 conflicts, complete connectivity, intact pours, and bounded
-    wirelength growth (preventing board-wrapping detours). Uses a deterministic search budget (`max_searches`,
-    counting actual A* searches) so runtime stays bounded without breaking byte-identical determinism.
+    wirelength growth (preventing board-wrapping detours). Uses deterministic search and yield budgets
+    (`max_searches`, `max_stale_nets`, `max_pair_misses`) so runtime stays bounded without breaking determinism.
     Returns (vias_removed, pairs_improved).
     """
     from .core import CpuCore
@@ -1482,6 +1568,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
 
     vias_removed = 0
     pairs_improved = 0
+    stale_nets = 0
+    pair_misses = 0
     s0 = router.stats.get('searches', 0)
 
     def _used():
@@ -1499,9 +1587,12 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
         for _, a in cands:
             if getattr(router, 'stopped', False) or _used() >= max_searches:
                 break
+            if max_stale_nets > 0 and stale_nets >= max_stale_nets:
+                break
             va, la = _net_vias_and_len(router, a)
             if va <= _min_vias_needed(router, a):
                 continue
+            net_improved = False
             # Step 1: Single-net high-via-cost squeeze
             old_ra, old_ua = list(router.routes[a]), router.unrouted.get(a)
             cells_a = [r % router.N for r in old_ra if len(r)]
@@ -1514,6 +1605,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
                     and dv1 > 0 and (la1 - la) <= detour_cap):
                 vias_removed += (va - va1)
                 va, la = va1, la1
+                net_improved = True
+                stale_nets = 0
                 if va <= _min_vias_needed(router, a):
                     continue
             else:
@@ -1523,10 +1616,15 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
                 router.stamp(a, +1)
 
             # Step 2: Pairwise cooperative re-route with overlapping neighbor nets
-            if getattr(router, 'stopped', False) or _used() + 2 > max_searches:
+            if (getattr(router, 'stopped', False) or _used() + 2 > max_searches
+                    or (max_pair_misses > 0 and pair_misses >= max_pair_misses)):
+                if not net_improved:
+                    stale_nets += 1
                 continue
             ba = router._stamp_bbox.get(a)
             if ba is None:
+                if not net_improved:
+                    stale_nets += 1
                 continue
             partners = []
             for b in elig:
@@ -1544,7 +1642,8 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
             partners.sort(key=lambda x: (-x[0], x[1]))
 
             for _, b in partners[:max_partners]:
-                if getattr(router, 'stopped', False) or _used() + 2 > max_searches:
+                if (getattr(router, 'stopped', False) or _used() + 2 > max_searches
+                        or (max_pair_misses > 0 and pair_misses >= max_pair_misses)):
                     break
                 va, la = _net_vias_and_len(router, a)
                 if va <= _min_vias_needed(router, a):
@@ -1573,6 +1672,7 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
                     router._set_unrouted(b, old_ub or [])
                     router.stamp(a, +1)
                     router.stamp(b, +1)
+                    pair_misses += 1
                     continue
                 router.route_batch([b], 0.0)
 
@@ -1592,6 +1692,9 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
                 if ok:
                     vias_removed += dv
                     pairs_improved += 1
+                    net_improved = True
+                    stale_nets = 0
+                    pair_misses = 0
                 else:
                     router.stamp(a, -1)
                     router.stamp(b, -1)
@@ -1601,6 +1704,9 @@ def reduce_vias(router, nets, max_detour_per_via=3.5, max_partners=3, max_total_
                     router._set_unrouted(b, old_ub or [])
                     router.stamp(a, +1)
                     router.stamp(b, +1)
+                    pair_misses += 1
+            if not net_improved:
+                stale_nets += 1
     finally:
         router.p.polish_via_cost = old_vc
         router.p.polish_margin = old_margin

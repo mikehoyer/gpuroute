@@ -80,10 +80,12 @@ def _base_4l_problem(w=36.0, h=24.0, nets=None, pads=None, zones=None, keepouts=
 
 # ====================================================================== 1. Diff-pair symmetry & series-chain skew
 def test_fallback_diffpair_layer_symmetry_and_series_chain_skew():
-    # Part A: 3-pad fallback diff pair (USB + ESD diode) stays on same layer & via count as its mate
+    # Part A: fallback diff pair (unpaired test-point pad triggers single-ended fallback) stays on same
+    # layer & via count as its mate
     pads_a = [
         _rect_pad('J1', 1, 1, 4.0, 10.0, 0.7, 0.7),
         _rect_pad('D1', 1, 1, 14.0, 10.0, 0.6, 0.6),
+        _rect_pad('TP1', 1, 1, 14.0, 9.1, 0.5, 0.5),
         _rect_pad('U1', 1, 1, 28.0, 10.0, 0.7, 0.7),
         _rect_pad('J1', 2, 2, 4.0, 11.4, 0.7, 0.7),
         _rect_pad('D1', 2, 2, 14.0, 11.4, 0.6, 0.6),
@@ -266,13 +268,21 @@ def test_plateau_ripup_hotspot_blockers_and_keepout_warning():
     print(f'PASS hotspot blocker metadata (pads={h_fcu["blocking_pads"][:3]}, keepouts={h_via["blocking_keepouts"]}, nets={h_fcu["blocking_nets"]})')
 
     # Export warning for single-layer keepout overlapping opposite-side SMD pads under through-via-only rules
+    # (U1.1 boxed in on all 4 cardinal sides on F.Cu so it has no planar escape outside ISO_BOT)
+    prob_box = copy.deepcopy(prob)
+    prob_box['pads'].extend([
+        _rect_pad('U1', 3, 3, 9.0, 10.0, 0.8, 0.8),
+        _rect_pad('U1', 4, 3, 11.0, 10.0, 0.8, 0.8),
+        _rect_pad('U1', 5, 3, 10.0, 9.0, 0.8, 0.8),
+        _rect_pad('U1', 6, 3, 10.0, 11.0, 0.8, 0.8),
+    ])
     warns = []
-    kexp._warn_keepout_opposite_smd(prob, warn_fn=warns.append)
+    kexp._warn_keepout_opposite_smd(prob_box, warn_fn=warns.append)
     assert len(warns) == 1, warns
     assert 'ISO_BOT' in warns[0] and 'B.Cu' in warns[0] and 'F.Cu' in warns[0] and 'U1' in warns[0], warns[0]
-    assert prob.get('export_warnings') == warns
+    assert prob_box.get('export_warnings') == warns
     # When blind/microvias exist, through-via-only warning should not fire
-    prob_hdi = copy.deepcopy(prob)
+    prob_hdi = copy.deepcopy(prob_box)
     prob_hdi.pop('export_warnings', None)
     prob_hdi['via_types'] = [
         dict(name='through', kind='through', span=['F.Cu', 'B.Cu'], cost=1.0, allow_in_pad=False),

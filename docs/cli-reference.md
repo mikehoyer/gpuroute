@@ -248,7 +248,8 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | Parameter | Default | Description |
 |---|---|---|
 | `polish` | `0` | Enable direction-aware post-route polish (`1` = on) |
-| `polish_passes` | `2` | Number of polish passes over all nets |
+| `polish_passes` | `2` | Maximum number of polish passes over all nets |
+| `polish_min_gain` | `0.015` | Early-stop remaining polish passes when relative cost drop falls below this fraction (`0` = always run all `polish_passes`) |
 | `polish_gpu` | `1` | Run polish search on GPU when using CUDA/HIP (`0` = CPU reference) |
 | `b45` | `0.8` | Penalty for a 45&deg; bend (mm equivalent) |
 | `b90` | `2.0` | Penalty for a 90&deg; bend (larger than `2 * b45` encourages chamfered corners) |

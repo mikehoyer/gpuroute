@@ -767,13 +767,69 @@ def _point_in_regs(x, y, regs):
     return False
 
 
+def _pad_bbox_half(pad, lay):
+    sh = pad.get('shape') or (pad.get('shapes') or {}).get(lay)
+    if sh and sh.get('pts'):
+        xs_p = [pt[0] for pt in sh['pts']]
+        ys_p = [pt[1] for pt in sh['pts']]
+        r_p = float(sh.get('r', 0.0))
+        return max(0.15, 0.5 * (max(xs_p) - min(xs_p)) + r_p), max(0.15, 0.5 * (max(ys_p) - min(ys_p)) + r_p)
+    return 0.25, 0.25
+
+
+def _has_planar_escape(pad, pad_layer, ko_regs, board_outline, all_pads, own_trk_kos, margin_mm, max_reach):
+    """True if `pad` has an unobstructed cardinal planar escape ray on `pad_layer` exiting `ko_regs`."""
+    px, py = float(pad['pos'][0]), float(pad['pos'][1])
+    hw, hh = _pad_bbox_half(pad, pad_layer)
+    net_id = pad.get('net', 0)
+    # Pre-filter nearby different-net pads on the same copper layer
+    obs_boxes = []
+    for op in all_pads:
+        if op is pad or op.get('net', 0) == net_id:
+            continue
+        if pad_layer not in (op.get('layers') or ()):
+            continue
+        ox, oy = float(op['pos'][0]), float(op['pos'][1])
+        if abs(ox - px) > max_reach + 2.0 or abs(oy - py) > max_reach + 2.0:
+            continue
+        ohw, ohh = _pad_bbox_half(op, pad_layer)
+        obs_boxes.append((ox - ohw - margin_mm, oy - ohh - margin_mm, ox + ohw + margin_mm, oy + ohh + margin_mm))
+
+    step = 0.20
+    for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+        r_start = (hw if dx != 0.0 else hh) + 0.08
+        dist = r_start
+        blocked = False
+        escaped = False
+        while dist <= max_reach:
+            x = px + dx * dist
+            y = py + dy * dist
+            if board_outline and not _point_in_regs(x, y, board_outline):
+                blocked = True
+                break
+            if any(_point_in_regs(x, y, kr) for kr in own_trk_kos):
+                blocked = True
+                break
+            if any(x0 <= x <= x1 and y0 <= y <= y1 for (x0, y0, x1, y1) in obs_boxes):
+                blocked = True
+                break
+            if not _point_in_regs(x, y, ko_regs):
+                escaped = True
+                break
+            dist += step
+        if escaped and not blocked:
+            return True
+    return False
+
+
 def _warn_keepout_opposite_smd(prob, warn_fn=None):
     """Warn if a single/partial-layer via keepout blocks opposite-side SMD pads under through-via-only rules.
 
     When `allow_in_pad=True` (POFV), any opposite-side `no_vias` keepout covering the pad center blocks POFV.
     When `allow_in_pad=False`, through-vias are already forbidden inside SMD pads, so only warn when a
-    `no_vias` keepout covers the pad's entire surrounding dog-bone escape ring (avoiding false alarms on
-    fiducial keepouts or small single-pad overlaps).
+    `no_vias` keepout covers the pad's entire surrounding dog-bone escape ring AND the pad has no open
+    planar escape on its own copper layer (avoiding false alarms on fiducial keepouts and galvanic isolation
+    transformers straddling an inner/bottom moat).
     """
     layers = prob.get('layers') or ()
     if len(layers) < 2:
@@ -783,13 +839,26 @@ def _warn_keepout_opposite_smd(prob, warn_fn=None):
         return []
     allow_vip = any(vt.get('kind') == 'through' and vt.get('allow_in_pad') for vt in vtypes)
     all_cu = {l['name'] for l in layers}
-    smd_pads = [p for p in (prob.get('pads') or ()) if p.get('kind') in ('smd', 'conn') and p.get('net', 0) > 0]
+    all_pads = prob.get('pads') or ()
+    smd_pads = [p for p in all_pads if p.get('kind') in ('smd', 'conn') and p.get('net', 0) > 0]
     if not smd_pads:
         return []
-    vpg = float(prob.get('rules', {}).get('via_pad_gap', 0.25) or 0.0)
+    rules = prob.get('rules') or {}
+    vpg = float(rules.get('via_pad_gap', 0.25) or 0.0)
+    min_tw = float(rules.get('min_track_width', 0.12) or 0.12)
+    min_cl = float(rules.get('min_clearance', 0.12) or 0.12)
+    escape_margin = 0.5 * min_tw + min_cl
     def_vd = float((prob.get('netclasses') or {}).get('Default', {}).get('via_diameter', 0.5) or 0.5)
+    board_outline = prob.get('outline') or ()
+    keepouts = prob.get('keepouts') or ()
+    # Group no_tracks keepout polygons by copper layer for own-layer planar escape checks
+    trk_kos_by_layer = {}
+    for ko_t in keepouts:
+        if ko_t.get('no_tracks') and ko_t.get('outline'):
+            for lnm in (ko_t.get('layers') or ()):
+                trk_kos_by_layer.setdefault(lnm, []).append(ko_t['outline'])
     warnings = []
-    for ki, ko in enumerate(prob.get('keepouts') or ()):
+    for ki, ko in enumerate(keepouts):
         if not ko.get('no_vias'):
             continue
         klays = set(ko.get('layers') or ())
@@ -798,6 +867,9 @@ def _warn_keepout_opposite_smd(prob, warn_fn=None):
         regs = ko.get('outline') or ()
         if not regs:
             continue
+        ko_xs = [pt[0] for reg in regs for pt in (reg.get('outer') or ())]
+        ko_ys = [pt[1] for reg in regs for pt in (reg.get('outer') or ())]
+        ko_span = (max(max(ko_xs) - min(ko_xs), max(ko_ys) - min(ko_ys)) + 1.0) if (ko_xs and ko_ys) else 20.0
         hit_refs = {}
         hit_layers = set()
         for pad in smd_pads:
@@ -808,18 +880,16 @@ def _warn_keepout_opposite_smd(prob, warn_fn=None):
             if not _point_in_regs(px, py, regs):
                 continue
             if not allow_vip:
-                # Estimate dog-bone escape radius; only warn if the keepout blocks all 4 cardinal escape directions
-                sh = pad.get('shape') or (pad.get('shapes') or {}).get(next(iter(plays)))
-                hw = hh = 0.25
-                if sh and sh.get('pts'):
-                    xs_p = [pt[0] for pt in sh['pts']]
-                    ys_p = [pt[1] for pt in sh['pts']]
-                    r_p = float(sh.get('r', 0.0))
-                    hw = max(0.2, 0.5 * (max(xs_p) - min(xs_p)) + r_p)
-                    hh = max(0.2, 0.5 * (max(ys_p) - min(ys_p)) + r_p)
+                pad_lay = next(iter(plays))
+                hw, hh = _pad_bbox_half(pad, pad_lay)
                 r_esc = max(hw, hh) + vpg + 0.5 * def_vd
                 if not all(_point_in_regs(px + dx, py + dy, regs)
                            for dx, dy in ((r_esc, 0.0), (-r_esc, 0.0), (0.0, r_esc), (0.0, -r_esc))):
+                    continue
+                # If the pad's own copper layer has an unobstructed planar escape outside the keepout
+                # (e.g., an isolation transformer straddling a bottom moat), no through-via under it is needed.
+                if _has_planar_escape(pad, pad_lay, regs, board_outline, all_pads,
+                                      trk_kos_by_layer.get(pad_lay, ()), escape_margin, max(ko_span, 12.0)):
                     continue
             ref = pad.get('ref', '?')
             hit_refs[ref] = hit_refs.get(ref, 0) + 1
@@ -828,7 +898,7 @@ def _warn_keepout_opposite_smd(prob, warn_fn=None):
             kname = ko.get('name') or f'keepout#{ki}'
             total_pads = sum(hit_refs.values())
             refs_s = ', '.join(sorted(hit_refs)[:8]) + (f' +{len(hit_refs) - 8}' if len(hit_refs) > 8 else '')
-            scope = 'POFV through-via-in-pad' if allow_vip else 'entire dog-bone escape ring under through-via-only rules'
+            scope = 'POFV through-via-in-pad' if allow_vip else 'entire dog-bone escape ring with no planar escape'
             msg = (f"keepout '{kname}' ({','.join(sorted(klays))}) blocks {total_pads} opposite-side SMD pad(s) "
                    f"on {','.join(sorted(hit_layers))} ({refs_s}) ({scope}) — consider blind/microvias or adjusting the keepout")
             warnings.append(msg)

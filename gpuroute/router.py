@@ -77,6 +77,7 @@ class Params:
     # bend costs, orthogonal pad / via exits, no acute turns, T-junctions only perpendicular off straight track runs
     polish = 0
     polish_passes = 2
+    polish_min_gain = 0.015  # stop remaining polish passes early when relative cost drop < this (0 = off)
     b45 = 0.8            # mm-equivalent cost of a 45-degree turn
     b90 = 2.0            # ... of a 90-degree turn (two 45s with a short diagonal are cheaper: chamfered corners)
     bexit = 0.3          # diagonal first step out of a pad / via, or diagonal entry into a target (< b45 avoids stub bends)
@@ -2051,6 +2052,7 @@ class Router:
             self.pour_ok()                      # resumed run: guard baseline here
         if not bad and p.polish and not self.stopped:
             t0 = time.perf_counter()
+            passes_run = 0
             for ps_ in range(p.polish_passes):
                 if stop_check is not None and stop_check():
                     self.stopped = True
@@ -2061,9 +2063,16 @@ class Router:
                 if progress_cb is not None:
                     progress_cb(dict(stage='polish', pass_num=ps_ + 1, polish_passes=p.polish_passes, total_nets=len(nets)))
                 n0, n1, nb = self.polish(nets)
+                passes_run += 1
+                rel_gain = (n0 - n1) / n0 if n0 > 1e-9 else 0.0
                 self.log(f'polish pass {ps_ + 1}: {nb} of {len(nets)} nets re-routed cleaner, cost {n0:.0f} -> {n1:.0f}')
                 if nb == 0:
                     break
+                if p.polish_min_gain > 0.0 and ps_ + 1 < p.polish_passes and rel_gain < p.polish_min_gain:
+                    self.log(f'polish early-stop after pass {ps_ + 1}: relative cost drop '
+                             f'{rel_gain * 100:.2f}% < {p.polish_min_gain * 100:.1f}%')
+                    break
+            self.stats['polish_passes_run'] = passes_run
             if p.neg_polish:
                 from .repath import negotiated_polish
                 st = negotiated_polish(self, nets, iters=p.neg_polish_iters)
