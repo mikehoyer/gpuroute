@@ -3,6 +3,17 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.7] - 2026-12-26
+
+### Added
+- **Pre-route baseline pad-to-pad short detector (`gpuroute/problem.py`, `gpuroute/router.py`, `gpuroute/route.py`)**: Runs a sub-millisecond per-layer sweep-and-prune + exact primitive overlap check (`Problem.baseline_pad_shorts()`) before routing begins, logging overlapping different-net fixed pads, recording `baseline_shorts` in `solution.json`, and adding `--fail-on-baseline-shorts` (exits immediately with status `2` before iter 1).
+- **Coupled diff-pair uncoupled breakout stubs (`gpuroute/diffpair.py`)**: Scans past pocketed launch points and routes short legal uncoupled single-ended breakout stubs around neighboring pads to laterally offset open coupled launch points so tight/asymmetric QFN, passive, and SOT-23 pad exits stay coupled instead of falling back to single-ended.
+
+### Improved
+- **Earlier 4–12 net plateau rip-up (`gpuroute/router.py`)**: Raises `Params.ripup_max_nets` to `12`, prevents `rip_flat` from resetting when conflicting net count fluctuates above `ripup_max_nets`, requires a meaningful drop (`>= max(4, 5%)`) to reset plateau counters, and rips up the top `ripup_max_nets` worst conflicting nets + blockers after `ripup_plateau=8` flat iterations at `pres_max`.
+- **Polish stub pre-filtering (`gpuroute/optimize.py`)**: Pre-checks pinned spans before `meet`/`legal` in `Cleaner.fix_jog()`, hoists per-member `C.runs()`/`pieces()`/`C.pinned()` out of the anchor loop in `space_buses()`, pre-filters unshiftable diagonal/short/collinear/pinned stubs, and skips rollback re-stamping when zero moves occur.
+- **Gated opposite-side keepout export warnings (`gpuroute/kicad/export.py`)**: Restricts through-via-only opposite-side SMD warnings to `no_vias` keepouts and, when `allow_in_pad=False`, only warns when the keepout blocks all four cardinal escape-ring directions around the pad (eliminating false alarms on fiducial and small single-pad keepouts).
+
 ## [0.4.6] - 2026-12-25
 
 ### Added
