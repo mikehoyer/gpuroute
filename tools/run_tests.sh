@@ -42,6 +42,7 @@ run placer_arrays_and_octi python3 tests/test_placer_arrays_and_octi.py
 run kicad_parsers python3 tests/test_kicad_parsers.py
 run kicad10_compat python3 tests/test_kicad10_compat.py
 run feedback_v046 python3 tests/test_feedback_v046.py
+run feedback_v047 python3 tests/test_feedback_v047.py
 run pcb_regressions python3 tests/test_pcb_regressions.py
 run hdi_multilayer python3 tests/test_hdi_multilayer.py
 run diffpair_tuning python3 tests/test_diffpair_tuning.py

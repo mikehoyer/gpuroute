@@ -190,6 +190,74 @@ class Problem:
                             phys_mask=pm, l_lo=lo, l_hi=hi, is_microvia=is_uv))
         return out
 
+    def baseline_pad_shorts(self):
+        """Fast pre-route check detecting physically overlapping different-net fixed pads (baseline shorts).
+
+        Uses per-layer X-sorted bbox sweep-and-prune followed by exact primitive distance (`poly_poly_dist`),
+        returning a deterministic list of dicts: `{pad_a, net_a, pad_b, net_b, layers, pos, overlap_mm}`.
+        """
+        from . import geom
+        from .model import poly_poly_dist
+
+        by_layer = {}
+        for idx, p in enumerate(self.d.get('pads') or ()):
+            nid = int(p.get('net', 0) or 0)
+            if nid <= 0:
+                continue
+            for L in (p.get('layers') or ()):
+                sh = p.get('shape') or (p.get('shapes') or {}).get(L)
+                if not sh or not sh.get('pts'):
+                    continue
+                pts = sh['pts']
+                r = float(sh.get('r', 0.0))
+                x0, y0, x1, y1 = geom.bbox(pts, r)
+                by_layer.setdefault(L, []).append((x0, y0, x1, y1, idx, nid, pts, r, p))
+
+        found = {}
+        for L in sorted(by_layer):
+            items = by_layer[L]
+            items.sort(key=lambda t: (t[0], t[1], t[4]))
+            n = len(items)
+            for i in range(n):
+                ax0, ay0, ax1, ay1, ia, na, pts_a, ra, pa = items[i]
+                for j in range(i + 1, n):
+                    bx0, by0, bx1, by1, ib, nb, pts_b, rb, pb = items[j]
+                    if bx0 > ax1 + 1e-4:
+                        break
+                    if na == nb:
+                        continue
+                    if by1 < ay0 - 1e-4 or by0 > ay1 + 1e-4:
+                        continue
+                    d = float(poly_poly_dist(pts_a, ra, pts_b, rb))
+                    if d <= 1e-6:
+                        ov = (-d) if d < 0.0 else max(0.0, min(min(ax1, bx1) - max(ax0, bx0), min(ay1, by1) - max(ay0, by0)))
+                        if ov <= 1e-4:
+                            continue
+                        la = f"{pa.get('ref', '?')}.{pa.get('num', '?')}"
+                        lb = f"{pb.get('ref', '?')}.{pb.get('num', '?')}"
+                        nma = self.nets[na]['name'] if na in self.nets else str(na)
+                        nmb = self.nets[nb]['name'] if nb in self.nets else str(nb)
+                        if (la, nma) <= (lb, nmb):
+                            key = (la, nma, lb, nmb)
+                        else:
+                            key = (lb, nmb, la, nma)
+                            pa, pb = pb, pa
+                        mx = 0.5 * (float(pa['pos'][0]) + float(pb['pos'][0]))
+                        my = 0.5 * (float(pa['pos'][1]) + float(pb['pos'][1]))
+                        rec = found.get(key)
+                        ov = round(ov, 4)
+                        if rec is None:
+                            found[key] = dict(
+                                pad_a=key[0], net_a=key[1], pad_b=key[2], net_b=key[3],
+                                layers=[L], pos=[round(mx, 3), round(my, 3)], overlap_mm=ov,
+                            )
+                        else:
+                            if L not in rec['layers']:
+                                rec['layers'].append(L)
+                            if ov > rec['overlap_mm']:
+                                rec['overlap_mm'] = ov
+        return [found[k] for k in sorted(found)]
+
 
 def load_solution(path):
     with open(path) as f:

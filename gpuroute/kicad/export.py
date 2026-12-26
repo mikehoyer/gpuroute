@@ -752,21 +752,45 @@ def _apply_via_and_pofv_rules(prob, allow_in_pad=None, via_pad_gap=None, via_dia
                     vt['drill'] = round(float(vh), 6)
 
 
+def _point_in_regs(x, y, regs):
+    for reg in regs:
+        outer = reg.get('outer') or ()
+        if len(outer) < 3:
+            continue
+        xs = [pt[0] for pt in outer]
+        ys = [pt[1] for pt in outer]
+        if x < min(xs) - 1e-6 or x > max(xs) + 1e-6 or y < min(ys) - 1e-6 or y > max(ys) + 1e-6:
+            continue
+        if _point_in_poly(x, y, outer):
+            if not any(len(h) >= 3 and _point_in_poly(x, y, h) for h in (reg.get('holes') or ())):
+                return True
+    return False
+
+
 def _warn_keepout_opposite_smd(prob, warn_fn=None):
-    """Warn if a single/partial-layer keepout overlaps opposite-side SMD pads under through-via-only rules."""
+    """Warn if a single/partial-layer via keepout blocks opposite-side SMD pads under through-via-only rules.
+
+    When `allow_in_pad=True` (POFV), any opposite-side `no_vias` keepout covering the pad center blocks POFV.
+    When `allow_in_pad=False`, through-vias are already forbidden inside SMD pads, so only warn when a
+    `no_vias` keepout covers the pad's entire surrounding dog-bone escape ring (avoiding false alarms on
+    fiducial keepouts or small single-pad overlaps).
+    """
     layers = prob.get('layers') or ()
     if len(layers) < 2:
         return []
     vtypes = prob.get('via_types') or ()
     if any(vt.get('kind') in ('microvia', 'blind', 'buried') for vt in vtypes):
         return []
+    allow_vip = any(vt.get('kind') == 'through' and vt.get('allow_in_pad') for vt in vtypes)
     all_cu = {l['name'] for l in layers}
     smd_pads = [p for p in (prob.get('pads') or ()) if p.get('kind') in ('smd', 'conn') and p.get('net', 0) > 0]
     if not smd_pads:
         return []
+    vpg = float(prob.get('rules', {}).get('via_pad_gap', 0.25) or 0.0)
+    def_vd = float((prob.get('netclasses') or {}).get('Default', {}).get('via_diameter', 0.5) or 0.5)
     warnings = []
     for ki, ko in enumerate(prob.get('keepouts') or ()):
-        if not (ko.get('no_vias') or ko.get('no_tracks')):
+        if not ko.get('no_vias'):
             continue
         klays = set(ko.get('layers') or ())
         if not klays or len(klays) >= len(all_cu):
@@ -781,31 +805,32 @@ def _warn_keepout_opposite_smd(prob, warn_fn=None):
             if not plays or (plays & klays):
                 continue
             px, py = float(pad['pos'][0]), float(pad['pos'][1])
-            inside = False
-            for reg in regs:
-                outer = reg.get('outer') or ()
-                if len(outer) < 3:
+            if not _point_in_regs(px, py, regs):
+                continue
+            if not allow_vip:
+                # Estimate dog-bone escape radius; only warn if the keepout blocks all 4 cardinal escape directions
+                sh = pad.get('shape') or (pad.get('shapes') or {}).get(next(iter(plays)))
+                hw = hh = 0.25
+                if sh and sh.get('pts'):
+                    xs_p = [pt[0] for pt in sh['pts']]
+                    ys_p = [pt[1] for pt in sh['pts']]
+                    r_p = float(sh.get('r', 0.0))
+                    hw = max(0.2, 0.5 * (max(xs_p) - min(xs_p)) + r_p)
+                    hh = max(0.2, 0.5 * (max(ys_p) - min(ys_p)) + r_p)
+                r_esc = max(hw, hh) + vpg + 0.5 * def_vd
+                if not all(_point_in_regs(px + dx, py + dy, regs)
+                           for dx, dy in ((r_esc, 0.0), (-r_esc, 0.0), (0.0, r_esc), (0.0, -r_esc))):
                     continue
-                xs = [pt[0] for pt in outer]
-                ys = [pt[1] for pt in outer]
-                if px < min(xs) - 0.15 or px > max(xs) + 0.15 or py < min(ys) - 0.15 or py > max(ys) + 0.15:
-                    continue
-                if _point_in_poly(px, py, outer):
-                    in_hole = any(len(h) >= 3 and _point_in_poly(px, py, h) for h in (reg.get('holes') or ()))
-                    if not in_hole:
-                        inside = True
-                        break
-            if inside:
-                ref = pad.get('ref', '?')
-                hit_refs[ref] = hit_refs.get(ref, 0) + 1
-                hit_layers |= plays
+            ref = pad.get('ref', '?')
+            hit_refs[ref] = hit_refs.get(ref, 0) + 1
+            hit_layers |= plays
         if hit_refs:
             kname = ko.get('name') or f'keepout#{ki}'
             total_pads = sum(hit_refs.values())
             refs_s = ', '.join(sorted(hit_refs)[:8]) + (f' +{len(hit_refs) - 8}' if len(hit_refs) > 8 else '')
-            msg = (f"keepout '{kname}' ({','.join(sorted(klays))}) overlaps {total_pads} opposite-side SMD pad(s) "
-                   f"on {','.join(sorted(hit_layers))} ({refs_s}) under through-via-only rules; through-vias cannot "
-                   f"drop beneath these pads — consider blind/microvias or adjusting the keepout")
+            scope = 'POFV through-via-in-pad' if allow_vip else 'entire dog-bone escape ring under through-via-only rules'
+            msg = (f"keepout '{kname}' ({','.join(sorted(klays))}) blocks {total_pads} opposite-side SMD pad(s) "
+                   f"on {','.join(sorted(hit_layers))} ({refs_s}) ({scope}) — consider blind/microvias or adjusting the keepout")
             warnings.append(msg)
             if warn_fn is not None:
                 warn_fn(msg)

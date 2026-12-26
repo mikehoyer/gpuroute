@@ -364,12 +364,13 @@ def _choose_launch_candidates(router, ep, other_mid, p_net, n_net, w, gap, own_t
     dists = sorted(set([
         round(max(0.55, 0.75 * pad_sep), 2),
         round(max(0.85, 1.15 * pad_sep), 2),
-        1.1, 1.4, 1.75, 2.15, 2.6, 3.1, 3.6,
+        1.1, 1.4, 1.75, 2.15, 2.6, 3.1, 3.6, 4.2, 4.8,
     ]))
     dists = [d for d in dists if d <= max_dist] or [round(max(0.55, 0.75 * pad_sep), 2)]
 
     results = []
     for dx, dy in cands:
+        found_first = False
         for dist in dists:
             ex = G.x0 + round((mx + dx * dist - G.x0) / G.g) * G.g
             ey = G.y0 + round((my + dy * dist - G.y0) / G.g) * G.g
@@ -403,11 +404,158 @@ def _choose_launch_candidates(router, ep, other_mid, p_net, n_net, w, gap, own_t
                     ahead_free = (0 <= ai < G.nx and 0 <= aj < G.ny and int(own_trk_pair_li[aj, ai]) == -1)
                 back_pen = -3.0 if align < -0.2 else 0.0
                 ang_pen = -2.0 if stub_ang > 50.0 else 0.0
-                score = align * 2.5 + perp_align * 1.0 - dist * 0.45 + (1.2 if ahead_free else 0.0) + back_pen + ang_pen
+                score = align * 2.5 + perp_align * 1.0 - dist * 0.45 + (1.5 if ahead_free else 0.0) + back_pen + ang_pen
                 results.append((score, (ex, ey), (dx, dy), sgn, st_p, st_n))
-                break
+                if ahead_free or found_first:
+                    break
+                found_first = True
     results.sort(key=lambda x: (-round(x[0], 6), x[1], x[2]))
     return [(r[1], r[2], r[3], r[4], r[5]) for r in results]
+
+
+def _local_single_stub(router, net, other_net, li, start_xy, end_xy, extra_block=None, box_pad_mm=3.0):
+    """Fast local 8-neighbor single-layer A* routing an uncoupled breakout stub around nearby pads/obstacles."""
+    import heapq
+    M, G = router.m, router.m.grid
+    rc = M.net_rcs[net][0]
+    own = M.own_trk[rc, li]
+    cnt = router.cnt_trk[rc, li]
+    i0, j0 = G.ij(*start_xy)
+    i1, j1 = G.ij(*end_xy)
+    if not (0 <= i0 < G.nx and 0 <= j0 < G.ny and 0 <= i1 < G.nx and 0 <= j1 < G.ny):
+        return None
+    pad = int(math.ceil(box_pad_mm / G.g))
+    xmin, xmax = max(0, min(i0, i1) - pad), min(G.nx - 1, max(i0, i1) + pad)
+    ymin, ymax = max(0, min(j0, j1) - pad), min(G.ny - 1, max(j0, j1) + pad)
+    if (xmax - xmin + 1) * (ymax - ymin + 1) > 45000:
+        return None
+    steps = ((1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0),
+             (1, 1, 1.41421356), (1, -1, 1.41421356), (-1, 1, 1.41421356), (-1, -1, 1.41421356))
+    start = (i0, j0)
+    goal = (i1, j1)
+    if start == goal:
+        return [start_xy, end_xy]
+    g_cost = {start: 0.0}
+    parent = {}
+    pq = [(math.hypot(i1 - i0, j1 - j0), 0.0, i0, j0)]
+    exp = 0
+    while pq and exp < 12000:
+        _, gc, ci, cj = heapq.heappop(pq)
+        if gc > g_cost.get((ci, cj), 1e18) + 1e-9:
+            continue
+        if (ci, cj) == goal:
+            # Reconstruct and simplify to grid vertices + exact start/end coordinates
+            chain = [(ci, cj)]
+            cur = (ci, cj)
+            while cur in parent:
+                cur = parent[cur]
+                chain.append(cur)
+            chain.reverse()
+            pts = [start_xy] + [G.xy(x, y) for (x, y) in chain[1:-1]] + [end_xy]
+            return _simplify_polyline(pts)
+        exp += 1
+        for di, dj, sc in steps:
+            ni, nj = ci + di, cj + dj
+            if not (xmin <= ni <= xmax and ymin <= nj <= ymax):
+                continue
+            if (ni, nj) != goal:
+                o = int(own[nj, ni])
+                if o not in (-1, net, other_net) or int(cnt[nj, ni]) > 0:
+                    continue
+                if extra_block is not None and (ni, nj) in extra_block:
+                    continue
+            ng = gc + sc
+            if ng + 1e-9 < g_cost.get((ni, nj), 1e18):
+                g_cost[(ni, nj)] = ng
+                parent[(ni, nj)] = (ci, cj)
+                h = max(abs(i1 - ni), abs(j1 - nj)) + 0.41421356 * min(abs(i1 - ni), abs(j1 - nj))
+                heapq.heappush(pq, (ng + h, ng, ni, nj))
+    return None
+
+
+def _find_breakout_launch_candidates(router, ep, other_mid, p_net, n_net, w, gap, own_trk_pair_li, max_dist=5.0):
+    """Fallback launch finder for tight/asymmetric QFN, passive, and SOT-23 pad exits: tests laterally offset
+    coupled launch points in open channels and routes short legal uncoupled breakout stubs around nearby pads."""
+    G = router.m.grid
+    px, py = ep['p_pos']
+    nx_, ny_ = ep['n_pos']
+    mx, my = 0.5 * (px + nx_), 0.5 * (py + ny_)
+    vx, vy = other_mid[0] - mx, other_mid[1] - my
+    vlen = math.hypot(vx, vy) or 1.0
+    ux_base, uy_base = vx / vlen, vy / vlen
+    li = ep['li']
+    h_off = 0.5 * (w + gap)
+    min_sep = min(gap, router.m.prob.clearance(p_net, n_net))
+    blk_r = int(math.ceil((w + min_sep) / G.g))
+    dirs = [(1, 0), (-1, 0), (0, 1), (0, -1),
+            (0.70710678, 0.70710678), (0.70710678, -0.70710678),
+            (-0.70710678, 0.70710678), (-0.70710678, -0.70710678)]
+    dists = [d for d in (1.0, 1.5, 2.0, 2.6, 3.3, 4.0, 4.8) if d <= max_dist]
+    lat_offs = (0.0, 0.6, -0.6, 1.2, -1.2)
+    probes = []
+    for dx, dy in dirs:
+        nx_d, ny_d = -dy, dx
+        align = dx * ux_base + dy * uy_base
+        for dist in dists:
+            for lat in lat_offs:
+                ex = G.x0 + round((mx + dx * dist + nx_d * lat - G.x0) / G.g) * G.g
+                ey = G.y0 + round((my + dy * dist + ny_d * lat - G.y0) / G.g) * G.g
+                i, j = G.ij(ex, ey)
+                if not (1 <= i < G.nx - 1 and 1 <= j < G.ny - 1):
+                    continue
+                if int(own_trk_pair_li[j, i]) != -1:
+                    continue
+                if int((own_trk_pair_li[j - 1:j + 2, i - 1:i + 2] == -1).sum()) < 4:
+                    continue
+                ai, aj = G.ij(ex + dx * 1.0, ey + dy * 1.0)
+                if not (0 <= ai < G.nx and 0 <= aj < G.ny and int(own_trk_pair_li[aj, ai]) == -1):
+                    continue
+                sc = align * 2.5 - dist * 0.45 - abs(lat) * 0.35
+                probes.append((sc, (ex, ey), (dx, dy)))
+    probes.sort(key=lambda x: (-round(x[0], 6), x[1], x[2]))
+    out = []
+    seen_e = set()
+    for sc, (ex, ey), (dx, dy) in probes:
+        if len(out) >= 4:
+            break
+        key_e = (round(ex, 2), round(ey, 2), dx, dy)
+        if key_e in seen_e:
+            continue
+        seen_e.add(key_e)
+        nx_d, ny_d = -dy, dx
+        sgn = 1.0 if ((px - mx) * nx_d + (py - my) * ny_d) >= 0 else -1.0
+        ep_p = (ex + sgn * h_off * nx_d, ey + sgn * h_off * ny_d)
+        ep_n = (ex - sgn * h_off * nx_d, ey - sgn * h_off * ny_d)
+        fwd_p = [(ep_p[0] + dx, ep_p[1] + dy)]
+        fwd_n = [(ep_n[0] + dx, ep_n[1] + dy)]
+        st_p, st_n = _best_stub_pair(router, p_net, n_net, li, (px, py), ep_p, (nx_, ny_), ep_n, w, gap,
+                                     next_p=fwd_p, next_n=fwd_n, check_legal=True)
+        if st_p is None:
+            # Route local uncoupled single-ended breakout stubs sequentially (P then N with halo around P)
+            sp = _local_single_stub(router, p_net, n_net, li, (px, py), ep_p)
+            if sp is None:
+                continue
+            blk = set()
+            for a, b in zip(sp, sp[1:]):
+                L = math.hypot(b[0] - a[0], b[1] - a[1])
+                steps_s = max(2, int(math.ceil(L / (0.5 * G.g))))
+                for k in range(steps_s + 1):
+                    u = k / steps_s
+                    ci, cj = G.ij(a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]))
+                    for dj in range(-blk_r, blk_r + 1):
+                        for di in range(-blk_r, blk_r + 1):
+                            if di * di + dj * dj <= blk_r * blk_r:
+                                blk.add((ci + di, cj + dj))
+            sn = _local_single_stub(router, n_net, p_net, li, (nx_, ny_), ep_n, extra_block=blk)
+            if sn is None:
+                continue
+            if not _check_stub_legality(router, p_net, n_net, li, sp, sn, w, gap):
+                continue
+            st_p, st_n = sp, sn
+        if max(_max_turn_deg(list(st_p) + fwd_p), _max_turn_deg(list(st_n) + fwd_n)) > 95.0:
+            continue
+        out.append(((ex, ey), (dx, dy), sgn, st_p, st_n))
+    return out
 
 
 def _choose_launch(router, ep, other_mid, p_net, n_net, w, gap, own_trk_pair_li=None):
@@ -697,6 +845,11 @@ def route_diff_pair(router, dp):
                                           own_trk_pair_li=own_trk_pair[ep['li']], max_dist=max_dist)
         if cands:
             return ep, cands
+        # Tight/asymmetric QFN/SOT-23/passive fallback: short uncoupled breakout stubs to nearest open coupled launch
+        bcands = _find_breakout_launch_candidates(router, ep, other_m, p_net, n_net, w, gap,
+                                                  own_trk_pair[ep['li']], max_dist=max_dist)
+        if bcands:
+            return ep, bcands
         # Inner-ring BGA fallback: launch coupled directly from the pair's HDI fanout escape vias on inner layers!
         for ve in via_eps:
             vc = _choose_launch_candidates(router, ve, other_m, p_net, n_net, w, gap,
@@ -817,6 +970,33 @@ def route_diff_pair(router, dp):
         if best_mat is not None and ((len(best_mat[2]) == 0 and best_mat[4] <= 50.0) or tried_valid >= 4):
             break
 
+    if best_mat is None:
+        # Second-chance uncoupled breakout launches if initial direct launches were trapped in a tight pocket
+        b0 = _find_breakout_launch_candidates(router, ep0, m1, p_net, n_net, w, gap, own_trk_pair[ep0['li']], max_dist=max_dist)
+        b1 = _find_breakout_launch_candidates(router, ep1, m0, p_net, n_net, w, gap, own_trk_pair[ep1['li']], max_dist=max_dist)
+        extra0 = b0 or cands0[:2]
+        extra1 = b1 or cands1[:2]
+        if b0 or b1:
+            for (e0, dir0, _, st0_p, st0_n) in extra0[:3]:
+                for (e1, dir1, _, st1_p, st1_n) in extra1[:3]:
+                    i_s, j_s = G.ij(*e0)
+                    i_t, j_t = G.ij(*e1)
+                    src = np.array([ep0['li'] * N + j_s * G.nx + i_s], np.int64)
+                    tgt = np.array([ep1['li'] * N + j_t * G.nx + i_t], np.int64)
+                    tbox = np.array([i_t, j_t, i_t, j_t], np.int32)
+                    path, _, _ = cpu.search_dir(
+                        S_pair, -1, (0, 0, G.nx, G.ny), src, tgt, max(router.p.via_cost * 3.0, 6.0), router.p.wchange, G.g,
+                        max(router.p.b45, 0.8), max(router.p.b90, 2.5), max(router.p.bexit, 0.5),
+                        None, None, tbox, None, None, 0.0, via_head=1, vt_cost=vtc,
+                    )
+                    if len(path) >= 2:
+                        mat = _materialise_pair(router, M, G, ep0, ep1, p_net, n_net, w, gap, h_off, path,
+                                                own_trk_pair, zero_cnt, own_via_pair, vt_hv, vtc, st0_p, st0_n)
+                        if mat is not None:
+                            best_mat = mat
+                            break
+                if best_mat is not None:
+                    break
     if best_mat is None:
         return dict(ok=False, name=dp.get('name', dp['p']), reason='no coupled centreline path')
 

@@ -222,6 +222,8 @@ def main():
                     help='load unlocked tracks/vias and run post-route polish/cleanup without PathFinder rip-up')
     ap.add_argument('--best-effort', action='store_true',
                     help='if conflicts remain after max_iter (or stop), drop minimal conflicting nets for 0-conflict output')
+    ap.add_argument('--fail-on-baseline-shorts', action='store_true',
+                    help='abort immediately before routing if pre-existing overlapping different-net pads are detected')
     ap.add_argument('--fast-polish', action='store_true',
                     help='single-pass GPU-accelerated polish (polish=1, polish_passes=1, repath=0) for fast placement loops')
     ap.add_argument('--plateau-iters', type=int, default=0,
@@ -335,6 +337,17 @@ def main():
         from .physics import prepare
         prepare(prob_d)
     prob = Problem(prob_d)
+    base_shorts = prob.baseline_pad_shorts()
+    if base_shorts:
+        print(f'WARNING: {len(base_shorts)} pre-existing baseline pad-to-pad short(s) detected before routing:',
+              file=sys.stderr)
+        for sh in base_shorts[:8]:
+            lays = ','.join(sh['layers'])
+            print(f"  baseline short: {sh['pad_a']} ({sh['net_a']}) overlaps {sh['pad_b']} ({sh['net_b']}) "
+                  f"on {lays} at ({sh['pos'][0]:.2f}, {sh['pos'][1]:.2f}) mm (overlap {sh['overlap_mm']:.3f} mm)",
+                  file=sys.stderr)
+        if a.fail_on_baseline_shorts:
+            raise SystemExit(2)
     model = Model(prob, a.pitch, skip_nets=skip_nets, pour_nets=pour_nets, no_vias=no_vias)
     t1 = time.perf_counter()
     if backend == 'cpu':

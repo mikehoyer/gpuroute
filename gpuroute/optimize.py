@@ -125,17 +125,27 @@ class Cleaner:
             k3, a3, b3 = P[q + 1]
             if k1 != k3 or k2 in (k1, REV[k1]) or b2 - a2 > jog_cells:
                 continue
+            # Pre-filter: if the jog interior itself contains a pinned pad/via/branch cell, neither side can remove it
+            if any((li, cells[t]) in pin for t in range(a2 + 1, b2)):
+                self.why['pinned'] += 1
+                continue
             for side in (0, 1):
                 if side == 0:
                     if q - 2 < 0:
                         continue
                     kA, aA, _ = P[q - 2]
                     kB, bB = k3, b3
+                    drop_lo, drop_hi = a1 + 1, b2
                 else:
                     if q + 2 >= len(P):
                         continue
                     kA, aA = k1, a1
                     kB, _, bB = P[q + 2]
+                    drop_lo, drop_hi = a2, b3
+                # Cheap pin pre-check before meet/line/legal numpy calls (skips pinned pad-exit stubs early)
+                if any((li, cells[t]) in pin for t in range(drop_lo, drop_hi)):
+                    self.why['pinned'] += 1
+                    continue
                 X = self.meet(cells[aA], kA, cells[bB], kB)
                 if X is None:
                     self.why['no meet'] += 1
@@ -149,12 +159,12 @@ class Cleaner:
                 if not self.contiguous(new):
                     self.why['not contiguous'] += 1
                     continue
+                if any((li, c) in pin for c in set(cells[aA + 1:bB]) - set(segA) - set(segB)):
+                    self.why['pinned'] += 1
+                    continue                                  # a branch, via or island cell would be left behind
                 if not self.legal(net, s, segA + segB):
                     self.why['illegal'] += 1
                     continue
-                if any((li, c) in pin for c in set(cells) - set(new)):
-                    self.why['pinned'] += 1
-                    continue                                  # a branch, via or island cell would be left behind
                 yield new
 
     def meet(self, a, kA, b, kB):
@@ -1134,10 +1144,54 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
             if spread0 <= 0.051:
                 continue
         old = {n: [np.array(p, np.int64) for p in R.routes[n]] for n in nets_g}
+        # Precompute per-member run metadata & filter unshiftable pad-exit stubs ONCE per group (instead of per anchor)
+        min_trunk_c = max(4, int(round(0.5 / g)))
+        mem_meta = []
+        any_shiftable = False
+        for i in range(len(grp)):
+            net, pi, a, q, _, _, _, s = grp[i]
+            p_list = old[net][pi].tolist()
+            runs_i = C.runs(p_list)
+            run = next(((s_, a_, b_) for (s_, a_, b_) in runs_i if a_ == a), None)
+            if run is None:
+                mem_meta.append(None)
+                continue
+            _, a_, b_ = run
+            cells_i = [c % N for c in p_list[a_:b_ + 1]]
+            P_i = pieces(cells_i, C.nx)
+            if q >= len(P_i):
+                mem_meta.append(None)
+                continue
+            kq, aq, bq = P_i[q]
+            shiftable = True
+            if q == 0 or q + 1 == len(P_i):
+                if kq not in (0, 1, 2, 3) or (bq - aq) < min_trunk_c + 4:
+                    shiftable = False
+            else:
+                kA = P_i[q - 1][0]
+                kB = P_i[q + 1][0]
+                if kA in (kq, REV[kq]) or kB in (kq, REV[kq]):
+                    shiftable = False
+            pin_i = C.pinned(net, old[net]) if shiftable else None
+            if shiftable:
+                lo_chk, hi_chk = aq + 1, bq
+                if q == 0:
+                    while lo_chk < hi_chk and (li, cells_i[lo_chk]) in pin_i:
+                        lo_chk += 1
+                if q + 1 == len(P_i):
+                    while hi_chk > lo_chk and (li, cells_i[hi_chk - 1]) in pin_i:
+                        hi_chk -= 1
+                if any((li, cells_i[t]) in pin_i for t in range(lo_chk, hi_chk)):
+                    shiftable = False
+            if shiftable:
+                any_shiftable = True
+            mem_meta.append((net, pi, a_, b_, p_list, cells_i, pin_i, shiftable, s))
+        if not any_shiftable:
+            continue
         best = None
         targets = []
         # (a) preferred: outer members stay anchored, inner members spread evenly across the full channel
-        if len(grp) >= 3:
+        if len(grp) >= 3 and any(m is not None and m[7] for m in mem_meta[1:-1]):
             span = (offs[-1] - offs[0]) * unit - sum(half)
             ge = span / (len(grp) - 1)
             if ge >= gmin - 1e-9:
@@ -1150,6 +1204,8 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                 targets.append((0, 0, t_))
         # (b) fallback: compact/set to target gap (`g_want` for 2-wire declared bus, `gc` for 3+ wire bus)
         for anchor in range(len(grp)):
+            if not any(m is not None and m[7] for idx_m, m in enumerate(mem_meta) if idx_m != anchor):
+                continue
             t_ = place(offs[anchor], g_want, anchor, +1)
             t_.update(place(offs[anchor], g_want, anchor, -1))
             targets.append((1, anchor, [t_[i] for i in range(len(grp))]))
@@ -1162,15 +1218,11 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                 d = tgt[i] - offs[i]
                 if d == 0 or (mode == 1 and i == anchor) or (mode == 0 and i in (0, len(grp) - 1)):
                     continue
-                net, pi, a, q, _, _, _, s = grp[i]
-                p = R.routes[net][pi].tolist()
-                runs = C.runs(p)
-                run = next(((s_, a_, b_) for (s_, a_, b_) in runs if a_ == a), None)
-                if run is None:
+                mm = mem_meta[i]
+                if mm is None or not mm[7]:
                     continue
-                _, a_, b_ = run
-                cells = [c % N for c in p[a_:b_ + 1]]
-                pin = C.pinned(net, [np.asarray(x) for x in R.routes[net]])
+                net, pi, a_, b_, p, cells, pin, _, s = mm
+                q = grp[i][3]
                 new = None
                 sg = 1 if d > 0 else -1
                 for dd in (d, d - sg, d + sg):       # diagonal pieces: corners land on the grid for every other step
@@ -1215,10 +1267,11 @@ def space_buses(router, nets, overlap_mm=2.0, gap_mm=3.0, min_piece_mm=1.0, max_
                 score = (round(spread, 2), mode, -round(min(gaps), 3), anchor)
                 if best is None or score < best[0]:
                     best = (score, spread, {n: [np.array(x, np.int64) for x in R.routes[n]] for n in nets_g}, ok_moves)
-            for n in nets_g:                        # back to the start for the next anchor
-                R.stamp(n, -1)
-                R.routes[n] = [np.array(x, np.int64) for x in old[n]]
-                R.stamp(n, +1)
+            if ok_moves:
+                for n in nets_g:                    # back to the start for the next anchor
+                    R.stamp(n, -1)
+                    R.routes[n] = [np.array(x, np.int64) for x in old[n]]
+                    R.stamp(n, +1)
             grp = target[3]
         if best is not None and best[1] < spread0 - 0.05:
             for n in nets_g:

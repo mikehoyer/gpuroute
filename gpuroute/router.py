@@ -94,8 +94,8 @@ class Params:
     pour_repair_cost = 50.0  # rip-up for a cut pour: history added inside the pours for the cutter's re-route
     ripup = 0                # negotiation: rip up stuck nets and the nets in their way (M8)
     ripup_after = 4          # ... after this many iterations with the same nets in conflict at pres_max
-    ripup_plateau = 8        # ... or after this many flat iterations at pres_max (<= ripup_max_nets) even if the set oscillates
-    ripup_max_nets = 6       # ... only for a handful of stuck nets
+    ripup_plateau = 8        # ... or after this many flat iterations at pres_max even if the conflicting net set oscillates
+    ripup_max_nets = 12      # ... maximum stuck nets ripped up together per intervention
     clean = 0                # after the polish: jog removal + 45-degree chamfers on the grid paths (optimize.py, M7)
     jog_mm = 0.5             # longest jog piece removed
     chamfer_mm = 0.25        # largest chamfer cut into a 90-degree corner (24 Oct: also grows shorter chamfers to it)
@@ -1793,6 +1793,16 @@ class Router:
         stop_check: optional callable returning True to stop early; progress_cb: optional callback(dict)."""
         M, p = self.m, self.p
         self.stopped = False
+        self.baseline_shorts = M.prob.baseline_pad_shorts()
+        if self.baseline_shorts:
+            self.stats['baseline_pad_shorts'] = len(self.baseline_shorts)
+            self.log(f'WARNING: {len(self.baseline_shorts)} pre-existing baseline pad-to-pad short(s) detected before routing:')
+            for sh in self.baseline_shorts[:8]:
+                lays = ','.join(sh['layers'])
+                self.log(f"  baseline short: {sh['pad_a']} ({sh['net_a']}) overlaps {sh['pad_b']} ({sh['net_b']}) "
+                         f"on {lays} at ({sh['pos'][0]:.2f}, {sh['pos'][1]:.2f}) mm (overlap {sh['overlap_mm']:.3f} mm)")
+            if len(self.baseline_shorts) > 8:
+                self.log(f'  ... +{len(self.baseline_shorts) - 8} more baseline short(s)')
         nets = list(M.route_nets)
         if p.order == 'small-first':
             def area(n):
@@ -1900,12 +1910,16 @@ class Router:
                     continue
             if not bad:
                 break
-            # Plateau / stall detector at pres_max
+            # Plateau / stall detector at pres_max (requires >= 5% or >= 4-cell drop to reset streak so 1-cell jitter
+            # does not delay plateau detection for dozens of iterations)
             if p.plateau_iters > 0 and pres >= p.pres_max:
-                if best_pres_max_cells is None or ncells < best_pres_max_cells:
+                drop_need = max(4, int(0.05 * best_pres_max_cells)) if best_pres_max_cells is not None else 1
+                if best_pres_max_cells is None or ncells <= best_pres_max_cells - drop_need:
                     best_pres_max_cells = ncells
                     plateau_streak = 0
                 else:
+                    if ncells < best_pres_max_cells:
+                        best_pres_max_cells = ncells
                     plateau_streak += 1
                 if plateau_streak >= p.plateau_iters:
                     if not plateau_logged or p.plateau_stop:
@@ -1926,39 +1940,50 @@ class Router:
             pres = min(pres * p.pres_mult, p.pres_max)
             todo = [n for n in nets if n in bad]
             # M8 rip-up and retry: the same few nets stuck in conflict at full pressure (or oscillating on a flat
-            # conflict-cell plateau for ripup_plateau iterations) -> rip up them and the nets in their way, route
-            # the stuck ones first, then the ripped-up ones around them
+            # conflict-cell plateau for ripup_plateau iterations at pres_max) -> rip up stuck nets (up to
+            # ripup_max_nets worst nets when oscillating across 4-12+ nets) and the nets in their way, routing
+            # the stuck ones first, then the ripped-up ones around them.
             key = tuple(sorted(bad))
             stuck = stuck + 1 if key == last_key else 0
             last_key = key
-            if pres >= p.pres_max and len(bad) <= p.ripup_max_nets:
-                if rip_best_cells is None or ncells < rip_best_cells:
+            if pres >= p.pres_max:
+                rip_drop = max(4, int(0.05 * rip_best_cells)) if rip_best_cells is not None else 1
+                if rip_best_cells is None or ncells <= rip_best_cells - rip_drop:
                     rip_best_cells = ncells
                     rip_flat = 0
                 else:
+                    if ncells < rip_best_cells:
+                        rip_best_cells = ncells
                     rip_flat += 1
             else:
                 rip_best_cells = None
                 rip_flat = 0
             plateau_rip = (p.ripup_plateau > 0 and rip_flat >= p.ripup_plateau)
-            if p.ripup and pres >= p.pres_max and len(bad) <= p.ripup_max_nets and (stuck >= p.ripup_after or plateau_rip):
+            exact_rip = (stuck >= p.ripup_after and len(bad) <= p.ripup_max_nets)
+            if p.ripup and pres >= p.pres_max and (exact_rip or plateau_rip):
+                if len(bad) <= p.ripup_max_nets:
+                    rip_bad = bad
+                else:
+                    top_ids = [nid for nid, _ in sorted(bad.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:p.ripup_max_nets]]
+                    rip_bad = {nid: bad[nid] for nid in top_ids}
+                rip_key = tuple(sorted(rip_bad))
                 blk = set()
-                for net, cells in bad.items():
+                for net, cells in rip_bad.items():
                     blk |= self.blockers(net, cells)
-                blk -= set(bad) | self.protected_nets
-                same_rip = (same_rip + 1) if (last_rip_key is not None and (key == last_rip_key or bool(set(key) & set(last_rip_key)))) else 1
-                last_rip_key = key
+                blk -= set(rip_bad) | self.protected_nets
+                same_rip = (same_rip + 1) if (last_rip_key is not None and (rip_key == last_rip_key or bool(set(rip_key) & set(last_rip_key)))) else 1
+                last_rip_key = rip_key
                 if not blk or same_rip >= 2:
                     # Pure mutual pinch, protected-only blocker, or repeated stall: include nearby non-protected
                     # nets within 1.5 mm (2.5 mm on further retries) so rip-up can open a corridor around the pinch.
                     rad = 1.5 if same_rip <= 3 else 2.5
-                    for cells in bad.values():
+                    for cells in rip_bad.values():
                         blk |= self.nearby_nets(cells, rad)
-                    blk -= set(bad) | self.protected_nets
+                    blk -= set(rip_bad) | self.protected_nets
                 ripups += 1
-                order = [n for n in nets if n in bad] + [n for n in nets if n in blk]
-                why_rip = 'plateau' if (plateau_rip and stuck < p.ripup_after) else 'stuck'
-                self.log(f'rip-up {ripups} ({why_rip}): {len(bad)} stuck nets {self._fmt_nets(bad)}, '
+                order = [n for n in nets if n in rip_bad] + [n for n in nets if n in blk]
+                why_rip = 'plateau' if (plateau_rip and not exact_rip) else 'stuck'
+                self.log(f'rip-up {ripups} ({why_rip}): {len(rip_bad)} stuck nets {self._fmt_nets(rip_bad)}, '
                          f'{len(blk)} nets in their way {self._fmt_nets(blk)}, re-routed stuck first')
                 for n in order:
                     self.stamp(n, -1)
@@ -3834,6 +3859,8 @@ class Router:
             out['stats']['arcs_filleted'] = nf
         if getattr(self, 'dropped_nets', None):
             out['dropped_nets'] = [P.nets[n]['name'] for n in self.dropped_nets]
+        if getattr(self, 'baseline_shorts', None):
+            out['baseline_shorts'] = list(self.baseline_shorts)
         return out
 
 

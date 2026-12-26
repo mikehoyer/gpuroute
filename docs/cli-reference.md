@@ -32,6 +32,7 @@ gpuroute problem.json solution.json [options]
 | `--reroute-unlocked` | `false` | Keep only locked tracks/vias fixed; rip up and reroute unlocked copper |
 | `--optimize-only` | `false` | Load unlocked tracks/vias and run polish/cleanup without PathFinder rip-up |
 | `--best-effort` | `false` | If conflicts remain after `max_iter` or early stop, drop the minimal conflicting nets for 0-conflict output |
+| `--fail-on-baseline-shorts` | `false` | Abort immediately before routing (exit `2`) if pre-existing overlapping different-net fixed pads are detected |
 | `--fast-polish` | `false` | Single-pass GPU-accelerated polish (`polish=1, polish_passes=1, repath=0`) for fast placement-iteration loops |
 | `--plateau-iters N` | `10` | Dump top conflicting net names and `(x_mm, y_mm, layer)` hotspot clusters (with nearby blocking pads, keepouts, and nets) after `N` flat iterations at `pres_max` (`0` = off) |
 | `--plateau-stop` | `false` | Exit negotiation early when `--plateau-iters` triggers (defaults to `15` iterations if `--plateau-iters` is omitted) |
@@ -206,8 +207,8 @@ Installed automatically with `pip install gpuroute` (also runnable as `python3 k
 | `delta` | `4.0` | GPU delta-stepping bucket width (mm cost units) |
 | `roi_margin` | `2.0` | Initial ROI padding around net bounding box (mm) |
 | `fan_margin` | `1.5` | ROI padding for plane-net fan-out islands (mm) |
-| `ripup` | `0` | Rip up stuck nets and blocking neighbors (`ripup_after`, `ripup_plateau`, `ripup_max_nets`) |
-| `ripup_plateau` | `8` | Trigger rip-up after this many flat iterations at `pres_max` (`<= ripup_max_nets`) even when the conflicting net set oscillates |
+| `ripup` | `0` | Rip up stuck nets and blocking neighbors (`ripup_after`, `ripup_plateau`, `ripup_max_nets=12`) |
+| `ripup_plateau` | `8` | Trigger rip-up after this many flat iterations at `pres_max` (up to `ripup_max_nets` worst nets even when the conflicting net set oscillates) |
 | `cleanup` | `1` | Post-convergence clean-up pass (reroute each net alone with history off) |
 | `smooth` | `1` | Octilinear smoothing of grid paths |
 
