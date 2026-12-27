@@ -3,6 +3,17 @@
 All notable changes to `gpuroute` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.8] - 2026-12-26
+
+### Added
+- **Cross-layer / tight-pitch coupled diff-pair fanout via launch, polarity-swap crossover, multi-pad trunks &amp; summary logging (`gpuroute/diffpair.py`)**: Synthesizes short legal uncoupled fanout stubs and via pairs from tight-pitch (`0.40 mm`) or opposite-layer (`F.Cu` ↔ `B.Cu`) pads onto open inner/target layers (including staggered zero-crossing via-pair polarity swaps), supports 3–5 pad multi-pad coupled trunks with intermediate inline-termination / ESD tap stubs, and logs a concise `diff_pairs: X/Y coupled (...)` breakdown.
+- **Polish early-stop &amp; deterministic `reduce_vias` yield cutoff (`gpuroute/router.py`, `gpuroute/optimize.py`, `docs/cli-reference.md`)**: Adds `Params.polish_min_gain = 0.015` to stop diminishing-return polish passes when relative cost drop is `< 1.5%`, and adds deterministic stall cutoffs (`max_stale_nets=6`, `max_pair_misses=6`) in `reduce_vias()`.
+
+### Improved
+- **Own-layer planar escape check for opposite-side keepout warnings (`gpuroute/kicad/export.py`)**: Checks whether an SMD pad has an unobstructed cardinal escape ray on its own copper layer past the keepout before raising a through-via-only opposite-side keepout warning under `allow_in_pad=False`, eliminating false alarms on galvanic isolation transformers straddling a bottom moat while continuing to warn on boxed-in interior pads and POFV (`allow_in_pad=True`).
+- **`bus_spacing` trapezoid sliding across short 45° chamfers &amp; diagonal trunks (`gpuroute/optimize.py`)**: Extends `_trapezoid_shift` to all 8 directions (orthogonal and diagonal), falls back cleanly when adjacent 45° chamfer segments are too short/off-grid to intersect, and strips leading/trailing pad-attach pin cells on interior bus trunks.
+- **Stepped fallback corner chamfering &amp; diagonal 90° corners (`gpuroute/optimize.py`)**: Removes the premature `break` in `Cleaner.chamfer()` so tight `0.40 mm`-pitch corners automatically fall back from `cmax` down to `2 → 1` grid cell when exact clearance checks reject wider cuts, and adds orthogonal-bridge chamfering for 90° diagonal-to-diagonal (`45° → -45°`) corners.
+
 ## [0.4.7] - 2026-12-26
 
 ### Added
